@@ -18,4 +18,8 @@ This is shown when the user expands the plugin entry in /xlplugins.</Description
       <Visible>false</Visible>
     </Content>
   </ItemGroup>
+
+  <ItemGroup>
+    <Folder Include="Windows\" />
+  </ItemGroup>
 </Project>

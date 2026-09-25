@@ -1,0 +1,75 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
+using CSGameObject = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
+
+namespace BoneCensor;
+
+internal readonly record struct BoneXf(Vector3 Pos, Quaternion Rot, Vector3 Scale)
+{
+    public float Uniform => (Scale.X + Scale.Y + Scale.Z) / 3f;
+    public float Largest => MathF.Max(Scale.X, MathF.Max(Scale.Y, Scale.Z));
+}
+
+internal static unsafe class SkeletonReader
+{
+    /// Fills `output` with every bone of partial skeleton 0, in world space.
+    /// Values are post-Customize+: C+ edits the live pose, so its scaling and
+    /// translation are already baked into what we read here.
+    public static bool TryGetBones(IntPtr address, Dictionary<string, BoneXf> output)
+    {
+        output.Clear();
+        if (address == IntPtr.Zero) return false;
+
+        var go = (CSGameObject*)address;
+        var draw = go->DrawObject;
+        if (draw == null) return false;
+        if (draw->Object.GetObjectType() != ObjectType.CharacterBase) return false;
+
+        var cb = (CharacterBase*)draw;
+        var skel = cb->Skeleton;
+        if (skel == null || skel->PartialSkeletonCount == 0) return false;
+
+        var t = skel->Transform;
+
+        // Explicit copy: t.Rotation is FFXIVClientStructs' own Quaternion, which
+        // converts implicitly in BOTH directions and would make '*' ambiguous
+        // against System.Numerics.Quaternion (CS0034).
+        var drawRot = new Quaternion(t.Rotation.X, t.Rotation.Y, t.Rotation.Z, t.Rotation.W);
+
+        var m = Matrix4x4.CreateScale(t.Scale.X, t.Scale.Y, t.Scale.Z)
+              * Matrix4x4.CreateFromQuaternion(drawRot)
+              * Matrix4x4.CreateTranslation(t.Position.X, t.Position.Y, t.Position.Z);
+
+        var pose = skel->PartialSkeletons[0].GetHavokPose(0);
+        if (pose == null || pose->Skeleton == null) return false;
+
+        var hk = pose->Skeleton;
+        var count = hk->Bones.Length;
+        if (count == 0 || pose->ModelPose.Length < count || pose->ModelPose.Data == null)
+            return false;
+
+        var ds = t.Scale;
+
+        for (var i = 0; i < count; i++)
+        {
+            // Reading a member of the by-value copy is fine; taking its address
+            // is not -- hence .Data[i] below rather than ModelPose[i].
+            var name = hk->Bones[i].Name.String;
+            if (string.IsNullOrEmpty(name)) continue;
+
+            var xf = &pose->ModelPose.Data[i];
+            var q  = *(Vector4*)&xf->Rotation;
+            var s  = *(Vector4*)&xf->Scale;
+            var tr = *(Vector4*)&xf->Translation;
+
+            output[name] = new BoneXf(
+                Vector3.Transform(new Vector3(tr.X, tr.Y, tr.Z), m),
+                Quaternion.Normalize(drawRot * new Quaternion(q.X, q.Y, q.Z, q.W)),
+                new Vector3(s.X * ds.X, s.Y * ds.Y, s.Z * ds.Z));
+        }
+
+        return output.Count > 0;
+    }
+}

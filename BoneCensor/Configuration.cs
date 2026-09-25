@@ -1,0 +1,246 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Numerics;
+using Dalamud.Configuration;
+
+namespace BoneCensor;
+
+/// How one region is painted. Values are fixed so the UI combo
+/// "Blur\0Mosaic\0Solid\0Sticker\0" maps straight onto them.
+public enum CensorMode
+{
+    Blur = 0,
+    Mosaic = 1,
+    Solid = 2,
+    Sticker = 3,
+}
+
+/// Who gets censored. These four names are what CensorRenderer.ShouldCensor
+/// switches on -- do not rename them without editing that switch.
+public enum TargetFilter
+{
+    Everyone = 0,
+    EveryoneButMe = 1,
+    Whitelist = 2,
+    Blacklist = 3,
+}
+
+/// Which frame a rule's Offset is interpreted in.
+public enum OffsetSpace { World, Body, BoneLocal }
+
+[Serializable]
+public class Configuration : IPluginConfiguration
+{
+    public int Version { get; set; } = 1;
+
+    // ================= master =================
+
+    public bool Enabled = true;
+    public bool DisableInCutscene = true;
+    public bool DisableInGpose = false;
+
+    /// Draws bone / offset / body-axis markers for calibration.
+    public bool DebugMarkers = false;
+
+    /// Cover the whole character when the skeleton can't be read.
+    public bool FailSafeFullBody = true;
+
+    // ================= debug / logging =================
+
+    /// Periodic one-line occlusion summary in the Dalamud log.
+    public bool DebugLogging = false;
+
+    /// Seconds between summary lines.
+    public float DebugLogInterval = 2f;
+
+    /// Per-region occlusion decisions, capped at 8 lines per frame. Noisy.
+    public bool DebugVerboseOcclusion = false;
+
+    /// Prints the occlusion verdict next to each debug marker on screen.
+    public bool DebugShowReasonText = true;
+
+    // ================= mesh auto-fit =================
+
+    /// Select vertices by skin weight. Far more reliable than the cone; the
+    /// cone only covers bones that no mesh is rigged to.
+    public bool FitUseWeights = true;
+
+    /// Minimum skin weight for a vertex to count as belonging to the bone.
+    public float FitWeightThreshold = 0.15f;
+
+    /// Fall back to a spatial cone when weight selection finds too little.
+    public bool FitSpatialFallback = true;
+
+    /// Cone radius used by the spatial fallback.
+    public float FitGatherRadius = 0.25f;
+
+    /// Half-angle of the measurement cone, in degrees.
+    public float FitConeDegrees = 35f;
+
+    /// Percentile of the measured distances taken as "the surface".
+    /// 1.0 uses the single furthest vertex and is noise-prone.
+    public float FitPercentile = 0.9f;
+
+    /// Inflate the fitted radius by this factor.
+    public float FitPadding = 1.05f;
+
+    public int FitMinSamples = 12;
+
+    // ================= who =================
+
+    public TargetFilter Filter = TargetFilter.EveryoneButMe;
+
+    /// Also required for self to be censored under any filter -- ShouldCensor
+    /// rejects yourself first if this is false.
+    public bool CensorSelf = false;
+
+    /// Exact character names for the Whitelist / Blacklist filters.
+    /// ShouldCensor uses List.Contains, so matching is case sensitive.
+    public List<string> NameList = new();
+
+    // ================= performance =================
+
+    public float MaxDistance = 30f;
+    public int MaxRegionsPerFrame = 64;
+
+    // ================= paint =================
+
+    /// Dalamud's AddBlurBehind defaults to 1.5f. Higher is blurrier.
+    public float BlurStrength = 4f;
+
+    /// MUST be Vector4: AddBlurBehind takes tintColor as Vector4 (RGBA 0..1).
+    public Vector4 Tint = new(0f, 0f, 0f, 0.25f);
+
+    /// Grain laid over the blur to hide banding. Library default is 0.17.
+    public float NoiseOpacity = 0.17f;
+
+    /// Fill for CensorMode.Solid, and the fallback when a sticker won't load.
+    /// Stays a packed uint because the renderer passes it to GetColorU32(uint).
+    public uint SolidColor = 0xFF000000;
+
+    /// Mosaic cell size in screen pixels.
+    public float MosaicCell = 12f;
+
+    /// Alpha of the grid lines drawn between mosaic cells. 0 = none.
+    public float MosaicGridAlpha = 0.25f;
+
+    // ================= occlusion =================
+
+    public OcclusionMode Occlusion = OcclusionMode.Backface;
+
+    /// Extra tolerance past the silhouette edge. Higher = more censoring.
+    public float BackfaceSlack = 0.10f;
+
+    /// Stop the ray short of the surface so the character's own collision
+    /// volume cannot report itself as an occluder.
+    public float RayEpsilon = 0.25f;
+
+    /// Consecutive fully-occluded frames before hiding. Revealing is instant.
+    public int HideAfterFrames = 3;
+
+    public int RaysPerFrame = 40;
+
+    /// BG collision layer mask. A collider is skipped when mask AND collider
+    /// == 0, so try 2147483647 if walls aren't blocking.
+    public int RayLayerMask = 1;
+
+    // ================= bodies =================
+
+    public RaceMask Races = RaceMask.All;
+    public GenderFilter Gender = GenderFilter.Any;
+    public byte MinBust = 0;
+
+    /// If the customize array can't be read, censor anyway (safe default).
+    public bool SkipUnknownRace = false;
+
+    public bool UseCustomizePlusIpc = false;
+
+    // ================= rules =================
+
+    public List<CensorRule> Rules = new();
+
+    public void Save() => Svc.Pi.SavePluginConfig(this);
+
+    public static Configuration Default()
+    {
+        var c = new Configuration();
+
+        c.Rules.Add(new CensorRule
+        {
+            Name = "Chest (left)",
+            BoneA = "j_mune_l",
+            Space = OffsetSpace.Body,
+            Offset = new Vector3(0f, 0f, 0.055f),
+            Radius = 0.055f,
+            BustSensitivity = 0.4f,
+            Mode = CensorMode.Blur,
+        });
+
+        c.Rules.Add(new CensorRule
+        {
+            Name = "Chest (right)",
+            BoneA = "j_mune_r",
+            Space = OffsetSpace.Body,
+            Offset = new Vector3(0f, 0f, 0.055f),
+            Radius = 0.055f,
+            BustSensitivity = 0.4f,
+            Mode = CensorMode.Blur,
+        });
+
+        c.Rules.Add(new CensorRule
+        {
+            Name = "Groin",
+            BoneA = "j_kosi",
+            Space = OffsetSpace.Body,
+            Offset = new Vector3(0f, -0.06f, 0.05f),
+            Radius = 0.07f,
+            BustSensitivity = 0f,
+            Mode = CensorMode.Blur,
+        });
+
+        return c;
+    }
+}
+
+/// MUST be a class, not a struct -- both the UI and the renderer take
+/// `var rule = cfg.Rules[i]`, which would hand out copies of a struct.
+[Serializable]
+public class CensorRule
+{
+    public string Name = "New region";
+    public bool Enabled = true;
+
+    // ---- placement ----
+
+    public string BoneA = "j_mune_l";
+
+    /// Optional. When set and present, the region is drawn as a capsule A->B.
+    public string BoneB = string.Empty;
+
+    public OffsetSpace Space = OffsetSpace.Body;
+    public Vector3 Offset = new(0f, 0f, 0.05f);
+    public float Radius = 0.05f;
+
+    /// Follow the bone's live scale, which already includes Customize+.
+    public bool ScaleWithBone = true;
+
+    /// Flip Offset.X for bones ending in "_r". Leave off when left and right
+    /// are defined as separate rules.
+    public bool MirrorRight = false;
+
+    /// 0 = ignore the vanilla bust slider. ~0.4 works well on chest rules.
+    public float BustSensitivity = 0f;
+
+    /// Per-race offset overrides. Key is CharacterTraits.Key ("race:gender").
+    public Dictionary<string, Vector3> Overrides = new();
+
+    public Vector3 OffsetFor(in CharacterTraits t)
+        => t.Valid && Overrides.TryGetValue(t.Key, out var o) ? o : Offset;
+
+    // ---- appearance ----
+
+    public CensorMode Mode = CensorMode.Blur;
+
+    /// Only read when Mode is Sticker.
+    public string StickerPath = string.Empty;
+}
