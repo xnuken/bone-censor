@@ -3,23 +3,12 @@
   <PropertyGroup>
     <Version>0.0.0.1</Version>
     <!-- Manifest fields (see https://github.com/goatcorp/DalamudPackager/blob/827d88dc/DalamudPackager/DalamudPackager.cs#L420) -->
-    <Author>your name here</Author>
-    <Name>Sample Plugin</Name>
-    <Punchline>A short one-liner that shows up in /xlplugins.</Punchline>
-    <Description>A brief overview of what your plugin does, highlighting its key features.
-This is shown when the user expands the plugin entry in /xlplugins.</Description>
-    <RepoUrl>https://github.com/goatcorp/SamplePlugin</RepoUrl>
-    <Tags>sample;plugin;goats</Tags>
+    <Author>xnuken</Author>
+    <Name>BoneCensor</Name>
+    <Punchline>Blurs, pixelates or covers body regions, anchored to character bones.</Punchline>
+    <Description>Draws censor regions (blur, mosaic, solid colour or a sticker) that follow skeleton bones on nearby characters.
+Rules are configurable per bone, with per-race offsets, auto-fitting from the character's model, and optional occlusion so regions hidden from view aren't drawn.</Description>
+    <RepoUrl>https://github.com/xnuken/bone-censor</RepoUrl>
+    <Tags>censor;blur;overlay</Tags>
   </PropertyGroup>
-
-  <ItemGroup>
-    <Content Include="..\Data\goat.png">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <Visible>false</Visible>
-    </Content>
-  </ItemGroup>
-
-  <ItemGroup>
-    <Folder Include="Windows\" />
-  </ItemGroup>
 </Project>

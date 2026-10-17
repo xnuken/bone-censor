@@ -15,6 +15,7 @@ internal sealed class CensorRenderer
     private readonly Configuration cfg;
     private readonly Occlusion occlusion;
     private readonly Dictionary<string, BoneXf> bones = new(256, StringComparer.Ordinal);
+    private readonly Dictionary<string, (bool Exists, long CheckedAt)> stickerExists = new(StringComparer.Ordinal);
     private int budget;
 
     public CensorRenderer(Configuration cfg, Occlusion occlusion)
@@ -30,12 +31,13 @@ internal sealed class CensorRenderer
         if (cfg.DisableInCutscene &&
             (Svc.Condition[ConditionFlag.WatchingCutscene] ||
              Svc.Condition[ConditionFlag.WatchingCutscene78])) return;
-        if (cfg.DisableInGpose && Svc.Condition[ConditionFlag.WatchingCutscene78]) return;
+        if (cfg.DisableInGpose && Svc.ClientState.IsGPosing) return;
 
         var me = Svc.Objects.LocalPlayer;
         if (me == null) return;
 
-        var dl = ImGui.GetForegroundDrawList();
+        // Background list: over the game, under every ImGui window.
+        var dl = ImGui.GetBackgroundDrawList();
         budget = cfg.MaxRegionsPerFrame;
         occlusion.BeginFrame();                                   // occlusion hook 1
 
@@ -62,50 +64,33 @@ internal sealed class CensorRenderer
             var yawFwd = new Vector3(MathF.Sin(chr.Rotation), 0f, MathF.Cos(chr.Rotation));
             var frame  = BodyFrame.Build(bones, yawFwd);
 
-            // Indexed loop: gives us ruleIdx for the occlusion cache key without
-            // an O(n) IndexOf per rule per character per frame.
-            for (var ri = 0; ri < cfg.Rules.Count; ri++)
+            foreach (var rule in cfg.Rules)
             {
-                var rule = cfg.Rules[ri];
                 if (!rule.Enabled || budget <= 0) continue;
                 if (!bones.TryGetValue(rule.BoneA, out var a)) continue;
 
-                var bustBoost = rule.BustSensitivity > 0f && traits.Valid
-                    ? 1f + (traits.BustNorm - 0.5f) * rule.BustSensitivity
-                    : 1f;
+                var bustBoost = RulePlacement.BustBoost(rule, traits);
+                var scaleA    = RulePlacement.OffsetScale(rule, rule.Space, a, bustBoost);
+                var radScale  = RulePlacement.RadiusScale(rule, a, bustBoost);
 
-                var scaleA   = (rule.ScaleWithBone ? Math.Clamp(a.Uniform, 0.05f, 8f) : 1f) * bustBoost;
-                var radScale = (rule.ScaleWithBone ? Math.Clamp(a.Largest, 0.05f, 8f) : 1f) * bustBoost;
-
-                var offA = rule.OffsetFor(traits);
-                if (rule.MirrorRight && rule.BoneA.EndsWith("_r", StringComparison.Ordinal))
-                    offA.X = -offA.X;
-
-                var pa = Offset(a, offA, scaleA, rule.Space, frame);
+                var offA = RulePlacement.EffectiveOffset(rule, rule.BoneA, traits);
+                var pa   = RulePlacement.Apply(rule.Space, a, offA, scaleA, frame);
 
                 // Surface normal ~= the direction the censor was pushed in.
-                var nrm = rule.Space switch
-                {
-                    OffsetSpace.Body when frame.Valid =>
-                        frame.Right * offA.X + frame.Up * offA.Y + frame.Fwd * offA.Z,
-                    OffsetSpace.BoneLocal => Vector3.Transform(offA, a.Rot),
-                    _ => frame.Valid ? frame.Fwd : Vector3.Zero,
-                };
+                var nrm = RulePlacement.Direction(rule.Space, a, offA, frame);
                 if (nrm.LengthSquared() < 1e-6f && frame.Valid) nrm = frame.Fwd;
 
                 var visible = occlusion.ShouldDraw(                // occlusion hook 2
-                    chr.GameObjectId, ri, pa, nrm, rule.Radius * radScale);
+                    chr.GameObjectId, rule.Id, pa, nrm, rule.Radius * radScale);
 
                 if (visible)
                 {
                     if (!string.IsNullOrEmpty(rule.BoneB) && bones.TryGetValue(rule.BoneB, out var b))
                     {
-                        var scaleB = (rule.ScaleWithBone ? Math.Clamp(b.Uniform, 0.05f, 8f) : 1f) * bustBoost;
-                        var offB = rule.OffsetFor(traits);
-                        if (rule.MirrorRight && rule.BoneB.EndsWith("_r", StringComparison.Ordinal))
-                            offB.X = -offB.X;
+                        var scaleB = RulePlacement.OffsetScale(rule, rule.Space, b, bustBoost);
+                        var offB   = RulePlacement.EffectiveOffset(rule, rule.BoneB, traits);
 
-                        DrawCapsule(dl, pa, Offset(b, offB, scaleB, rule.Space, frame), rule, radScale);
+                        DrawCapsule(dl, pa, RulePlacement.Apply(rule.Space, b, offB, scaleB, frame), rule, radScale);
                     }
                     else
                     {
@@ -123,7 +108,7 @@ internal sealed class CensorRenderer
 
                         if (cfg.DebugShowReasonText)
                         {
-                            var reason = occlusion.ReasonFor(chr.GameObjectId, ri);
+                            var reason = occlusion.ReasonFor(chr.GameObjectId, rule.Id);
                             if (reason.Length > 0)
                                 dl.AddText(sv + new Vector2(9f, -7f),
                                            visible ? 0xFF80FF80u : 0xFF8080FFu,
@@ -137,13 +122,10 @@ internal sealed class CensorRenderer
 
     private bool ShouldCensor(ICharacter chr, ulong myId)
     {
-        var isMe = chr.GameObjectId == myId;
-        if (isMe && !cfg.CensorSelf) return false;
-
         return cfg.Filter switch
         {
             TargetFilter.Everyone      => true,
-            TargetFilter.EveryoneButMe => !isMe || cfg.CensorSelf,
+            TargetFilter.EveryoneButMe => chr.GameObjectId != myId,
             TargetFilter.Whitelist     => cfg.NameList.Contains(chr.Name.TextValue),
             TargetFilter.Blacklist     => !cfg.NameList.Contains(chr.Name.TextValue),
             _ => false,
@@ -155,10 +137,14 @@ internal sealed class CensorRenderer
     /// Projects a world-space sphere to a screen-space circle without needing
     /// the camera basis: probe three orthogonal world axes and take the largest
     /// projected offset. Conservative (never under-covers) and cheap enough.
+    ///
+    /// Only "behind the camera" rejects. A centre just off-screen still yields
+    /// a usable position, and the part of the circle that pokes into the
+    /// viewport has to be covered; ImGui clips the rest.
     private static bool TryProject(Vector3 world, float radius, out Vector2 center, out float px)
     {
         px = 0f;
-        if (!Svc.GameGui.WorldToScreen(world, out center)) return false;
+        if (!Svc.GameGui.WorldToScreen(world, out center, out _)) return false;
 
         Span<Vector3> axes = stackalloc Vector3[3]
         {
@@ -166,20 +152,11 @@ internal sealed class CensorRenderer
         };
 
         foreach (var ax in axes)
-            if (Svc.GameGui.WorldToScreen(world + ax, out var p))
+            if (Svc.GameGui.WorldToScreen(world + ax, out var p, out _))
                 px = MathF.Max(px, Vector2.Distance(center, p));
 
         return px >= 1.5f;
     }
-
-    private static Vector3 Offset(in BoneXf bone, Vector3 off, float scale,
-                                  OffsetSpace space, in BodyFrame frame)
-        => space switch
-        {
-            OffsetSpace.Body      => frame.Valid ? frame.Apply(bone.Pos, off, scale) : bone.Pos,
-            OffsetSpace.BoneLocal => bone.Pos + Vector3.Transform(off * scale, bone.Rot),
-            _                     => bone.Pos,
-        };
 
     private static void DrawMarkers(ImDrawListPtr dl, Vector3 raw, Vector3 shifted, in BodyFrame frame)
     {
@@ -281,7 +258,19 @@ internal sealed class CensorRenderer
     }
 
     private IDalamudTextureWrap? GetSticker(string path)
-        => string.IsNullOrWhiteSpace(path) || !System.IO.File.Exists(path)
+        => string.IsNullOrWhiteSpace(path) || !StickerExists(path)
                ? null
                : Svc.Textures.GetFromFile(path).GetWrapOrDefault();
+
+    /// File.Exists is a disk hit; Blob runs per region per frame. Re-check
+    /// every couple of seconds so a newly saved sticker still shows up.
+    private bool StickerExists(string path)
+    {
+        var now = Environment.TickCount64;
+        if (stickerExists.TryGetValue(path, out var e) && now - e.CheckedAt < 2000) return e.Exists;
+
+        var exists = System.IO.File.Exists(path);
+        stickerExists[path] = (exists, now);
+        return exists;
+    }
 }

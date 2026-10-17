@@ -28,10 +28,22 @@ public enum TargetFilter
 /// Which frame a rule's Offset is interpreted in.
 public enum OffsetSpace { World, Body, BoneLocal }
 
+/// Where an auto-fit measurement comes from.
+public enum FitSource
+{
+    /// Try vertices, fall back to the bone box. Recommended.
+    Auto = 0,
+    /// The per-bone AABB the game ships in the .mdl. Always available.
+    BoneBox = 1,
+    /// Decoded mesh vertices. Tighter, but not every model decodes.
+    Vertices = 2,
+}
+
+
 [Serializable]
 public class Configuration : IPluginConfiguration
 {
-    public int Version { get; set; } = 1;
+    public int Version { get; set; } = 2;
 
     // ================= master =================
 
@@ -44,6 +56,7 @@ public class Configuration : IPluginConfiguration
 
     /// Cover the whole character when the skeleton can't be read.
     public bool FailSafeFullBody = true;
+
 
     // ================= debug / logging =================
 
@@ -61,24 +74,22 @@ public class Configuration : IPluginConfiguration
 
     // ================= mesh auto-fit =================
 
-    /// Select vertices by skin weight. Far more reliable than the cone; the
-    /// cone only covers bones that no mesh is rigged to.
-    public bool FitUseWeights = true;
+    public FitSource FitSource = FitSource.Auto;
 
-    /// Minimum skin weight for a vertex to count as belonging to the bone.
+    /// Bone boxes bound everything weighted to the bone, so they over-cover on
+    /// large bones like j_kosi. Pull them in by this factor.
+    public float FitBoxShrink = 0.85f;
+
+    /// Select vertices by skin weight rather than proximity.
+    public bool FitUseWeights = true;
     public float FitWeightThreshold = 0.15f;
 
     /// Fall back to a spatial cone when weight selection finds too little.
     public bool FitSpatialFallback = true;
-
-    /// Cone radius used by the spatial fallback.
     public float FitGatherRadius = 0.25f;
-
-    /// Half-angle of the measurement cone, in degrees.
     public float FitConeDegrees = 35f;
 
     /// Percentile of the measured distances taken as "the surface".
-    /// 1.0 uses the single furthest vertex and is noise-prone.
     public float FitPercentile = 0.9f;
 
     /// Inflate the fitted radius by this factor.
@@ -86,12 +97,13 @@ public class Configuration : IPluginConfiguration
 
     public int FitMinSamples = 12;
 
+
     // ================= who =================
 
     public TargetFilter Filter = TargetFilter.EveryoneButMe;
 
-    /// Also required for self to be censored under any filter -- ShouldCensor
-    /// rejects yourself first if this is false.
+    /// Legacy (v1): self-censoring now follows the filter alone. Only read by
+    /// Migrate, kept so old configs still deserialize into it.
     public bool CensorSelf = false;
 
     /// Exact character names for the Whitelist / Blacklist filters.
@@ -153,13 +165,26 @@ public class Configuration : IPluginConfiguration
     /// If the customize array can't be read, censor anyway (safe default).
     public bool SkipUnknownRace = false;
 
-    public bool UseCustomizePlusIpc = false;
 
     // ================= rules =================
 
     public List<CensorRule> Rules = new();
 
     public void Save() => Svc.Pi.SavePluginConfig(this);
+
+    /// Brings an older saved config up to the current Version.
+    public void Migrate()
+    {
+        if (Version >= 2) return;
+
+        // v1 required CensorSelf on top of the filter, which made
+        // EveryoneButMe + CensorSelf the same as Everyone.
+        if (CensorSelf && Filter == TargetFilter.EveryoneButMe) Filter = TargetFilter.Everyone;
+        CensorSelf = false;
+
+        Version = 2;
+        Save();
+    }
 
     public static Configuration Default()
     {
@@ -207,6 +232,10 @@ public class Configuration : IPluginConfiguration
 [Serializable]
 public class CensorRule
 {
+    /// Stable identity for per-region state (occlusion, fit results), so
+    /// deleting or reordering rules never hands state to the wrong rule.
+    public Guid Id = Guid.NewGuid();
+
     public string Name = "New region";
     public bool Enabled = true;
 
@@ -222,6 +251,8 @@ public class CensorRule
     public float Radius = 0.05f;
 
     /// Follow the bone's live scale, which already includes Customize+.
+    /// Body-space offsets only follow the bone's own scale, since torso length
+    /// already tracks character height.
     public bool ScaleWithBone = true;
 
     /// Flip Offset.X for bones ending in "_r". Leave off when left and right

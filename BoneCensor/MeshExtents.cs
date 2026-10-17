@@ -3,262 +3,345 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Numerics;
+using System.Threading.Tasks;
 using Dalamud.Game.ClientState.Objects.Types;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
 using CSGameObject = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
 
 namespace BoneCensor;
 
-/// Measures how far the character's mesh surface sits from a bone, then hands
-/// back a bone-local offset and radius ready to drop into a rule.
+/// Works out how far the character's surface sits from a bone, then returns a
+/// bone-local offset and radius ready to drop into a rule.
 ///
-/// Primary selection is by skin weight: the vertices actually rigged to the
-/// target bone. That is pose-robust and needs no guessing. The spatial cone is
-/// only a fallback for bones absent from the model's bone tables.
+/// Primary source is the per-bone AABB the game ships inside every .mdl. It is
+/// already parsed by the time the file loads, needs no vertex buffers, and
+/// survives the Lumina failures that killed the previous two attempts. Vertex
+/// sampling is used only when it decoded cleanly and the user asks for it.
 internal static unsafe class MeshExtents
 {
+    // Fits load models on a worker thread while the UI reads these, so every
+    // access goes through the lock.
     private static readonly Dictionary<string, MdlGeometry?> cache = new(StringComparer.Ordinal);
+    private static readonly object cacheLock = new();
+    private const int MaxCached = 64;
 
     public struct FitResult
     {
         public bool Ok;
         public Vector3 LocalOffset;
         public float Radius;
-        public int Samples;
-        public int Considered;
-        public bool UsedWeights;
+        public string Source;
         public string Note;
         public string Detail;
     }
 
-    public static int CacheCount => cache.Count;
+    public static int CacheCount { get { lock (cacheLock) return cache.Count; } }
 
     public static void ClearCache()
     {
-        cache.Clear();
+        lock (cacheLock) cache.Clear();
         Svc.Log.Information("[BoneCensor] Model geometry cache cleared.");
     }
 
-    public static IEnumerable<(string Path, string Status)> CacheEntries()
+    public static List<(string Path, string Status)> CacheEntries()
     {
-        foreach (var (k, v) in cache)
-            yield return (k, v?.Diagnostic ?? "FAILED");
+        lock (cacheLock)
+        {
+            var list = new List<(string, string)>(cache.Count);
+            foreach (var (k, v) in cache) list.Add((k, v?.Diagnostic ?? "FAILED"));
+            return list;
+        }
     }
 
-    /// Bones the loaded models actually skin to. Useful when a rule names a
-    /// bone the mesh has never heard of.
-    public static IEnumerable<string> KnownBones()
+    public static SortedSet<string> KnownBones()
     {
         var seen = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (var g in cache.Values)
-            if (g != null)
+        lock (cacheLock)
+        {
+            foreach (var g in cache.Values)
+            {
+                if (g == null) continue;
+                foreach (var b in g.BoneBoxes.Keys) seen.Add(b);
                 foreach (var b in g.ByBone.Keys) seen.Add(b);
+            }
+        }
 
         return seen;
     }
 
     // =====================================================================
 
-    public static FitResult Fit(ICharacter chr, CensorRule rule, Configuration cfg)
+    /// Reads everything that lives in game memory right now, on the calling
+    /// (framework) thread, then parses models and measures on a worker so the
+    /// first fit doesn't stall a frame. Model space here is the draw object's
+    /// own space: unrotated and unscaled, the space the .mdl data is in.
+    public static Task<FitResult> FitAsync(ICharacter chr, CensorRule rule, Configuration cfg)
     {
-        var res = new FitResult { Note = string.Empty, Detail = string.Empty };
+        var res = new FitResult { Note = string.Empty, Detail = string.Empty, Source = "none" };
 
         var bones = new Dictionary<string, BoneXf>(256, StringComparer.Ordinal);
-        if (!SkeletonReader.TryGetBones(chr.Address, bones))
+        if (!SkeletonReader.TryGetBones(chr.Address, bones, out var drawXf))
         {
             res.Note = "skeleton not readable";
-            return res;
+            return Task.FromResult(res);
         }
 
         if (!bones.TryGetValue(rule.BoneA, out var bone))
         {
             res.Note = $"bone '{rule.BoneA}' is not on this character";
-            return res;
+            return Task.FromResult(res);
         }
 
         var traits = CharacterTraits.Read(chr);
 
-        // ---- world <-> model space -------------------------------------
-        // Model forward is +Z, and Vector3.Transform's row-vector convention
-        // maps (0,0,1) to (sin r, 0, cos r), which is the game's own forward.
-        var rotQ = Quaternion.CreateFromAxisAngle(Vector3.UnitY, chr.Rotation);
-        var invRot = Quaternion.Inverse(rotQ);
-        var bonePos = Vector3.Transform(bone.Pos - chr.Position, invRot);
-
-        // ---- direction to measure along, mirrored exactly as the renderer
+        // ---- direction, exactly as the renderer resolves it -------------
         var yawFwd = new Vector3(MathF.Sin(chr.Rotation), 0f, MathF.Cos(chr.Rotation));
         var frame = BodyFrame.Build(bones, yawFwd);
+        var mirrored = RulePlacement.Mirrors(rule, rule.BoneA);
+        var off = RulePlacement.EffectiveOffset(rule, rule.BoneA, traits);
 
-        var mirrored = rule.MirrorRight && rule.BoneA.EndsWith("_r", StringComparison.Ordinal);
-
-        var off = rule.Offset;
-        if (mirrored) off.X = -off.X;
-
-        var dirWorld = rule.Space switch
-        {
-            OffsetSpace.Body when frame.Valid =>
-                frame.Right * off.X + frame.Up * off.Y + frame.Fwd * off.Z,
-            OffsetSpace.BoneLocal => Vector3.Transform(off, bone.Rot),
-            _ => off,
-        };
-
-        if (dirWorld.LengthSquared() < 1e-8f)
-            dirWorld = frame.Valid ? frame.Fwd : yawFwd;
+        var dirWorld = RulePlacement.Direction(rule.Space, bone, off, frame);
+        if (dirWorld.LengthSquared() < 1e-8f) dirWorld = frame.Valid ? frame.Fwd : yawFwd;
 
         var dirWorldUnit = Vector3.Normalize(dirWorld);
-        var dirModel = Vector3.Normalize(Vector3.Transform(dirWorldUnit, invRot));
+        var bonePosModel = drawXf.WorldToModel(bone.Pos);
+        var dirModelRaw = drawXf.WorldDirToModel(dirWorldUnit);
+        var dirModel = Vector3.Normalize(dirModelRaw);
 
-        // ---- gather ----------------------------------------------------
-        var geoms = GeometryFor(chr);
-        if (geoms.Count == 0)
+        // One model-space unit along dirModel is this many metres in the world.
+        var worldPerModel = 1f / MathF.Max(dirModelRaw.Length(), 1e-4f);
+        var lateralWorldPerModel = MathF.Max(drawXf.Scale.X, MathF.Max(drawXf.Scale.Y, drawXf.Scale.Z));
+
+        var paths = ModelPaths(chr);
+        if (paths.Count == 0)
         {
-            res.Note = "no model geometry could be read (see /xllog)";
-            return res;
+            res.Note = "character has no loaded models";
+            return Task.FromResult(res);
         }
 
+        // Fit always writes a bone-local offset, so divide out the bone-local scale.
+        var bustBoost = RulePlacement.BustBoost(rule, traits);
+        var scaleA = RulePlacement.OffsetScale(rule, OffsetSpace.BoneLocal, bone, bustBoost);
+        var radScale = RulePlacement.RadiusScale(rule, bone, bustBoost);
+        var boneRot = bone.Rot;
+        var boneName = rule.BoneA;
+        var ruleName = rule.Name;
+
+        return Task.Run(() =>
+        {
+            var geoms = GeometryFor(paths);
+            if (geoms.Count == 0)
+            {
+                res.Note = "no model geometry could be read (see /xllog)";
+                return res;
+            }
+
+            // ---- measure (model units) ----------------------------------
+            float reach = 0f, radius = 0f;
+
+            var wantVerts = cfg.FitSource is FitSource.Vertices or FitSource.Auto;
+            var wantBox = cfg.FitSource is FitSource.BoneBox or FitSource.Auto;
+
+            if (wantVerts &&
+                TryFitVertices(geoms, boneName, cfg, bonePosModel, dirModel, out reach, out radius, out var vDetail))
+            {
+                res.Source = "vertices";
+                res.Detail = vDetail;
+            }
+            else if (wantBox &&
+                     TryFitBox(geoms, boneName, cfg, bonePosModel, dirModel, out reach, out radius, out var bDetail))
+            {
+                res.Source = "bone box";
+                res.Detail = bDetail;
+            }
+            else
+            {
+                res.Note = cfg.FitSource == FitSource.Vertices
+                    ? "no usable vertices for this bone - switch the fit source to Auto or Bone box"
+                    : $"'{boneName}' has no usable box or vertices in any equipped model. " +
+                      $"Known bones nearby: {string.Join(", ", FirstFew(boneName))}";
+                return res;
+            }
+
+            // ---- model units -> metres ----------------------------------
+            reach *= worldPerModel;
+            radius *= lateralWorldPerModel;
+
+            if (reach is < 0.003f or > 0.6f)
+            {
+                res.Note = $"measured reach {reach * 100f:F1} cm is out of range - rejected";
+                return res;
+            }
+
+            radius *= MathF.Max(cfg.FitPadding, 1f);
+            var reachRaw = reach;
+
+            // ---- divide out what the renderer multiplies back in --------
+            if (scaleA > 0.01f) reach /= scaleA;
+            if (radScale > 0.01f) radius /= radScale;
+
+            var local = Vector3.Transform(dirWorldUnit * reach, Quaternion.Inverse(boneRot));
+            if (mirrored) local.X = -local.X;   // the renderer flips X again
+
+            res.Ok = true;
+            res.LocalOffset = local;
+            res.Radius = radius;
+            res.Note = $"reach {reachRaw * 100f:F1} cm, radius {radius * radScale * 100f:F1} cm " +
+                       $"(from {res.Source})";
+
+            Svc.Log.Information($"[BoneCensor] Fit '{ruleName}' on {boneName}: {res.Note}");
+            Svc.Log.Information($"[BoneCensor]   {res.Detail}");
+            Svc.Log.Information($"[BoneCensor]   local offset ({local.X:F3}, {local.Y:F3}, {local.Z:F3}), " +
+                                $"scaleA {scaleA:F2}, radScale {radScale:F2}");
+
+            return res;
+        });
+    }
+
+    // ---- bone box ---------------------------------------------------------
+
+    /// The box is an AABB, so the distance from the bone to its far face along
+    /// a unit direction is the box support function:
+    ///   dot(centre - bone, dir) + |h.x*dir.x| + |h.y*dir.y| + |h.z*dir.z|
+    private static bool TryFitBox(List<(string Path, MdlGeometry Geo)> geoms, string boneName,
+                                  Configuration cfg, Vector3 bonePos, Vector3 dir,
+                                  out float reach, out float radius, out string detail)
+    {
+        reach = 0f;
+        radius = 0f;
+        detail = string.Empty;
+
+        var best = float.MinValue;
+        var bestFrom = string.Empty;
+        var bestSpace = string.Empty;
+
+        foreach (var (path, g) in geoms)
+        {
+            if (!g.BoneBoxes.TryGetValue(boneName, out var box)) continue;
+            if (box.Degenerate) continue;
+
+            var half = box.Half;
+            var centre = box.Centre;
+
+            // The boxes could be stored in model space or bone-local space and
+            // the format docs do not say which, so decide per model and say so
+            // in the log. The two cases are far apart: a chest bone sits over a
+            // metre from the model origin.
+            var dModel = Vector3.Distance(centre, bonePos);
+            var dLocal = centre.Length();
+
+            string space;
+            Vector3 centreModel;
+
+            if (dModel <= 0.6f) { space = "model"; centreModel = centre; }
+            else if (dLocal <= 0.6f) { space = "bone-local"; centreModel = bonePos + centre; }
+            else continue;                            // neither reading is sane
+
+            var support = Vector3.Dot(centreModel - bonePos, dir)
+                        + MathF.Abs(half.X * dir.X)
+                        + MathF.Abs(half.Y * dir.Y)
+                        + MathF.Abs(half.Z * dir.Z);
+
+            support *= Math.Clamp(cfg.FitBoxShrink, 0.2f, 1f);
+            if (support <= best) continue;
+
+            best = support;
+
+            // Extent perpendicular to the measurement direction.
+            radius = MathF.Sqrt(half.X * half.X * (1f - dir.X * dir.X) +
+                                half.Y * half.Y * (1f - dir.Y * dir.Y) +
+                                half.Z * half.Z * (1f - dir.Z * dir.Z))
+                     * Math.Clamp(cfg.FitBoxShrink, 0.2f, 1f);
+
+            bestFrom = Path.GetFileName(path);
+            bestSpace = space;
+
+            detail = $"box from {bestFrom} ({bestSpace} space), " +
+                     $"half extents ({half.X:F3}, {half.Y:F3}, {half.Z:F3})";
+        }
+
+        if (best <= float.MinValue) return false;
+
+        reach = best;
+        if (radius < reach * 0.15f) radius = reach * 0.35f;
+        return reach > 0f;
+    }
+
+    // ---- vertices ---------------------------------------------------------
+
+    private static bool TryFitVertices(List<(string Path, MdlGeometry Geo)> geoms, string boneName,
+                                       Configuration cfg, Vector3 bonePos, Vector3 dir,
+                                       out float reach, out float radius, out string detail)
+    {
+        reach = 0f;
+        radius = 0f;
+        detail = string.Empty;
+
         var cosLimit = MathF.Cos(Math.Clamp(cfg.FitConeDegrees, 5f, 89f) * MathF.PI / 180f);
-        var gather = MathF.Max(cfg.FitGatherRadius, 0.02f);
-        var gatherSq = gather * gather;
+        var gatherSq = MathF.Max(cfg.FitGatherRadius, 0.02f) * MathF.Max(cfg.FitGatherRadius, 0.02f);
         var threshold = Math.Clamp(cfg.FitWeightThreshold, 0.01f, 1f);
 
         var axial = new List<float>(8192);
         var lateral = new List<float>(8192);
         var parts = new List<string>();
-        var considered = 0;
 
-        void Accumulate(Vector3 v, bool useRadius)
+        void Accumulate(Vector3 v, bool limitRadius)
         {
             var d = v - bonePos;
             var lenSq = d.LengthSquared();
+            if (lenSq < 1e-8f || lenSq > 1f) return;
+            if (limitRadius && lenSq > gatherSq) return;
 
-            if (lenSq < 1e-8f) return;
-            if (lenSq > 1f) return;                        // > 1 m: not this region
-            if (useRadius && lenSq > gatherSq) return;
-
-            var len = MathF.Sqrt(lenSq);
-            var a = Vector3.Dot(d, dirModel);
-            if (a / len < cosLimit) return;                // outside the cone
+            var a = Vector3.Dot(d, dir);
+            if (a / MathF.Sqrt(lenSq) < cosLimit) return;
 
             axial.Add(a);
-            lateral.Add((d - dirModel * a).Length());
+            lateral.Add((d - dir * a).Length());
         }
 
         if (cfg.FitUseWeights)
         {
             foreach (var (path, g) in geoms)
             {
-                if (!g.ByBone.TryGetValue(rule.BoneA, out var weighted)) continue;
+                if (!g.HasVertices) continue;
+                if (!g.ByBone.TryGetValue(boneName, out var weighted)) continue;
 
                 var before = axial.Count;
                 foreach (var wv in weighted)
                 {
                     if (wv.Weight < threshold) continue;
-                    considered++;
                     Accumulate(g.Positions[wv.Index], false);
                 }
 
-                if (axial.Count > before)
-                    parts.Add($"{Path.GetFileName(path)} {axial.Count - before}");
+                if (axial.Count > before) parts.Add($"{Path.GetFileName(path)} {axial.Count - before}w");
             }
-
-            res.UsedWeights = axial.Count > 0;
         }
 
-        // Fallback: the bone is not in any bone table (custom IVCS bone on a
-        // mesh that does not use it, say), so select on position instead.
         if (axial.Count < Math.Max(cfg.FitMinSamples, 4) && cfg.FitSpatialFallback)
         {
             axial.Clear();
             lateral.Clear();
             parts.Clear();
-            considered = 0;
-            res.UsedWeights = false;
 
             foreach (var (path, g) in geoms)
             {
-                var before = axial.Count;
-                foreach (var v in g.Positions)
-                {
-                    if (Vector3.DistanceSquared(v, bonePos) > gatherSq) continue;
-                    considered++;
-                    Accumulate(v, true);
-                }
+                if (!g.HasVertices) continue;
 
-                if (axial.Count > before)
-                    parts.Add($"{Path.GetFileName(path)} {axial.Count - before}");
+                var before = axial.Count;
+                foreach (var v in g.Positions) Accumulate(v, true);
+                if (axial.Count > before) parts.Add($"{Path.GetFileName(path)} {axial.Count - before}s");
             }
         }
 
-        res.Considered = considered;
-        res.Samples = axial.Count;
-
-        if (axial.Count < Math.Max(cfg.FitMinSamples, 4))
-        {
-            var known = string.Join(", ", FirstFew(rule.BoneA));
-            res.Note = $"only {axial.Count} usable vertices ({considered} candidates). " +
-                       (res.UsedWeights || considered > 0
-                           ? "Widen the cone, or lower the weight threshold."
-                           : $"'{rule.BoneA}' is not skinned in this model. Similar: {known}");
-            return res;
-        }
+        if (axial.Count < Math.Max(cfg.FitMinSamples, 4)) return false;
 
         var pct = Math.Clamp(cfg.FitPercentile, 0.5f, 1f);
-        var reach = Percentile(axial, pct);
-        var radius = Percentile(lateral, pct);
+        reach = Percentile(axial, pct);
+        radius = Percentile(lateral, pct);
+        if (radius < reach * 0.15f) radius = reach * 0.35f;
 
-        if (radius < reach * 0.15f) radius = reach * 0.35f;      // degenerate spread
-        radius *= MathF.Max(cfg.FitPadding, 1f);
-
-        // ---- divide out what the renderer will multiply back in ---------
-        // Mirrors CensorRenderer exactly so the fit reproduces the measurement
-        // at the character's current Customize+ and bust state.
-        var bustBoost = rule.BustSensitivity > 0f && traits.Valid
-            ? 1f + (traits.BustNorm - 0.5f) * rule.BustSensitivity
-            : 1f;
-
-        var scaleA = (rule.ScaleWithBone ? Math.Clamp(bone.Uniform, 0.05f, 8f) : 1f) * bustBoost;
-        var radScale = (rule.ScaleWithBone ? Math.Clamp(bone.Largest, 0.05f, 8f) : 1f) * bustBoost;
-
-        var reachRaw = reach;
-        if (scaleA > 0.01f) reach /= scaleA;
-        if (radScale > 0.01f) radius /= radScale;
-
-        // Bone-local, because the renderer applies bone.Rot to the offset.
-        var local = Vector3.Transform(dirWorldUnit * reach, Quaternion.Inverse(bone.Rot));
-
-        // The renderer flips X again for _r bones, so pre-unflip it here.
-        if (mirrored) local.X = -local.X;
-
-        res.Ok = true;
-        res.LocalOffset = local;
-        res.Radius = radius;
-
-        res.Note = $"reach {reachRaw * 100f:F1} cm, radius {radius * 100f:F1} cm " +
-                   $"({(res.UsedWeights ? "skin weights" : "spatial cone")}, " +
-                   $"{axial.Count}/{considered} verts)";
-
-        res.Detail = parts.Count > 0 ? string.Join("  |  ", parts) : string.Empty;
-
-        Svc.Log.Information($"[BoneCensor] Fit '{rule.Name}' on {rule.BoneA}: {res.Note}");
-        if (res.Detail.Length > 0) Svc.Log.Information($"[BoneCensor]   from {res.Detail}");
-        Svc.Log.Information($"[BoneCensor]   local offset ({local.X:F3}, {local.Y:F3}, {local.Z:F3}), " +
-                            $"scaleA {scaleA:F2}, radScale {radScale:F2}, " +
-                            $"nearest {Min(axial) * 100f:F1} cm, furthest {Max(axial) * 100f:F1} cm");
-
-        return res;
-    }
-
-    private static IEnumerable<string> FirstFew(string like)
-    {
-        var n = 0;
-        var stem = like.Length >= 4 ? like[..4] : like;
-
-        foreach (var b in KnownBones())
-        {
-            if (!b.StartsWith(stem, StringComparison.OrdinalIgnoreCase)) continue;
-            yield return b;
-            if (++n >= 6) yield break;
-        }
+        detail = $"{axial.Count} vertices from {string.Join(", ", parts)}";
+        return reach > 0f;
     }
 
     private static float Percentile(List<float> values, float p)
@@ -268,17 +351,25 @@ internal static unsafe class MeshExtents
         return values[Math.Clamp(i, 0, values.Count - 1)];
     }
 
-    private static float Min(List<float> v) { var m = float.MaxValue; foreach (var x in v) m = MathF.Min(m, x); return m; }
-    private static float Max(List<float> v) { var m = float.MinValue; foreach (var x in v) m = MathF.Max(m, x); return m; }
+    private static IEnumerable<string> FirstFew(string like)
+    {
+        var stem = like.Length >= 4 ? like[..4] : like;
+        var n = 0;
+
+        foreach (var b in KnownBones())
+        {
+            if (!b.StartsWith(stem, StringComparison.OrdinalIgnoreCase)) continue;
+            yield return b;
+            if (++n >= 6) yield break;
+        }
+    }
 
     // =====================================================================
 
-    /// Every model currently drawn on this character. Clothing counts: the
-    /// visible silhouette is what we want to cover, and garments are skinned
-    /// to the same body bones.
-    private static List<(string Path, MdlGeometry Geo)> GeometryFor(ICharacter chr)
+    /// Framework thread only: walks the live draw object.
+    private static List<string> ModelPaths(ICharacter chr)
     {
-        var result = new List<(string, MdlGeometry)>(8);
+        var result = new List<string>(8);
 
         var go = (CSGameObject*)chr.Address;
         if (go == null) return result;
@@ -297,7 +388,6 @@ internal static unsafe class MeshExtents
         }
 
         var cb = (CharacterBase*)draw;
-        var failed = 0;
 
         for (var i = 0; i < cb->SlotCount; i++)
         {
@@ -309,36 +399,49 @@ internal static unsafe class MeshExtents
             if (handle == null) continue;
 
             var path = handle->ResourceHandle.FileName.ToString();
-            if (string.IsNullOrWhiteSpace(path)) continue;
+            if (!string.IsNullOrWhiteSpace(path)) result.Add(path);
+        }
 
+        return result;
+    }
+
+    private static List<(string Path, MdlGeometry Geo)> GeometryFor(List<string> paths)
+    {
+        var result = new List<(string, MdlGeometry)>(paths.Count);
+        var failed = 0;
+
+        foreach (var path in paths)
+        {
             var geo = Load(path);
             if (geo != null) result.Add((path, geo));
             else failed++;
         }
 
-        if (result.Count == 0)
-            Svc.Log.Warning($"[BoneCensor] Fit: none of {cb->SlotCount} model slots " +
-                            $"yielded geometry ({failed} parse failures).");
-        else if (failed > 0)
-            Svc.Log.Information($"[BoneCensor] Fit: {result.Count} models loaded, {failed} failed.");
-
+        Svc.Log.Information($"[BoneCensor] Fit: {result.Count} models usable, {failed} failed.");
         return result;
     }
 
     private static MdlGeometry? Load(string path)
     {
-        if (cache.TryGetValue(path, out var hit)) return hit;
+        lock (cacheLock)
+            if (cache.TryGetValue(path, out var hit)) return hit;
 
         var sw = Stopwatch.StartNew();
+        var ok = MdlGeometry.TryLoad(path, out var geo);
 
-        if (!MdlGeometry.TryLoad(path, out var geo))
+        lock (cacheLock)
         {
-            cache[path] = null;
+            // Every outfit change brings new paths; don't grow forever.
+            if (cache.Count >= MaxCached) cache.Clear();
+            cache[path] = ok ? geo : null;
+        }
+
+        if (!ok)
+        {
             Svc.Log.Warning($"[BoneCensor] Model load failed: {path} - {geo.Diagnostic}");
             return null;
         }
 
-        cache[path] = geo;
         Svc.Log.Information($"[BoneCensor] Loaded {path} in {sw.ElapsedMilliseconds} ms - {geo.Diagnostic}");
         return geo;
     }

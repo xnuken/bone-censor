@@ -18,6 +18,7 @@ public sealed class Plugin : IDalamudPlugin
         pi.Create<Svc>();
 
         cfg = pi.GetPluginConfig() as Configuration ?? Configuration.Default();
+        cfg.Migrate();
 
         occlusion = new Occlusion(cfg);
         renderer  = new CensorRenderer(cfg, occlusion);

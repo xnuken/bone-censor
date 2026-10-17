@@ -4,7 +4,8 @@ using System.Linq;
 using System.Numerics;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Interface.Windowing;
-using Dalamud.Bindings.ImGui;                 // newer projects: using Dalamud.Bindings.ImGui;
+using System.Threading.Tasks;
+using Dalamud.Bindings.ImGui;
 
 namespace BoneCensor;
 
@@ -13,10 +14,18 @@ internal sealed class ConfigWindow : Window
     private readonly Configuration cfg;
     private readonly Occlusion occlusion;
     private readonly Dictionary<string, BoneXf> browse = new(256, StringComparer.Ordinal);
-    private string fitNote = string.Empty;
     private string boneFilter = string.Empty;
     private string nameInput = string.Empty;
+
+    // Auto-fit runs in the background; the result is applied to whichever rule
+    // has fitRule's Id once it lands.
+    private Task<MeshExtents.FitResult>? fitTask;
+    private Guid fitRule;
+    private string fitKey = string.Empty;
+    private string fitNote = string.Empty;
     private string fitDetail = string.Empty;
+
+    private bool dirty;
 
     private static readonly (string Label, TargetFilter Value)[] FilterOptions =
     {
@@ -36,12 +45,36 @@ internal sealed class ConfigWindow : Window
 
     public override void Draw()
     {
-        if (ImGui.Checkbox("Enabled", ref cfg.Enabled)) cfg.Save();
+        PollFit();
+
+        if (ImGui.Checkbox("Enabled", ref cfg.Enabled)) Changed();
         ImGui.SameLine();
-        if (ImGui.Checkbox("Debug markers", ref cfg.DebugMarkers)) cfg.Save();
+        if (ImGui.Checkbox("Debug markers", ref cfg.DebugMarkers)) Changed();
 
-        if (!ImGui.BeginTabBar("##tabs")) return;
+        if (ImGui.BeginTabBar("##tabs"))
+        {
+            DrawTabs();
+            ImGui.EndTabBar();
+        }
 
+        // Sliders and drags report a change every frame while held; write the
+        // file once the user lets go instead of ~60 times a second.
+        if (dirty && !ImGui.IsAnyItemActive()) Flush();
+    }
+
+    public override void OnClose() => Flush();
+
+    private void Changed() => dirty = true;
+
+    private void Flush()
+    {
+        if (!dirty) return;
+        dirty = false;
+        cfg.Save();
+    }
+
+    private void DrawTabs()
+    {
         if (ImGui.BeginTabItem("Targets"))   { DrawTargets();     ImGui.EndTabItem(); }
         if (ImGui.BeginTabItem("Rules"))     { DrawRules();       ImGui.EndTabItem(); }
         if (ImGui.BeginTabItem("Style"))     { DrawStyle();       ImGui.EndTabItem(); }
@@ -49,8 +82,6 @@ internal sealed class ConfigWindow : Window
         if (ImGui.BeginTabItem("Bodies"))    { DrawBodies();      ImGui.EndTabItem(); }
         if (ImGui.BeginTabItem("Bones"))     { DrawBoneBrowser(); ImGui.EndTabItem(); }
         if (ImGui.BeginTabItem("Debug"))     { DrawDebug();       ImGui.EndTabItem(); }
-
-        ImGui.EndTabBar();
     }
 
     // ================= targets =================
@@ -66,32 +97,31 @@ internal sealed class ConfigWindow : Window
             {
                 if (!ImGui.Selectable(FilterOptions[i].Label, i == idx)) continue;
                 cfg.Filter = FilterOptions[i].Value;
-                cfg.Save();
+                Changed();
             }
 
             ImGui.EndCombo();
         }
 
-        if (ImGui.Checkbox("Also censor myself", ref cfg.CensorSelf)) cfg.Save();
         ImGui.SameLine();
-        Help("Required for any self-censoring: yourself is rejected before the filter runs.");
+        Help("Everyone and Blacklist include you; Whitelist includes you if your name is listed.");
 
         if (cfg.Filter is TargetFilter.Whitelist or TargetFilter.Blacklist)
             DrawNameList();
 
         ImGui.Separator();
 
-        if (ImGui.SliderFloat("Max distance (m)", ref cfg.MaxDistance, 2f, 60f)) cfg.Save();
-        if (ImGui.SliderInt("Max regions per frame", ref cfg.MaxRegionsPerFrame, 4, 256)) cfg.Save();
+        if (ImGui.SliderFloat("Max distance (m)", ref cfg.MaxDistance, 2f, 60f)) Changed();
+        if (ImGui.SliderInt("Max regions per frame", ref cfg.MaxRegionsPerFrame, 4, 256)) Changed();
         ImGui.SameLine();
         Help("Hard cap on blobs drawn per frame. Lower this first if crowded zones stutter.");
 
         ImGui.Separator();
 
         if (ImGui.Checkbox("Cover whole body if the skeleton can't be read", ref cfg.FailSafeFullBody))
-            cfg.Save();
-        if (ImGui.Checkbox("Disable during cutscenes", ref cfg.DisableInCutscene)) cfg.Save();
-        if (ImGui.Checkbox("Disable in group pose", ref cfg.DisableInGpose)) cfg.Save();
+            Changed();
+        if (ImGui.Checkbox("Disable during cutscenes", ref cfg.DisableInCutscene)) Changed();
+        if (ImGui.Checkbox("Disable in group pose", ref cfg.DisableInGpose)) Changed();
     }
 
     private void DrawNameList()
@@ -105,7 +135,7 @@ internal sealed class ConfigWindow : Window
             if (ImGui.Button($"Add target: {tn}") && !cfg.NameList.Contains(tn))
             {
                 cfg.NameList.Add(tn);
-                cfg.Save();
+                Changed();
             }
         }
         else
@@ -123,7 +153,7 @@ internal sealed class ConfigWindow : Window
             if (!cfg.NameList.Contains(n))
             {
                 cfg.NameList.Add(n);
-                cfg.Save();
+                Changed();
             }
 
             nameInput = string.Empty;
@@ -141,7 +171,7 @@ internal sealed class ConfigWindow : Window
         if (remove != null)
         {
             cfg.NameList.Remove(remove);
-            cfg.Save();
+            Changed();
         }
     }
 
@@ -152,7 +182,7 @@ internal sealed class ConfigWindow : Window
         if (ImGui.Button("Add rule"))
         {
             cfg.Rules.Add(new CensorRule());
-            cfg.Save();
+            Changed();
         }
 
         ImGui.Separator();
@@ -166,46 +196,41 @@ internal sealed class ConfigWindow : Window
 
             if (ImGui.CollapsingHeader($"{rule.Name}###hdr{ri}"))
             {
-                if (ImGui.Checkbox("Enabled", ref rule.Enabled)) cfg.Save();
+                if (ImGui.Checkbox("Enabled", ref rule.Enabled)) Changed();
                 ImGui.SameLine();
                 if (ImGui.Button("Delete")) deleteAt = ri;
 
-                if (ImGui.InputText("Name", ref rule.Name, 64)) cfg.Save();
+                if (ImGui.InputText("Name", ref rule.Name, 64)) Changed();
 
                 // ---- placement ----
                 ImGui.Separator();
 
-                if (ImGui.InputText("Bone A", ref rule.BoneA, 64)) cfg.Save();
-                if (ImGui.InputText("Bone B (optional, makes a capsule)", ref rule.BoneB, 64)) cfg.Save();
+                if (ImGui.InputText("Bone A", ref rule.BoneA, 64)) Changed();
+                if (ImGui.InputText("Bone B (optional, makes a capsule)", ref rule.BoneB, 64)) Changed();
 
                 var sp = (int)rule.Space;
                 if (ImGui.Combo("Offset space", ref sp, "World\0Body frame\0Bone local\0"))
                 {
                     rule.Space = (OffsetSpace)sp;
-                    cfg.Save();
+                    Changed();
                 }
 
-                if (ImGui.DragFloat3("Offset", ref rule.Offset, 0.005f)) cfg.Save();
-                if (ImGui.DragFloat("Radius", ref rule.Radius, 0.002f, 0.01f, 1f)) cfg.Save();
+                if (ImGui.DragFloat3("Offset", ref rule.Offset, 0.005f)) Changed();
+                if (ImGui.DragFloat("Radius", ref rule.Radius, 0.002f, 0.01f, 1f)) Changed();
 
-                if (ImGui.Checkbox("Scale with bone", ref rule.ScaleWithBone)) cfg.Save();
+                if (ImGui.Checkbox("Scale with bone", ref rule.ScaleWithBone)) Changed();
                 ImGui.SameLine();
                 Help("Follows the bone's live scale, which already includes Customize+.");
 
-                if (ImGui.Checkbox("Mirror X on _r bones", ref rule.MirrorRight)) cfg.Save();
+                if (ImGui.Checkbox("Mirror X on _r bones", ref rule.MirrorRight)) Changed();
 
-                if (ImGui.SliderFloat("Bust sensitivity", ref rule.BustSensitivity, 0f, 1f)) cfg.Save();
+                if (ImGui.SliderFloat("Bust sensitivity", ref rule.BustSensitivity, 0f, 1f)) Changed();
                 ImGui.SameLine();
                 Help("Scales the offset by the vanilla bust slider. ~0.4 on chest rules, 0 elsewhere.");
 
-                if (rule.Space != OffsetSpace.World)
-                {
-                    ImGui.TextDisabled("Occlusion needs a non-zero offset to derive a surface normal.");
-                }
-                else
-                {
-                    ImGui.TextDisabled("World space: the backface test falls back to body-forward.");
-                }
+                ImGui.TextDisabled(rule.Space == OffsetSpace.World
+                    ? "World space: Offset is in metres along the world axes, from the bone."
+                    : "Occlusion needs a non-zero offset to derive a surface normal.");
 
                 // ---- appearance ----
                 ImGui.Separator();
@@ -214,12 +239,12 @@ internal sealed class ConfigWindow : Window
                 if (ImGui.Combo("Mode", ref mode, "Blur\0Mosaic\0Solid\0Sticker\0"))
                 {
                     rule.Mode = (CensorMode)mode;
-                    cfg.Save();
+                    Changed();
                 }
 
                 if (rule.Mode == CensorMode.Sticker)
                 {
-                    if (ImGui.InputText("Sticker PNG path", ref rule.StickerPath, 260)) cfg.Save();
+                    if (ImGui.InputText("Sticker PNG path", ref rule.StickerPath, 260)) Changed();
                     if (rule.StickerPath.Length > 0 && !System.IO.File.Exists(rule.StickerPath))
                         ImGui.TextDisabled("File not found - will fall back to the solid colour.");
                 }
@@ -229,29 +254,31 @@ internal sealed class ConfigWindow : Window
 
                 if (Svc.Targets.Target is ICharacter fitTgt)
                 {
-                    if (ImGui.Button("Auto-fit from model"))
+                    var busy = fitTask != null;
+                    if (busy) ImGui.BeginDisabled();
+                    if (ImGui.Button(busy && fitRule == rule.Id ? "Fitting..." : "Auto-fit from model"))
                     {
-                        var fit = MeshExtents.Fit(fitTgt, rule, cfg);
-                        fitNote = fit.Note;
-                        fitDetail = fit.Detail;
-
-                        if (fit.Ok)
-                        {
-                            rule.Space = OffsetSpace.BoneLocal;
-                            rule.Offset = fit.LocalOffset;
-                            rule.Radius = fit.Radius;
-                            cfg.Save();
-                        }
+                        var t = CharacterTraits.Read(fitTgt);
+                        fitRule = rule.Id;
+                        fitKey = t.Valid ? t.Key : string.Empty;
+                        fitNote = fitDetail = string.Empty;
+                        fitTask = MeshExtents.FitAsync(fitTgt, rule, cfg);
                     }
+                    if (busy) ImGui.EndDisabled();
 
                     ImGui.SameLine();
-                    Help("Finds the vertices skinned to this bone, measures how far they reach " +
-                         "along the current offset direction, and rewrites Offset and Radius in " +
-                         "bone-local space. Stand in a neutral pose. First press parses every " +
-                         "equipped model, so it may take a moment.");
+                    Help("Measures how far the model surface sits from this bone along the " +
+                         "current offset direction, then rewrites Offset and Radius in bone-local " +
+                         "space. Stand in a neutral pose. First press parses every equipped model.\n\n" +
+                         "If the target's race has an override, the override is refitted instead. " +
+                         "Switching a rule to bone-local space clears its overrides, since they " +
+                         "were saved in the old space.");
 
-                    if (fitNote.Length > 0) ImGui.TextWrapped(fitNote);
-                    if (fitDetail.Length > 0) ImGui.TextDisabled(fitDetail);
+                    if (fitRule == rule.Id)
+                    {
+                        if (fitNote.Length > 0) ImGui.TextWrapped(fitNote);
+                        if (fitDetail.Length > 0) ImGui.TextDisabled(fitDetail);
+                    }
                 }
                 else
                 {
@@ -270,7 +297,7 @@ internal sealed class ConfigWindow : Window
                         if (ImGui.Button($"Save offset for {t.Mask} ({t.Key})"))
                         {
                             rule.Overrides[t.Key] = rule.Offset;
-                            cfg.Save();
+                            Changed();
                         }
 
                         if (rule.Overrides.ContainsKey(t.Key))
@@ -279,7 +306,7 @@ internal sealed class ConfigWindow : Window
                             if (ImGui.Button("Clear override"))
                             {
                                 rule.Overrides.Remove(t.Key);
-                                cfg.Save();
+                                Changed();
                             }
                         }
                     }
@@ -307,7 +334,7 @@ internal sealed class ConfigWindow : Window
                     if (removeKey != null)
                     {
                         rule.Overrides.Remove(removeKey);
-                        cfg.Save();
+                        Changed();
                     }
 
                     ImGui.TreePop();
@@ -320,7 +347,7 @@ internal sealed class ConfigWindow : Window
         if (deleteAt is { } d)
         {
             cfg.Rules.RemoveAt(d);
-            cfg.Save();
+            Changed();
         }
     }
 
@@ -331,15 +358,15 @@ internal sealed class ConfigWindow : Window
         ImGui.TextDisabled("Each rule picks its own mode. These are the shared paint settings.");
         ImGui.Separator();
 
-        if (ImGui.SliderFloat("Blur strength", ref cfg.BlurStrength, 0.5f, 16f)) cfg.Save();
+        if (ImGui.SliderFloat("Blur strength", ref cfg.BlurStrength, 0.5f, 16f)) Changed();
         ImGui.SameLine();
         Help("Dalamud's own default is 1.5. Mosaic mode clamps this to at least 4.");
 
-        if (ImGui.ColorEdit4("Tint", ref cfg.Tint)) cfg.Save();
+        if (ImGui.ColorEdit4("Tint", ref cfg.Tint)) Changed();
         ImGui.SameLine();
         Help("Laid over blurred and mosaic regions. Alpha 0 = no tint.");
 
-        if (ImGui.SliderFloat("Noise opacity", ref cfg.NoiseOpacity, 0f, 1f)) cfg.Save();
+        if (ImGui.SliderFloat("Noise opacity", ref cfg.NoiseOpacity, 0f, 1f)) Changed();
         ImGui.SameLine();
         Help("Grain over the blur, hides banding. Dalamud's default is 0.17.");
 
@@ -349,7 +376,7 @@ internal sealed class ConfigWindow : Window
         if (ImGui.ColorEdit4("Solid colour", ref solid))
         {
             cfg.SolidColor = ImGui.ColorConvertFloat4ToU32(solid);
-            cfg.Save();
+            Changed();
         }
 
         ImGui.SameLine();
@@ -357,8 +384,8 @@ internal sealed class ConfigWindow : Window
 
         ImGui.Separator();
 
-        if (ImGui.SliderFloat("Mosaic cell (px)", ref cfg.MosaicCell, 3f, 48f)) cfg.Save();
-        if (ImGui.SliderFloat("Mosaic grid alpha", ref cfg.MosaicGridAlpha, 0f, 1f)) cfg.Save();
+        if (ImGui.SliderFloat("Mosaic cell (px)", ref cfg.MosaicCell, 3f, 48f)) Changed();
+        if (ImGui.SliderFloat("Mosaic grid alpha", ref cfg.MosaicGridAlpha, 0f, 1f)) Changed();
     }
 
     // ================= occlusion =================
@@ -370,7 +397,7 @@ internal sealed class ConfigWindow : Window
             "Off (always censor)\0Facing only\0Facing + walls\0Facing + walls + characters\0"))
         {
             cfg.Occlusion = (OcclusionMode)om;
-            cfg.Save();
+            Changed();
         }
 
         ImGui.Separator();
@@ -426,19 +453,19 @@ internal sealed class ConfigWindow : Window
 
         ImGui.Separator();
 
-        if (ImGui.SliderFloat("Backface slack", ref cfg.BackfaceSlack, 0f, 0.5f)) cfg.Save();
+        if (ImGui.SliderFloat("Backface slack", ref cfg.BackfaceSlack, 0f, 0.5f)) Changed();
         ImGui.SameLine();
         Help("Higher = censors further past the silhouette edge.");
 
-        if (ImGui.SliderInt("Hide after N frames", ref cfg.HideAfterFrames, 1, 30)) cfg.Save();
+        if (ImGui.SliderInt("Hide after N frames", ref cfg.HideAfterFrames, 1, 30)) Changed();
         ImGui.SameLine();
         Help("Hiding is delayed by N frames; revealing is always instant.");
 
         if (cfg.Occlusion >= OcclusionMode.BackfaceAndWorld)
         {
-            if (ImGui.SliderFloat("Ray epsilon (m)", ref cfg.RayEpsilon, 0.05f, 1f)) cfg.Save();
-            if (ImGui.SliderInt("Rays per frame", ref cfg.RaysPerFrame, 0, 200)) cfg.Save();
-            if (ImGui.InputInt("Layer mask", ref cfg.RayLayerMask)) cfg.Save();
+            if (ImGui.SliderFloat("Ray epsilon (m)", ref cfg.RayEpsilon, 0.05f, 1f)) Changed();
+            if (ImGui.SliderInt("Rays per frame", ref cfg.RaysPerFrame, 0, 200)) Changed();
+            if (ImGui.InputInt("Layer mask", ref cfg.RayLayerMask)) Changed();
             ImGui.SameLine();
             Help("Try 2147483647 if walls are not blocking.");
         }
@@ -447,6 +474,55 @@ internal sealed class ConfigWindow : Window
         ImGui.TextWrapped("Occlusion is best-effort, not a guarantee. It cannot see clothing, " +
                           "hair, or the character's own limbs. Every uncertain case falls back " +
                           "to censoring. Use 'Off' if you need maximum reliability.");
+    }
+
+    // ================= auto-fit =================
+
+    private void PollFit()
+    {
+        if (fitTask is not { IsCompleted: true } task) return;
+        fitTask = null;
+
+        if (task.IsFaulted)
+        {
+            fitNote = $"fit failed: {task.Exception?.GetBaseException().Message}";
+            fitDetail = string.Empty;
+            Svc.Log.Error(task.Exception!, "[BoneCensor] Auto-fit failed");
+            return;
+        }
+
+        var fit = task.Result;
+        fitNote = fit.Note;
+        fitDetail = fit.Detail;
+        if (!fit.Ok) return;
+
+        var rule = cfg.Rules.Find(r => r.Id == fitRule);
+        if (rule == null) { fitNote = "rule was deleted before the fit finished"; return; }
+
+        if (rule.Space != OffsetSpace.BoneLocal)
+        {
+            // Overrides are stored in the rule's current space and would be
+            // wrong in bone-local; the base offset is the only one we measured.
+            if (rule.Overrides.Count > 0)
+                fitNote += $" - cleared {rule.Overrides.Count} race override(s) saved in {rule.Space} space";
+
+            rule.Overrides.Clear();
+            rule.Space = OffsetSpace.BoneLocal;
+            rule.Offset = fit.LocalOffset;
+        }
+        else if (fitKey.Length > 0 && rule.Overrides.ContainsKey(fitKey))
+        {
+            // The fit measured along this race's override, so it belongs there.
+            rule.Overrides[fitKey] = fit.LocalOffset;
+            fitNote += $" - written to the {fitKey} override";
+        }
+        else
+        {
+            rule.Offset = fit.LocalOffset;
+        }
+
+        rule.Radius = fit.Radius;
+        Changed();
     }
 
     private static void Row(string label, int value)
@@ -462,23 +538,23 @@ internal sealed class ConfigWindow : Window
 
     private void DrawDebug()
     {
-        if (ImGui.Checkbox("On-screen markers", ref cfg.DebugMarkers)) cfg.Save();
+        if (ImGui.Checkbox("On-screen markers", ref cfg.DebugMarkers)) Changed();
         ImGui.SameLine();
         Help("Yellow = raw bone, green = offset point, red line = body forward. " +
              "The ring around the offset point is green when drawn, red when suppressed.");
 
         if (ImGui.Checkbox("Show occlusion verdict next to markers", ref cfg.DebugShowReasonText))
-            cfg.Save();
+            Changed();
 
         ImGui.Separator();
 
-        if (ImGui.Checkbox("Periodic summary in the log", ref cfg.DebugLogging)) cfg.Save();
+        if (ImGui.Checkbox("Periodic summary in the log", ref cfg.DebugLogging)) Changed();
         if (cfg.DebugLogging)
         {
-            if (ImGui.SliderFloat("Interval (s)", ref cfg.DebugLogInterval, 0.25f, 30f)) cfg.Save();
+            if (ImGui.SliderFloat("Interval (s)", ref cfg.DebugLogInterval, 0.25f, 30f)) Changed();
         }
 
-        if (ImGui.Checkbox("Verbose per-region logging", ref cfg.DebugVerboseOcclusion)) cfg.Save();
+        if (ImGui.Checkbox("Verbose per-region logging", ref cfg.DebugVerboseOcclusion)) Changed();
         ImGui.SameLine();
         Help("Capped at 8 lines per frame. Still very noisy - turn it off when done.");
 
@@ -508,13 +584,13 @@ internal sealed class ConfigWindow : Window
         ImGui.TextUnformatted($"Model geometry cache: {MeshExtents.CacheCount} entries");
         if (ImGui.Button("Clear geometry cache")) MeshExtents.ClearCache();
 
-        if (ImGui.BeginChild("##geocache", new Vector2(0, 120), true))
+        if (ImGui.BeginChild("##geocache", new Vector2(0, 140), true))
             foreach (var (path, status) in MeshExtents.CacheEntries())
                 ImGui.TextDisabled($"{System.IO.Path.GetFileName(path)} - {status}");
 
         ImGui.EndChild();
 
-        if (ImGui.TreeNode("Bones the loaded meshes are skinned to"))
+        if (ImGui.TreeNode("Bones present in the loaded models"))
         {
             foreach (var b in MeshExtents.KnownBones()) ImGui.TextDisabled(b);
             ImGui.TreePop();
@@ -522,17 +598,25 @@ internal sealed class ConfigWindow : Window
 
         ImGui.Separator();
 
-        if (ImGui.Checkbox("Fit by skin weights", ref cfg.FitUseWeights)) cfg.Save();
-        ImGui.SameLine();
-        Help("Off falls back to the purely spatial cone, which also picks up " +
-             "neighbouring geometry.");
+        var fs = (int)cfg.FitSource;
+        if (ImGui.Combo("Fit source", ref fs, "Auto\0Bone bounding box\0Mesh vertices\0"))
+        {
+            cfg.FitSource = (FitSource)fs;
+            Changed();
+        }
 
-        if (ImGui.SliderFloat("Weight threshold", ref cfg.FitWeightThreshold, 0.01f, 1f)) cfg.Save();
-        if (ImGui.Checkbox("Spatial fallback", ref cfg.FitSpatialFallback)) cfg.Save();
-        if (ImGui.SliderFloat("Fit gather radius (m)", ref cfg.FitGatherRadius, 0.05f, 0.6f)) cfg.Save();
-        if (ImGui.SliderFloat("Fit cone (deg)", ref cfg.FitConeDegrees, 10f, 80f)) cfg.Save();
-        if (ImGui.SliderFloat("Fit percentile", ref cfg.FitPercentile, 0.5f, 1f)) cfg.Save();
-        if (ImGui.SliderFloat("Fit padding", ref cfg.FitPadding, 1f, 1.5f)) cfg.Save();
+        ImGui.SameLine();
+        Help("Bone boxes ship inside every model and always parse. Vertices are tighter " +
+             "but not every file decodes.");
+
+        if (ImGui.SliderFloat("Box shrink", ref cfg.FitBoxShrink, 0.2f, 1f)) Changed();
+        if (ImGui.Checkbox("Fit by skin weights", ref cfg.FitUseWeights)) Changed();
+        if (ImGui.SliderFloat("Weight threshold", ref cfg.FitWeightThreshold, 0.01f, 1f)) Changed();
+        if (ImGui.Checkbox("Spatial fallback", ref cfg.FitSpatialFallback)) Changed();
+        if (ImGui.SliderFloat("Fit gather radius (m)", ref cfg.FitGatherRadius, 0.05f, 0.6f)) Changed();
+        if (ImGui.SliderFloat("Fit cone (deg)", ref cfg.FitConeDegrees, 10f, 80f)) Changed();
+        if (ImGui.SliderFloat("Fit percentile", ref cfg.FitPercentile, 0.5f, 1f)) Changed();
+        if (ImGui.SliderFloat("Fit padding", ref cfg.FitPadding, 1f, 1.5f)) Changed();
 
     }
 
@@ -548,7 +632,7 @@ internal sealed class ConfigWindow : Window
             if (!ImGui.Checkbox(r.ToString(), ref on)) continue;
 
             cfg.Races = on ? cfg.Races | r : cfg.Races & ~r;
-            cfg.Save();
+            Changed();
         }
 
         ImGui.Separator();
@@ -557,20 +641,18 @@ internal sealed class ConfigWindow : Window
         if (ImGui.Combo("Body type", ref g, "Any\0Masculine only\0Feminine only\0"))
         {
             cfg.Gender = (GenderFilter)g;
-            cfg.Save();
+            Changed();
         }
 
         var mb = (int)cfg.MinBust;
         if (ImGui.SliderInt("Minimum bust slider", ref mb, 0, 100))
         {
             cfg.MinBust = (byte)mb;
-            cfg.Save();
+            Changed();
         }
 
         if (ImGui.Checkbox("Skip characters whose appearance can't be read", ref cfg.SkipUnknownRace))
-            cfg.Save();
-        if (ImGui.Checkbox("Query Customize+ for extra scaling (experimental)", ref cfg.UseCustomizePlusIpc))
-            cfg.Save();
+            Changed();
     }
 
     // ================= bone browser =================

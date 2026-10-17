@@ -20,10 +20,17 @@ internal sealed unsafe class Occlusion
     private int verboseThisFrame;
     private bool warnedNoCollision;
 
+    // Camera is read once per frame, not once per region.
+    private bool camOk;
+    private Vector3 cam;
+
+    // Reason strings are only built when something will show them.
+    private bool keepReasons;
+
     private struct Vis { public int Frames; public bool Hidden; }
 
-    private readonly Dictionary<(ulong Actor, int Rule), Vis> state = new();
-    private readonly Dictionary<(ulong Actor, int Rule), string> reasons = new();
+    private readonly Dictionary<(ulong Actor, Guid Rule), Vis> state = new();
+    private readonly Dictionary<(ulong Actor, Guid Rule), string> reasons = new();
     private readonly List<(Vector3 Base, float Radius, float Height, ulong Id)> actors = new();
 
     public Occlusion(Configuration cfg) => this.cfg = cfg;
@@ -42,7 +49,7 @@ internal sealed unsafe class Occlusion
     public Stats Frame;          // current frame, complete by the time the UI draws
     public Stats Prev;           // previous frame, for when the renderer early-outs
 
-    public string ReasonFor(ulong actor, int rule)
+    public string ReasonFor(ulong actor, Guid rule)
         => reasons.TryGetValue((actor, rule), out var r) ? r : string.Empty;
 
     // ================= frame lifecycle =================
@@ -58,11 +65,22 @@ internal sealed unsafe class Occlusion
         verboseThisFrame = 0;
         actors.Clear();
 
+        keepReasons = (cfg.DebugMarkers && cfg.DebugShowReasonText) || cfg.DebugVerboseOcclusion;
+        if (!keepReasons && reasons.Count > 0) reasons.Clear();
+
+        camOk = cfg.Occlusion != OcclusionMode.Off && CameraInfo.TryGet(out cam);
+
         if (cfg.Occlusion == OcclusionMode.Full)
         {
+            // The local player is left out: in third person the camera sits
+            // behind them, so every ray to someone in front would clip their
+            // cylinder and hide that person's censors.
+            var myId = Svc.Objects.LocalPlayer?.GameObjectId;
+
             foreach (var o in Svc.Objects)
             {
                 if (o is not ICharacter c) continue;
+                if (c.GameObjectId == myId) continue;
                 if (c.ObjectKind is not (ObjectKind.Pc or ObjectKind.BattleNpc
                                          or ObjectKind.EventNpc or ObjectKind.Cutscene)) continue;
 
@@ -81,19 +99,12 @@ internal sealed unsafe class Occlusion
         foreach (var o in Svc.Objects)
             if (o is ICharacter c) live.Add(c.GameObjectId);
 
-        foreach (var k in new List<(ulong, int)>(state.Keys))
-        {
-            if (live.Contains(k.Item1)) continue;
-            state.Remove(k);
-            reasons.Remove(k);
-        }
-    }
+        var rules = new HashSet<Guid>();
+        foreach (var r in cfg.Rules) rules.Add(r.Id);
 
-    public void Forget(ulong actorId)
-    {
-        foreach (var k in new List<(ulong, int)>(state.Keys))
+        foreach (var k in new List<(ulong, Guid)>(state.Keys))
         {
-            if (k.Item1 != actorId) continue;
+            if (live.Contains(k.Item1) && rules.Contains(k.Item2)) continue;
             state.Remove(k);
             reasons.Remove(k);
         }
@@ -108,23 +119,23 @@ internal sealed unsafe class Occlusion
     // ================= public query =================
 
     /// True if the region should be censored. Fails closed: uncertain -> true.
-    public bool ShouldDraw(ulong actorId, int ruleIndex, Vector3 point, Vector3 normal, float radius)
+    public bool ShouldDraw(ulong actorId, Guid ruleId, Vector3 point, Vector3 normal, float radius)
     {
         Frame.Tested++;
-        var key = (actorId, ruleIndex);
+        var key = (actorId, ruleId);
 
         if (cfg.Occlusion == OcclusionMode.Off)
         {
             Frame.Drawn++;
-            reasons[key] = "off";
+            if (keepReasons) reasons[key] = "off";
             return true;
         }
 
-        if (!CameraInfo.TryGet(out var cam))
+        if (!camOk)
         {
             Frame.NoCamera++;
             Frame.Drawn++;
-            reasons[key] = "no-cam";
+            if (keepReasons) reasons[key] = "no-cam";
             return true;
         }
 
@@ -148,19 +159,20 @@ internal sealed unsafe class Occlusion
         if (draw)
         {
             Frame.Drawn++;
-            if (!visible) { Frame.Pending++; reasons[key] = $"{why} {v.Frames}/{cfg.HideAfterFrames}"; }
-            else reasons[key] = "ok";
+            if (!visible) Frame.Pending++;
         }
         else
         {
             Frame.Hidden++;
-            reasons[key] = why;
         }
+
+        if (keepReasons)
+            reasons[key] = !draw ? why : visible ? "ok" : $"{why} {v.Frames}/{cfg.HideAfterFrames}";
 
         if (cfg.DebugVerboseOcclusion && verboseThisFrame < 8)
         {
             verboseThisFrame++;
-            Svc.Log.Debug($"[BoneCensor] occl actor={actorId:X} rule={ruleIndex} " +
+            Svc.Log.Debug($"[BoneCensor] occl actor={actorId:X} rule={ruleId.ToString()[..8]} " +
                           $"draw={draw} why={reasons[key]} " +
                           $"pt={point:F2} nrm={Vector3.Normalize(normal):F2} r={radius:F3} " +
                           $"cam={cam:F2}");
@@ -356,11 +368,15 @@ internal sealed unsafe class Occlusion
                             $"rays={s.RaysCast} hits={s.RayHits}");
         Svc.Log.Information($"tracked regions={state.Count}, actor capsules={actors.Count}");
 
+        if (!keepReasons)
+            Svc.Log.Information("  (per-region reasons are only kept while debug markers + verdict text " +
+                                "or verbose logging are on)");
+
         var shown = 0;
         foreach (var (k, r) in reasons)
         {
             if (shown++ >= 20) break;
-            Svc.Log.Information($"  actor={k.Actor:X} rule={k.Rule} -> {r}");
+            Svc.Log.Information($"  actor={k.Actor:X} rule={k.Rule.ToString()[..8]} -> {r}");
         }
 
         Svc.Log.Information("---- end occlusion diagnostics ----");

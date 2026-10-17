@@ -6,19 +6,37 @@ using System.Reflection;
 using System.Text;
 using Lumina.Data;
 using Lumina.Data.Files;
-using LuminaMesh = Lumina.Models.Models.Mesh;
-using LuminaModel = Lumina.Models.Models.Model;
+using Lumina.Data.Parsing;
 
 namespace BoneCensor;
 
-/// Loads one .mdl through Lumina and flattens the highest LOD into a vertex
-/// cloud plus a bone-name -> weighted-vertex map.
+/// Reads one .mdl through Lumina's MdlFile and exposes two things:
 ///
-/// The previous hand-rolled parser is gone. Lumina's MdlFile is version-aware
-/// and tracks game patches; hardcoding struct sizes here was what broke on
-/// every single model, vanilla and modded alike.
+///   1. BoneBoxes  - the per-bone AABB the game ships in every model. This is
+///                   the primary measurement. It needs nothing beyond a
+///                   successful LoadFile().
+///   2. Positions / ByBone - decoded vertices, optional. Only populated when
+///                   the vertex buffers validate against the file length.
+///
+/// Lumina.Models.Models.Model is deliberately NOT used. MdlFile.LoadFile() is a
+/// sequential walk that never reads vertex buffers, so that class seeks into
+/// Data on its own and throws ArgumentOutOfRangeException on most character
+/// models. Everything below either works off already-parsed header data or does
+/// its own bounds-checked seeking.
 internal sealed class MdlGeometry
 {
+    public readonly struct Box
+    {
+        public readonly Vector3 Min;
+        public readonly Vector3 Max;
+
+        public Box(Vector3 min, Vector3 max) { Min = min; Max = max; }
+
+        public Vector3 Centre => (Min + Max) * 0.5f;
+        public Vector3 Half => Vector3.Abs(Max - Min) * 0.5f;
+        public bool Degenerate => Half.X + Half.Y + Half.Z < 1e-4f;
+    }
+
     public readonly struct Weighted
     {
         public readonly int Index;
@@ -26,21 +44,37 @@ internal sealed class MdlGeometry
         public Weighted(int index, float weight) { Index = index; Weight = weight; }
     }
 
-    /// Model-space (bind pose) positions of every usable vertex.
-    public Vector3[] Positions = Array.Empty<Vector3>();
+    /// Bone name -> the model's own bounding box for that bone.
+    public Dictionary<string, Box> BoneBoxes = new(StringComparer.Ordinal);
 
-    /// Bone name -> vertices skinned to it, with weights. Only entries at or
-    /// above MinWeight are kept; the UI threshold filters further at query time.
+    /// Optional. Empty when vertex decoding was skipped or failed.
+    public Vector3[] Positions = Array.Empty<Vector3>();
     public Dictionary<string, Weighted[]> ByBone = new(StringComparer.Ordinal);
 
-    public string Diagnostic = string.Empty;
+    public bool HasVertices => Positions.Length > 0;
+
     public uint Version;
-    public int MeshesUsed;
-    public int SkinnedMeshes;
-    public float Extent;
+    public string Diagnostic = string.Empty;
+    public string VertexNote = "not attempted";
 
     private const float MinWeight = 0.05f;
     private const int MaxVertices = 600_000;
+
+    // Lumina.Data.Parsing.VertexUsage / VertexType, compared numerically so a
+    // byte-vs-enum change in Lumina cannot break the build.
+    private const byte UsagePosition = 0;
+    private const byte UsageBlendWeights = 1;
+    private const byte UsageBlendIndices = 2;
+
+    private const byte TypeSingle3 = 2;
+    private const byte TypeSingle4 = 3;
+    private const byte TypeByte4 = 5;
+    private const byte TypeByteFloat4 = 8;
+    private const byte TypeHalf4 = 14;
+
+    // Not in Lumina's enum. Dawntrail's 8-weight skinning stores weights and
+    // indices as 8 bytes under this type; read it as 8 x byte.
+    private const byte TypeUShort4 = 17;
 
     // =====================================================================
 
@@ -55,7 +89,7 @@ internal sealed class MdlGeometry
         }
         catch (Exception ex)
         {
-            geo.Diagnostic = $"read/parse failed: {ex.GetType().Name}: {ex.Message}";
+            geo.Diagnostic = $"header parse failed: {ex.GetType().Name}: {ex.Message}";
             return false;
         }
 
@@ -67,85 +101,229 @@ internal sealed class MdlGeometry
 
         geo.Version = mdl.FileHeader.Version;
 
-        LuminaModel model;
+        // ---- 1. bone boxes: the part that always works ------------------
         try
         {
-            // No lod argument: the default is the highest. Materials are not
-            // touched here -- Lumina only resolves those in Model.Update(GameData),
-            // so a file loaded straight off disk is fine.
-            model = new LuminaModel(mdl);
+            ReadBoneBoxes(mdl, geo);
         }
         catch (Exception ex)
         {
-            geo.Diagnostic = $"Lumina model build failed: {ex.GetType().Name}: {ex.Message}";
+            geo.Diagnostic = $"bone box read failed: {ex.GetType().Name}: {ex.Message}";
             return false;
         }
 
-        var meshes = model.Meshes;
-        if (meshes == null || meshes.Length == 0)
+        if (geo.BoneBoxes.Count == 0)
         {
-            geo.Diagnostic = "model contains no meshes";
+            geo.Diagnostic = "parsed, but the model declares no bones";
             return false;
         }
+
+        // ---- 2. vertices: best effort, never fatal ----------------------
+        try
+        {
+            ReadVertices(mdl, geo);
+        }
+        catch (Exception ex)
+        {
+            geo.Positions = Array.Empty<Vector3>();
+            geo.ByBone.Clear();
+            geo.VertexNote = $"skipped ({ex.GetType().Name})";
+        }
+
+        var usable = 0;
+        foreach (var b in geo.BoneBoxes.Values) if (!b.Degenerate) usable++;
+
+        geo.Diagnostic = $"ok: {geo.BoneBoxes.Count} bone boxes ({usable} usable), " +
+                         $"verts: {geo.VertexNote}, v{geo.Version:X}";
+        return true;
+    }
+
+    // ---- bone boxes ------------------------------------------------------
+
+    private static void ReadBoneBoxes(MdlFile mdl, MdlGeometry geo)
+    {
+        var names = mdl.BoneNameOffsets;
+        var boxes = mdl.BoneBoundingBoxes;
+        var strings = mdl.Strings ?? Array.Empty<byte>();
+
+        if (names == null || boxes == null) return;
+
+        var n = Math.Min(names.Length, boxes.Length);
+        for (var i = 0; i < n; i++)
+        {
+            var name = StringAt(strings, names[i]);
+            if (name.Length == 0) continue;
+
+            var min = ToVec(boxes[i].Min);
+            var max = ToVec(boxes[i].Max);
+
+            if (!Finite(min) || !Finite(max)) continue;
+
+            // Absurd values mean the walk desynced; drop them rather than
+            // hand out a 900 m breast.
+            if (Vector3.Abs(min).Length() > 100f || Vector3.Abs(max).Length() > 100f) continue;
+
+            var box = new Box(Vector3.Min(min, max), Vector3.Max(min, max));
+
+            // Several models can contribute the same bone; keep the union.
+            geo.BoneBoxes[name] = geo.BoneBoxes.TryGetValue(name, out var prev)
+                ? new Box(Vector3.Min(prev.Min, box.Min), Vector3.Max(prev.Max, box.Max))
+                : box;
+        }
+    }
+
+    /// Lumina exposes BoundingBoxStruct.Min/Max as float[4]. If your Lumina
+    /// build declares them as Vector4 instead, replace this with
+    /// `new Vector3(v.X, v.Y, v.Z)`.
+    private static Vector3 ToVec(float[] v)
+        => v == null || v.Length < 3 ? Vector3.Zero : new Vector3(v[0], v[1], v[2]);
+
+    // ---- vertices --------------------------------------------------------
+
+    private static void ReadVertices(MdlFile mdl, MdlGeometry geo)
+    {
+        var data = mdl.Data;
+        if (data == null || data.Length == 0) { geo.VertexNote = "no raw data"; return; }
+
+        var lods = mdl.Lods;
+        if (lods == null || lods.Length == 0) { geo.VertexNote = "no LOD table"; return; }
+
+        var vtxBase = mdl.FileHeader.VertexOffset[0];
+        if (vtxBase == 0 || vtxBase >= (uint)data.Length)
+        {
+            geo.VertexNote = $"LOD0 vertex offset {vtxBase} outside a {data.Length} byte file";
+            return;
+        }
+
+        var meshStart = (int)lods[0].MeshIndex;
+        var meshCount = (int)lods[0].MeshCount;
+        var meshes = mdl.Meshes;
+        var decls = mdl.VertexDeclarations;
+
+        if (meshes == null || decls == null || meshCount <= 0)
+        {
+            geo.VertexNote = "no LOD0 meshes";
+            return;
+        }
+
+        meshStart = Math.Clamp(meshStart, 0, Math.Max(meshes.Length - 1, 0));
+        var meshEnd = Math.Min(meshStart + meshCount, meshes.Length);
 
         var strings = mdl.Strings ?? Array.Empty<byte>();
-        var boneNameOffsets = mdl.BoneNameOffsets ?? Array.Empty<uint>();
+        var boneNames = mdl.BoneNameOffsets ?? Array.Empty<uint>();
 
         var positions = new List<Vector3>(1 << 14);
         var byBone = new Dictionary<string, List<Weighted>>(StringComparer.Ordinal);
+        var skipped = 0;
+        var skinned = 0;
+        Span<float> weights = stackalloc float[8];
 
-        foreach (var mesh in meshes)
+        for (var mi = meshStart; mi < meshEnd; mi++)
         {
-            if (mesh?.Vertices == null || mesh.Vertices.Length == 0) continue;
-            if (!IsMainMesh(mesh)) continue;
+            var mesh = meshes[mi];
+            var vertexCount = (int)mesh.VertexCount;
+            if (vertexCount <= 0) { skipped++; continue; }
+            if (mi >= decls.Length) { skipped++; continue; }
 
-            geo.MeshesUsed++;
+            var elements = decls[mi].VertexElements;
+            if (elements == null) { skipped++; continue; }
 
-            // Local blend index -> bone name, resolved once per mesh.
-            // BoneTable is null when MeshStruct.BoneTableIndex was 255 (unskinned).
-            var palette = mesh.BoneTable;
-            string[]? names = null;
+            byte posStream = 0, posOffset = 0, posType = 0;
+            byte wStream = 0, wOffset = 0, wType = 0;
+            byte iStream = 0, iOffset = 0, iType = 0;
+            bool hasPos = false, hasW = false, hasI = false;
 
-            if (palette != null && palette.Length > 0)
+            foreach (var el in elements)
             {
-                geo.SkinnedMeshes++;
-                names = new string[palette.Length];
-                for (var i = 0; i < palette.Length; i++)
-                    names[i] = palette[i] < boneNameOffsets.Length
-                        ? StringAt(strings, boneNameOffsets[palette[i]])
-                        : string.Empty;
+                var stream = (byte)el.Stream;
+                if (stream == 255) break;
+
+                switch ((byte)el.Usage)
+                {
+                    case UsagePosition when !hasPos:
+                        posStream = stream; posOffset = (byte)el.Offset; posType = (byte)el.Type; hasPos = true;
+                        break;
+                    case UsageBlendWeights when !hasW:
+                        wStream = stream; wOffset = (byte)el.Offset; wType = (byte)el.Type; hasW = true;
+                        break;
+                    case UsageBlendIndices when !hasI:
+                        iStream = stream; iOffset = (byte)el.Offset; iType = (byte)el.Type; hasI = true;
+                        break;
+                }
             }
 
-            foreach (var v in mesh.Vertices)
+            if (!hasPos) { skipped++; continue; }
+            if (posStream >= mesh.VertexBufferStride.Length) { skipped++; continue; }
+
+            // Every byte we will touch must be inside the file.
+            if (!RangeOk(data, vtxBase, mesh, posStream, vertexCount)) { skipped++; continue; }
+
+            var wOk = hasW && wStream < mesh.VertexBufferStride.Length
+                           && RangeOk(data, vtxBase, mesh, wStream, vertexCount);
+            var iOk = hasI && iStream < mesh.VertexBufferStride.Length
+                           && RangeOk(data, vtxBase, mesh, iStream, vertexCount);
+
+            // Resolve the mesh's bone palette once. 255 means unskinned.
+            string[]? palette = null;
+            if (wOk && iOk && mesh.BoneTableIndex != 255 &&
+                mdl.BoneTables != null && mesh.BoneTableIndex < mdl.BoneTables.Length)
             {
-                if (!v.Position.HasValue) continue;
+                var table = mdl.BoneTables[mesh.BoneTableIndex].BoneIndex;
+                if (table != null)
+                {
+                    palette = new string[table.Length];
+                    for (var b = 0; b < table.Length; b++)
+                        palette[b] = table[b] < boneNames.Length
+                            ? StringAt(strings, boneNames[table[b]])
+                            : string.Empty;
 
-                var p = v.Position.Value;
-                if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.Z)) continue;
+                    skinned++;
+                }
+            }
 
+            var posBase = (int)(vtxBase + mesh.VertexBufferOffset[posStream]);
+            var posStride = mesh.VertexBufferStride[posStream];
+            var wBase = wOk ? (int)(vtxBase + mesh.VertexBufferOffset[wStream]) : 0;
+            var wStride = wOk ? mesh.VertexBufferStride[wStream] : 0;
+            var iBase = iOk ? (int)(vtxBase + mesh.VertexBufferOffset[iStream]) : 0;
+            var iStride = iOk ? mesh.VertexBufferStride[iStream] : 0;
+
+            for (var v = 0; v < vertexCount; v++)
+            {
                 if (positions.Count >= MaxVertices)
                 {
-                    geo.Diagnostic = $"vertex cap {MaxVertices} reached";
-                    return false;
+                    geo.VertexNote = $"capped at {MaxVertices}";
+                    Finish(geo, positions, byBone);
+                    return;
                 }
 
+                if (!TryPosition(data, posBase + v * posStride + posOffset, posType, out var p)) break;
+                if (!Finite(p)) continue;
+
                 var index = positions.Count;
-                positions.Add(new Vector3(p.X, p.Y, p.Z));
+                positions.Add(p);
 
-                if (names == null || v.BlendIndices == null || !v.BlendWeights.HasValue) continue;
+                if (palette == null) continue;
 
-                var w = v.BlendWeights.Value;
-                var slots = Math.Min(v.BlendIndices.Length, 4);   // Vertex exposes 4 weights
+                var wAt = wBase + v * wStride + wOffset;
+                var iAt = iBase + v * iStride + iOffset;
+                if (!TryWeights(data, wAt, wType, weights, out var wCount)) continue;
+
+                // Byte4 (and anything unrecognised) is 4 indices, UShort4 is 8.
+                var slots = Math.Min(wCount, iType == TypeUShort4 ? 8 : 4);
 
                 for (var s = 0; s < slots; s++)
                 {
-                    var weight = s switch { 0 => w.X, 1 => w.Y, 2 => w.Z, _ => w.W };
+                    var weight = weights[s];
                     if (weight < MinWeight) continue;
 
-                    var bi = v.BlendIndices[s];
-                    if (bi >= names.Length) continue;
+                    var slot = iAt + s;
+                    if (slot >= data.Length) break;
 
-                    var name = names[bi];
+                    var bi = data[slot];
+                    if (bi >= palette.Length) continue;
+
+                    var name = palette[bi];
                     if (name.Length == 0) continue;
 
                     if (!byBone.TryGetValue(name, out var list))
@@ -158,92 +336,136 @@ internal sealed class MdlGeometry
 
         if (positions.Count == 0)
         {
-            geo.Diagnostic = "no decodable vertices";
-            return false;
+            geo.VertexNote = $"none decoded ({skipped} meshes skipped)";
+            return;
         }
 
-        // A character part sits within a couple of metres of its own origin.
         var extent = 0f;
         foreach (var q in positions)
-            extent = MathF.Max(extent,
-                MathF.Max(MathF.Abs(q.X), MathF.Max(MathF.Abs(q.Y), MathF.Abs(q.Z))));
+            extent = MathF.Max(extent, MathF.Max(MathF.Abs(q.X), MathF.Max(MathF.Abs(q.Y), MathF.Abs(q.Z))));
 
         if (extent is < 0.01f or > 40f)
         {
-            geo.Diagnostic = $"model extent {extent:F2} m is implausible";
-            return false;
+            geo.VertexNote = $"rejected, extent {extent:F2} m is implausible";
+            return;
         }
 
-        geo.Extent = extent;
-        geo.Positions = positions.ToArray();
+        geo.VertexNote = $"{positions.Count} verts, {skinned} skinned meshes, " +
+                         $"{byBone.Count} bones, extent {extent:F2} m";
+        Finish(geo, positions, byBone);
+    }
 
+    private static void Finish(MdlGeometry geo, List<Vector3> positions,
+                               Dictionary<string, List<Weighted>> byBone)
+    {
+        geo.Positions = positions.ToArray();
         geo.ByBone = new Dictionary<string, Weighted[]>(byBone.Count, StringComparer.Ordinal);
         foreach (var (k, list) in byBone) geo.ByBone[k] = list.ToArray();
-
-        geo.Diagnostic = $"ok: {geo.Positions.Length} verts, {geo.MeshesUsed} meshes " +
-                         $"({geo.SkinnedMeshes} skinned), {geo.ByBone.Count} bones, " +
-                         $"extent {extent:F2} m, v{geo.Version:X}";
-        return true;
     }
 
-    /// True if this mesh is a normal renderable mesh rather than a shadow,
-    /// water or glass variant. Compared by name on purpose: whether MeshType
-    /// sits in the namespace or nests inside Mesh differs between Lumina
-    /// revisions, and this runs once per mesh so the cost is irrelevant.
-    private static bool IsMainMesh(LuminaMesh mesh)
+    private static bool RangeOk(byte[] data, uint vtxBase, MdlStructs.MeshStruct mesh,
+                                int stream, int vertexCount)
     {
-        var types = mesh.Types;
-        if (types == null || types.Length == 0) return true;      // unknown: keep it
+        var stride = mesh.VertexBufferStride[stream];
+        if (stride is < 4 or > 64) return false;
 
-        foreach (var t in types)
-            if (string.Equals(t.ToString(), "Main", StringComparison.Ordinal))
+        var start = (long)vtxBase + mesh.VertexBufferOffset[stream];
+        var end = start + (long)stride * vertexCount;
+        return start >= 0 && end <= data.Length;
+    }
+
+    private static bool TryPosition(byte[] d, int at, byte type, out Vector3 p)
+    {
+        p = default;
+
+        switch (type)
+        {
+            case TypeSingle3:
+            case TypeSingle4:
+                if (at < 0 || at + 12 > d.Length) return false;
+                p = new Vector3(BitConverter.ToSingle(d, at),
+                                BitConverter.ToSingle(d, at + 4),
+                                BitConverter.ToSingle(d, at + 8));
                 return true;
 
-        return false;
+            case TypeHalf4:
+                if (at < 0 || at + 6 > d.Length) return false;
+                p = new Vector3((float)BitConverter.UInt16BitsToHalf(BitConverter.ToUInt16(d, at)),
+                                (float)BitConverter.UInt16BitsToHalf(BitConverter.ToUInt16(d, at + 2)),
+                                (float)BitConverter.UInt16BitsToHalf(BitConverter.ToUInt16(d, at + 4)));
+                return true;
+
+            default:
+                // Normalised short formats need a scale/bias we have no verified
+                // source for. Refuse rather than invent numbers.
+                return false;
+        }
     }
 
-    // ---- file access ----------------------------------------------------
+    /// Fills `w` and returns how many weights the vertex carries (4 or 8).
+    private static bool TryWeights(byte[] d, int at, byte type, Span<float> w, out int count)
+    {
+        count = 0;
 
-    /// Rooted path == Penumbra redirected this to a loose file on disk.
-    /// Anything else is a game path and comes out of the sqpack.
+        switch (type)
+        {
+            case TypeByteFloat4:
+            case TypeUShort4:
+                count = type == TypeUShort4 ? 8 : 4;
+                if (at < 0 || at + count > d.Length) return false;
+                for (var i = 0; i < count; i++) w[i] = d[at + i] / 255f;
+                return true;
+
+            case TypeSingle4:
+                if (at < 0 || at + 16 > d.Length) return false;
+                for (var i = 0; i < 4; i++) w[i] = BitConverter.ToSingle(d, at + i * 4);
+                count = 4;
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    private static bool Finite(Vector3 v)
+        => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
+
+    // ---- file access -----------------------------------------------------
+
     private static MdlFile? ReadMdl(string path)
     {
         if (!Path.IsPathRooted(path))
-            return Svc.Data.GetFile<MdlFile>(path);
-
-        if (!File.Exists(path)) return null;
-
-        // Lumina's own disk loader has historically thrown on models because it
-        // leaves FileInfo unset. Try it anyway in case this build is fixed.
-        try
         {
-            var viaApi = Svc.Data.GameData.GetFileFromDisk<MdlFile>(path);
-            if (viaApi?.Meshes != null) return viaApi;
-        }
-        catch (Exception ex)
-        {
-            Svc.Log.Debug($"[BoneCensor] GetFileFromDisk failed ({ex.GetType().Name}), " +
-                          "building MdlFile manually.");
+            // Every sqpack read failed inside LoadFile in testing, so if the
+            // typed call throws, retry on the raw bytes: FileResource and
+            // MdlFile take different construction paths to the same reader.
+            try
+            {
+                return Svc.Data.GetFile<MdlFile>(path);
+            }
+            catch (Exception ex)
+            {
+                Svc.Log.Debug($"[BoneCensor] GetFile<MdlFile> failed ({ex.GetType().Name}), " +
+                              "retrying from raw sqpack bytes.");
+
+                var raw = Svc.Data.GetFile(path);
+                return raw?.Data is { Length: > 0 } bytes ? FromBytes(bytes) : null;
+            }
         }
 
-        return FromBytes(File.ReadAllBytes(path));
+        return File.Exists(path) ? FromBytes(File.ReadAllBytes(path)) : null;
     }
 
-    /// FileResource.LoadFile() is public and only reads Data and Reader, so the
-    /// whole disk-loading problem reduces to populating those two members.
+    /// FileResource.LoadFile() only reads Data and Reader, both of which are
+    /// `public { get; internal set; }`, so populating those two is enough.
     private static MdlFile? FromBytes(byte[] bytes)
     {
         var mdl = new MdlFile();
 
-        if (!SetMember(mdl, "Data", bytes))
+        if (!SetMember(mdl, "Data", bytes) ||
+            !SetMember(mdl, "Reader", new LuminaBinaryReader(bytes)))
         {
-            Svc.Log.Error("[BoneCensor] Could not set FileResource.Data - Lumina layout changed.");
-            return null;
-        }
-
-        if (!SetMember(mdl, "Reader", new LuminaBinaryReader(new MemoryStream(bytes))))
-        {
-            Svc.Log.Error("[BoneCensor] Could not set FileResource.Reader - Lumina layout changed.");
+            Svc.Log.Error("[BoneCensor] Could not populate FileResource - Lumina layout changed.");
             return null;
         }
 
@@ -251,21 +473,14 @@ internal sealed class MdlGeometry
         return mdl;
     }
 
-    /// Properties are `public { get; internal set; }`, so go through the
-    /// non-public setter, and fall back to the compiler's backing field.
     private static bool SetMember(FileResource target, string name, object value)
     {
         var t = typeof(FileResource);
 
-        var prop = t.GetProperty(name,
-            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        var setter = t.GetProperty(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+                      ?.GetSetMethod(nonPublic: true);
 
-        var setter = prop?.GetSetMethod(nonPublic: true);
-        if (setter != null)
-        {
-            setter.Invoke(target, new[] { value });
-            return true;
-        }
+        if (setter != null) { setter.Invoke(target, new[] { value }); return true; }
 
         var field = t.GetField($"<{name}>k__BackingField",
             BindingFlags.NonPublic | BindingFlags.Instance);

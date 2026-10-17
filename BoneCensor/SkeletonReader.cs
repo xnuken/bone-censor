@@ -6,10 +6,25 @@ using CSGameObject = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
 
 namespace BoneCensor;
 
-internal readonly record struct BoneXf(Vector3 Pos, Quaternion Rot, Vector3 Scale)
+/// Scale includes the draw object's scale (height slider, race). PoseScale is
+/// the bone's own pose scale without it, for offsets that are already measured
+/// in body-relative units.
+internal readonly record struct BoneXf(Vector3 Pos, Quaternion Rot, Vector3 Scale, Vector3 PoseScale)
 {
     public float Uniform => (Scale.X + Scale.Y + Scale.Z) / 3f;
     public float Largest => MathF.Max(Scale.X, MathF.Max(Scale.Y, Scale.Z));
+    public float PoseUniform => (PoseScale.X + PoseScale.Y + PoseScale.Z) / 3f;
+}
+
+/// The draw object's transform: model space -> world space.
+internal readonly record struct DrawXf(Vector3 Pos, Quaternion Rot, Vector3 Scale)
+{
+    public Vector3 WorldToModel(Vector3 world)
+        => Vector3.Transform(world - Pos, Quaternion.Inverse(Rot)) / Scale;
+
+    /// Direction only; not normalised.
+    public Vector3 WorldDirToModel(Vector3 dir)
+        => Vector3.Transform(dir, Quaternion.Inverse(Rot)) / Scale;
 }
 
 internal static unsafe class SkeletonReader
@@ -18,8 +33,12 @@ internal static unsafe class SkeletonReader
     /// Values are post-Customize+: C+ edits the live pose, so its scaling and
     /// translation are already baked into what we read here.
     public static bool TryGetBones(IntPtr address, Dictionary<string, BoneXf> output)
+        => TryGetBones(address, output, out _);
+
+    public static bool TryGetBones(IntPtr address, Dictionary<string, BoneXf> output, out DrawXf drawXf)
     {
         output.Clear();
+        drawXf = default;
         if (address == IntPtr.Zero) return false;
 
         var go = (CSGameObject*)address;
@@ -41,6 +60,9 @@ internal static unsafe class SkeletonReader
         var m = Matrix4x4.CreateScale(t.Scale.X, t.Scale.Y, t.Scale.Z)
               * Matrix4x4.CreateFromQuaternion(drawRot)
               * Matrix4x4.CreateTranslation(t.Position.X, t.Position.Y, t.Position.Z);
+
+        drawXf = new DrawXf(new Vector3(t.Position.X, t.Position.Y, t.Position.Z), drawRot,
+                            new Vector3(t.Scale.X, t.Scale.Y, t.Scale.Z));
 
         var pose = skel->PartialSkeletons[0].GetHavokPose(0);
         if (pose == null || pose->Skeleton == null) return false;
@@ -67,7 +89,8 @@ internal static unsafe class SkeletonReader
             output[name] = new BoneXf(
                 Vector3.Transform(new Vector3(tr.X, tr.Y, tr.Z), m),
                 Quaternion.Normalize(drawRot * new Quaternion(q.X, q.Y, q.Z, q.W)),
-                new Vector3(s.X * ds.X, s.Y * ds.Y, s.Z * ds.Z));
+                new Vector3(s.X * ds.X, s.Y * ds.Y, s.Z * ds.Z),
+                new Vector3(s.X, s.Y, s.Z));
         }
 
         return output.Count > 0;
