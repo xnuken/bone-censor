@@ -10,6 +10,7 @@ This plugin is **not** on the official Dalamud repository and isn't intended to 
 - **Offset spaces.** Body frame (fractions of torso length, follows the body's facing), bone local (follows the bone's rotation), or world (metres along the world axes).
 - **Scaling.** Regions follow the bone's live scale, so Customize+ and the height slider are taken into account. Chest rules can also follow the vanilla bust slider.
 - **Per-race offsets.** Target a character and save an offset just for their race and gender.
+- **Per-player overrides.** Give one player their own offset, radius and offset space for any rule, or turn a rule off just for them. This is for players whose body mods or scaling the defaults don't fit. Players are matched by name and home world, and player overrides win over race overrides.
 - **Auto-fit.** Target a character and measure where the model's surface actually is, from the per-bone bounding boxes in the equipped models or from the decoded mesh vertices.
 - **Who gets censored.** Everyone, everyone but you, a whitelist or a blacklist of names, filtered further by race, body type and bust slider.
 - **Occlusion (optional).** Skips regions that face away from the camera, or are behind walls or other characters. Whenever it isn't sure, it falls back to censoring.
@@ -68,6 +69,7 @@ Three default rules (left chest, right chest, groin) are created on first run.
 
 - **Placing a rule:** turn on **Debug markers**. Yellow is the raw bone, green is the offset point, and the red line is the body's forward direction.
 - **Auto-fit:** target a character standing in a neutral pose, set the rule's offset roughly in the right direction, then press **Auto-fit from model**. The first fit on a character parses all their equipped models, which takes a moment.
+- **Someone's body doesn't fit the defaults:** target them, open the rule, and press **Add player override**. It starts from what they get now. Adjust it, or press **Auto-fit from model** to refit just their override.
 - **Bone names:** use the **Bones** tab. Modded bodies (e.g. IVCS) add extra bones.
 - **Stuttering in crowds:** lower **Max regions per frame** or **Max distance**, or set occlusion to **Off** or **Facing only**.
 - **Occlusion hides a censor that should be visible:** raise **Backface slack** or **Hide after N frames**, or set occlusion to **Off** for maximum reliability.

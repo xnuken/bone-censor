@@ -1,4 +1,5 @@
 using System;
+using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.ClientState.Objects.Types;
 
 namespace BoneCensor;
@@ -13,6 +14,20 @@ public enum RaceMask : ushort
 }
 
 public enum GenderFilter { Any, MasculineOnly, FeminineOnly }
+
+internal static class PlayerKey
+{
+    /// "Name@World" for players, the bare name for NPCs, null when nameless.
+    /// Unlike GameObjectId this survives zoning and relogging.
+    public static string? For(ICharacter chr)
+    {
+        var name = chr.Name.TextValue;
+        if (string.IsNullOrEmpty(name)) return null;
+
+        var world = chr is IPlayerCharacter pc ? pc.HomeWorld.ValueNullable?.Name.ExtractText() : null;
+        return string.IsNullOrEmpty(world) ? name : $"{name}@{world}";
+    }
+}
 
 /// Public, not internal: CensorRule.OffsetFor takes one of these, and a public
 /// method on a public class cannot expose an internal type (CS0051).

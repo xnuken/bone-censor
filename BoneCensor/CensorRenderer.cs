@@ -36,6 +36,10 @@ internal sealed class CensorRenderer
         var me = Svc.Objects.LocalPlayer;
         if (me == null) return;
 
+        // Building "Name@World" allocates, so only do it when someone has one.
+        var anyPlayerOverrides = false;
+        foreach (var r in cfg.Rules) anyPlayerOverrides |= r.Players.Count > 0;
+
         // Background list: over the game, under every ImGui window.
         var dl = ImGui.GetBackgroundDrawList();
         budget = cfg.MaxRegionsPerFrame;
@@ -63,38 +67,42 @@ internal sealed class CensorRenderer
 
             var yawFwd = new Vector3(MathF.Sin(chr.Rotation), 0f, MathF.Cos(chr.Rotation));
             var frame  = BodyFrame.Build(bones, yawFwd);
+            var who    = anyPlayerOverrides ? PlayerKey.For(chr) : null;
 
             foreach (var rule in cfg.Rules)
             {
                 if (!rule.Enabled || budget <= 0) continue;
                 if (!bones.TryGetValue(rule.BoneA, out var a)) continue;
 
-                var bustBoost = RulePlacement.BustBoost(rule, traits);
-                var scaleA    = RulePlacement.OffsetScale(rule, rule.Space, a, bustBoost);
-                var radScale  = RulePlacement.RadiusScale(rule, a, bustBoost);
+                var rr = RulePlacement.Resolve(rule, traits, who);
+                if (!rr.Enabled) continue;
 
-                var offA = RulePlacement.EffectiveOffset(rule, rule.BoneA, traits);
-                var pa   = RulePlacement.Apply(rule.Space, a, offA, scaleA, frame);
+                var bustBoost = RulePlacement.BustBoost(rule, traits);
+                var scaleA    = RulePlacement.OffsetScale(rule, rr.Space, a, bustBoost);
+                var radius    = rr.Radius * RulePlacement.RadiusScale(rule, a, bustBoost);
+
+                var offA = RulePlacement.Mirror(rule, rule.BoneA, rr.Offset);
+                var pa   = RulePlacement.Apply(rr.Space, a, offA, scaleA, frame);
 
                 // Surface normal ~= the direction the censor was pushed in.
-                var nrm = RulePlacement.Direction(rule.Space, a, offA, frame);
+                var nrm = RulePlacement.Direction(rr.Space, a, offA, frame);
                 if (nrm.LengthSquared() < 1e-6f && frame.Valid) nrm = frame.Fwd;
 
                 var visible = occlusion.ShouldDraw(                // occlusion hook 2
-                    chr.GameObjectId, rule.Id, pa, nrm, rule.Radius * radScale);
+                    chr.GameObjectId, rule.Id, pa, nrm, radius);
 
                 if (visible)
                 {
                     if (!string.IsNullOrEmpty(rule.BoneB) && bones.TryGetValue(rule.BoneB, out var b))
                     {
-                        var scaleB = RulePlacement.OffsetScale(rule, rule.Space, b, bustBoost);
-                        var offB   = RulePlacement.EffectiveOffset(rule, rule.BoneB, traits);
+                        var scaleB = RulePlacement.OffsetScale(rule, rr.Space, b, bustBoost);
+                        var offB   = RulePlacement.Mirror(rule, rule.BoneB, rr.Offset);
 
-                        DrawCapsule(dl, pa, RulePlacement.Apply(rule.Space, b, offB, scaleB, frame), rule, radScale);
+                        DrawCapsule(dl, pa, RulePlacement.Apply(rr.Space, b, offB, scaleB, frame), radius, rule);
                     }
                     else
                     {
-                        DrawSphere(dl, pa, rule.Radius * radScale, rule);
+                        DrawSphere(dl, pa, radius, rule);
                     }
                 }
 
@@ -180,10 +188,8 @@ internal sealed class CensorRenderer
         budget--;
     }
 
-    private void DrawCapsule(ImDrawListPtr dl, Vector3 a, Vector3 b, CensorRule rule, float scale = 1f)
+    private void DrawCapsule(ImDrawListPtr dl, Vector3 a, Vector3 b, float rad, CensorRule rule)
     {
-        var rad = rule.Radius * scale;
-
         // Sample along the bone segment; each sample is one blob.
         if (!TryProject(a, rad, out var ca, out var ra)) return;
         if (!TryProject(b, rad, out var cb, out _)) { Blob(dl, ca, ra, rule); budget--; return; }

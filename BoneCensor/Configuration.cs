@@ -263,7 +263,12 @@ public class CensorRule
     public float BustSensitivity = 0f;
 
     /// Per-race offset overrides. Key is CharacterTraits.Key ("race:gender").
+    /// Stored in this rule's Space.
     public Dictionary<string, Vector3> Overrides = new();
+
+    /// Per-player overrides, which win over race overrides. Key is
+    /// PlayerKey.For ("Name@World").
+    public Dictionary<string, PlayerOverride> Players = new();
 
     public Vector3 OffsetFor(in CharacterTraits t)
         => t.Valid && Overrides.TryGetValue(t.Key, out var o) ? o : Offset;
@@ -274,4 +279,17 @@ public class CensorRule
 
     /// Only read when Mode is Sticker.
     public string StickerPath = string.Empty;
+}
+
+/// One player's version of a rule, for bodies the defaults don't fit. Carries
+/// its own Space so refitting the rule never invalidates it.
+[Serializable]
+public class PlayerOverride
+{
+    /// Off skips this rule for this player only.
+    public bool Enabled = true;
+
+    public OffsetSpace Space = OffsetSpace.Body;
+    public Vector3 Offset;
+    public float Radius = 0.05f;
 }

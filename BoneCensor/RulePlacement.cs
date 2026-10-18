@@ -29,12 +29,20 @@ internal static class RulePlacement
     public static bool Mirrors(CensorRule rule, string bone)
         => rule.MirrorRight && bone.EndsWith("_r", StringComparison.Ordinal);
 
-    /// The offset as the renderer uses it: race override, then mirroring.
-    public static Vector3 EffectiveOffset(CensorRule rule, string bone, in CharacterTraits t)
+    public readonly record struct Resolved(bool Enabled, OffsetSpace Space, Vector3 Offset, float Radius,
+                                           bool FromPlayer);
+
+    /// Player override, then race override, then the rule itself. `player` is
+    /// a PlayerKey, or null to skip the player lookup.
+    public static Resolved Resolve(CensorRule rule, in CharacterTraits t, string? player)
+        => player != null && rule.Players.TryGetValue(player, out var p)
+            ? new Resolved(p.Enabled, p.Space, p.Offset, p.Radius, true)
+            : new Resolved(true, rule.Space, rule.OffsetFor(t), rule.Radius, false);
+
+    public static Vector3 Mirror(CensorRule rule, string bone, Vector3 off)
     {
-        var o = rule.OffsetFor(t);
-        if (Mirrors(rule, bone)) o.X = -o.X;
-        return o;
+        if (Mirrors(rule, bone)) off.X = -off.X;
+        return off;
     }
 
     /// World-space direction the offset pushes in. Not normalised; zero when

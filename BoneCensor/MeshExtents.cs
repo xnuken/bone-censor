@@ -98,9 +98,10 @@ internal static unsafe class MeshExtents
         var yawFwd = new Vector3(MathF.Sin(chr.Rotation), 0f, MathF.Cos(chr.Rotation));
         var frame = BodyFrame.Build(bones, yawFwd);
         var mirrored = RulePlacement.Mirrors(rule, rule.BoneA);
-        var off = RulePlacement.EffectiveOffset(rule, rule.BoneA, traits);
+        var rr = RulePlacement.Resolve(rule, traits, PlayerKey.For(chr));
+        var off = RulePlacement.Mirror(rule, rule.BoneA, rr.Offset);
 
-        var dirWorld = RulePlacement.Direction(rule.Space, bone, off, frame);
+        var dirWorld = RulePlacement.Direction(rr.Space, bone, off, frame);
         if (dirWorld.LengthSquared() < 1e-8f) dirWorld = frame.Valid ? frame.Fwd : yawFwd;
 
         var dirWorldUnit = Vector3.Normalize(dirWorld);

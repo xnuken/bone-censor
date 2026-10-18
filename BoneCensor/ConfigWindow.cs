@@ -22,6 +22,7 @@ internal sealed class ConfigWindow : Window
     private Task<MeshExtents.FitResult>? fitTask;
     private Guid fitRule;
     private string fitKey = string.Empty;
+    private string? fitPlayer;
     private string fitNote = string.Empty;
     private string fitDetail = string.Empty;
 
@@ -218,6 +219,11 @@ internal sealed class ConfigWindow : Window
                 if (ImGui.DragFloat3("Offset", ref rule.Offset, 0.005f)) Changed();
                 if (ImGui.DragFloat("Radius", ref rule.Radius, 0.002f, 0.01f, 1f)) Changed();
 
+                if (Svc.Targets.Target is ICharacter pTgt && PlayerKey.For(pTgt) is { } pk &&
+                    rule.Players.ContainsKey(pk))
+                    ImGui.TextColored(new Vector4(1f, 0.8f, 0.3f, 1f),
+                                      $"Your target ({pk}) uses a player override - edit it below.");
+
                 if (ImGui.Checkbox("Scale with bone", ref rule.ScaleWithBone)) Changed();
                 ImGui.SameLine();
                 Help("Follows the bone's live scale, which already includes Customize+.");
@@ -261,6 +267,7 @@ internal sealed class ConfigWindow : Window
                         var t = CharacterTraits.Read(fitTgt);
                         fitRule = rule.Id;
                         fitKey = t.Valid ? t.Key : string.Empty;
+                        fitPlayer = PlayerKey.For(fitTgt);
                         fitNote = fitDetail = string.Empty;
                         fitTask = MeshExtents.FitAsync(fitTgt, rule, cfg);
                     }
@@ -270,7 +277,8 @@ internal sealed class ConfigWindow : Window
                     Help("Measures how far the model surface sits from this bone along the " +
                          "current offset direction, then rewrites Offset and Radius in bone-local " +
                          "space. Stand in a neutral pose. First press parses every equipped model.\n\n" +
-                         "If the target's race has an override, the override is refitted instead. " +
+                         "If the target has a player override, that is refitted instead; " +
+                         "otherwise their race override if there is one. " +
                          "Switching a rule to bone-local space clears its overrides, since they " +
                          "were saved in the old space.");
 
@@ -339,6 +347,8 @@ internal sealed class ConfigWindow : Window
 
                     ImGui.TreePop();
                 }
+
+                DrawPlayerOverrides(rule);
             }
 
             ImGui.PopID();
@@ -349,6 +359,72 @@ internal sealed class ConfigWindow : Window
             cfg.Rules.RemoveAt(d);
             Changed();
         }
+    }
+
+    /// Per-player versions of one rule, for bodies the defaults don't fit.
+    private void DrawPlayerOverrides(CensorRule rule)
+    {
+        ImGui.Separator();
+
+        var key = Svc.Targets.Target is ICharacter tgt ? PlayerKey.For(tgt) : null;
+        if (key == null)
+        {
+            ImGui.TextDisabled("Target a character to give them their own offset and radius.");
+        }
+        else if (!rule.Players.ContainsKey(key))
+        {
+            if (ImGui.Button($"Add player override for {key}"))
+            {
+                // Start from what they get now, so nothing jumps.
+                var now = RulePlacement.Resolve(rule, CharacterTraits.Read((ICharacter)Svc.Targets.Target!), null);
+                rule.Players[key] = new PlayerOverride { Space = now.Space, Offset = now.Offset, Radius = now.Radius };
+                Changed();
+            }
+
+            ImGui.SameLine();
+            Help("A player override replaces this rule's offset, radius and offset space for one " +
+                 "character (matched by name and home world). It wins over race overrides. " +
+                 "Use it for players whose body mods or scaling the defaults don't fit.");
+        }
+
+        if (rule.Players.Count == 0) return;
+        if (!ImGui.TreeNode($"Player overrides ({rule.Players.Count})###pov")) return;
+
+        string? removeKey = null;
+        foreach (var (k, po) in rule.Players)
+        {
+            ImGui.PushID(k);
+
+            var isTarget = k == key;
+            if (isTarget) ImGui.TextColored(new Vector4(1f, 0.8f, 0.3f, 1f), $"{k}  (target)");
+            else ImGui.TextUnformatted(k);
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Remove")) removeKey = k;
+
+            ImGui.Indent();
+            if (ImGui.Checkbox("Censor this region on them", ref po.Enabled)) Changed();
+
+            var sp = (int)po.Space;
+            if (ImGui.Combo("Offset space", ref sp, "World\0Body frame\0Bone local\0"))
+            {
+                po.Space = (OffsetSpace)sp;
+                Changed();
+            }
+
+            if (ImGui.DragFloat3("Offset", ref po.Offset, 0.005f)) Changed();
+            if (ImGui.DragFloat("Radius", ref po.Radius, 0.002f, 0.01f, 1f)) Changed();
+            ImGui.Unindent();
+
+            ImGui.PopID();
+        }
+
+        if (removeKey != null)
+        {
+            rule.Players.Remove(removeKey);
+            Changed();
+        }
+
+        ImGui.TreePop();
     }
 
     // ================= style =================
@@ -499,10 +575,23 @@ internal sealed class ConfigWindow : Window
         var rule = cfg.Rules.Find(r => r.Id == fitRule);
         if (rule == null) { fitNote = "rule was deleted before the fit finished"; return; }
 
+        if (fitPlayer != null && rule.Players.TryGetValue(fitPlayer, out var po))
+        {
+            // Measured along this player's override; it keeps its own space,
+            // so the rule and everyone else are untouched.
+            po.Space = OffsetSpace.BoneLocal;
+            po.Offset = fit.LocalOffset;
+            po.Radius = fit.Radius;
+            fitNote += $" - written to {fitPlayer}'s override";
+            Changed();
+            return;
+        }
+
         if (rule.Space != OffsetSpace.BoneLocal)
         {
-            // Overrides are stored in the rule's current space and would be
-            // wrong in bone-local; the base offset is the only one we measured.
+            // Race overrides are stored in the rule's current space and would
+            // be wrong in bone-local; the base offset is the only one we
+            // measured. Player overrides carry their own space and survive.
             if (rule.Overrides.Count > 0)
                 fitNote += $" - cleared {rule.Overrides.Count} race override(s) saved in {rule.Space} space";
 
