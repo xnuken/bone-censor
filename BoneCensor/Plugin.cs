@@ -10,6 +10,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly Configuration cfg;
     private readonly Occlusion occlusion;
     private readonly MeshCover meshCover;
+    private readonly EffectPainter painter;
     private readonly CensorRenderer renderer;
     private readonly WindowSystem windows = new("BoneCensor");
     private readonly ConfigWindow window;
@@ -23,9 +24,10 @@ public sealed class Plugin : IDalamudPlugin
 
         occlusion = new Occlusion(cfg);
         meshCover = new MeshCover(cfg);
-        renderer  = new CensorRenderer(cfg, occlusion, meshCover);
+        painter   = new EffectPainter();
+        renderer  = new CensorRenderer(cfg, occlusion, meshCover, painter);
 
-        window = new ConfigWindow(cfg, occlusion, meshCover);
+        window = new ConfigWindow(cfg, occlusion, meshCover, painter);
         windows.AddWindow(window);
 
         Svc.Pi.UiBuilder.Draw += OnDraw;
@@ -61,6 +63,8 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnDraw()
     {
+        painter.BeginFrame();
+
         try
         {
             renderer.Draw();
@@ -103,6 +107,7 @@ public sealed class Plugin : IDalamudPlugin
         Svc.Pi.UiBuilder.OpenConfigUi -= OpenUi;
         Svc.Pi.UiBuilder.OpenMainUi   -= OpenUi;
         windows.RemoveAllWindows();
+        painter.Dispose();
         cfg.Save();
     }
 }

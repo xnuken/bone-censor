@@ -1,6 +1,6 @@
 # BoneCensor
 
-A Dalamud plugin for FINAL FANTASY XIV that draws censor regions on characters, anchored to their skeleton bones. Each region follows its bone as the character moves, and can be a blur, a mosaic, a solid colour, or a sticker image.
+A Dalamud plugin for FINAL FANTASY XIV that draws censor regions on characters, anchored to their skeleton bones. Each region follows its bone as the character moves, and is painted with a stack of effects: blur, mosaic, box, bars, sticker, noise, text and glitch, combined in any order.
 
 This plugin is **not** on the official Dalamud repository and isn't intended to be. To use it, build it yourself (see below) and load it as a dev plugin.
 
@@ -8,6 +8,8 @@ This plugin is **not** on the official Dalamud repository and isn't intended to 
 
 - **Bone-anchored rules.** Each rule picks a bone (e.g. `j_mune_l`), an offset and a radius. Give it a second bone and it becomes a capsule between the two.
 - **Surface anchors.** Pick a spot on a character's mesh (nipple, eye, mouth, a tattoo) and the rule sits on that spot instead of a bone. The spot is remembered by its texture coordinate, so it is found again on other bodies that use the same textures, and it follows the mesh as it moves. Face bones (eyelids, lips, jaw) are also available to ordinary rules.
+- **Effect stacks.** Each region is painted with layers drawn bottom to top: blur, mosaic, box, bars, sticker (an image, or one picked per character from a folder), noise, text and glitch. Bars, text and stickers can turn with the body. Regions can be circles, rounded squares or squares. Mosaic and glitch are drawn over a blur rather than moving real pixels, since plugins only get the game's frame through Dalamud's blur.
+- **Styles.** Named effect stacks that any number of rules link to; editing a style restyles all of them. Any rule can instead have its own custom stack. Each layer can have its own shape and size, text layers take a list of lines and stickers a folder of images, chosen once, in order or at random on a timer, or each time the region comes back into view, optionally the same on every region at once.
 - **Offset spaces.** Body frame (fractions of torso length, follows the body's facing), bone local (follows the bone's rotation), or world (metres along the world axes).
 - **Scaling.** Regions follow the bone's live scale, so Customize+ and the height slider are taken into account. Chest rules can also follow the vanilla bust slider.
 - **Per-race offsets.** Target a character and save an offset just for their race and gender.
@@ -61,7 +63,7 @@ The settings window has these tabs:
 - **Targets** – who gets censored, max distance, the per-frame region cap, and cutscene and gpose behaviour.
 - **Rules** – add, edit and delete regions, run auto-fit, and save per-race offsets.
 - **Coverage** – mesh cover, clothing detection, and a readout of what they find on your target.
-- **Style** – blur strength, tint, noise, solid colour and mosaic settings.
+- **Style** – the default effect stack and named styles, each with a live preview. A rule's **Style** picker links it to one, or gives it a custom stack of its own.
 - **Occlusion** – occlusion mode, camera status, and live counters.
 - **Bodies** – race, body type and bust filters.
 - **Bones** – lists the targeted character's bones. Click a name to copy it.

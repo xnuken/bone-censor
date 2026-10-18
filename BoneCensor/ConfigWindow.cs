@@ -14,6 +14,9 @@ internal sealed class ConfigWindow : Window
     private readonly Configuration cfg;
     private readonly Occlusion occlusion;
     private readonly MeshCover meshCover;
+    private readonly EffectPainter painter;
+    private readonly List<Blob> previewBlobs = new(1);
+    private int addKind;
     private readonly Dictionary<string, BoneXf> browse = new(256, StringComparer.Ordinal);
     private string boneFilter = string.Empty;
     private string nameInput = string.Empty;
@@ -44,11 +47,13 @@ internal sealed class ConfigWindow : Window
         ("Blacklist (everyone but names below)", TargetFilter.Blacklist),
     };
 
-    public ConfigWindow(Configuration cfg, Occlusion occlusion, MeshCover meshCover) : base("BoneCensor###bonecensor")
+    public ConfigWindow(Configuration cfg, Occlusion occlusion, MeshCover meshCover, EffectPainter painter)
+        : base("BoneCensor###bonecensor")
     {
         this.cfg = cfg;
         this.occlusion = occlusion;
         this.meshCover = meshCover;
+        this.painter = painter;
         Size = new Vector2(600, 660);
         SizeCondition = ImGuiCond.FirstUseEver;
     }
@@ -256,19 +261,16 @@ internal sealed class ConfigWindow : Window
                 // ---- appearance ----
                 ImGui.Separator();
 
-                var mode = (int)rule.Mode;
-                if (ImGui.Combo("Mode", ref mode, "Blur\0Mosaic\0Solid\0Sticker\0"))
+                var shape = (int)rule.Shape;
+                if (ImGui.Combo("Shape", ref shape, ShapeNames))
                 {
-                    rule.Mode = (CensorMode)mode;
+                    rule.Shape = (RegionShape)shape;
                     Changed();
                 }
 
-                if (rule.Mode == CensorMode.Sticker)
-                {
-                    if (ImGui.InputText("Sticker PNG path", ref rule.StickerPath, 260)) Changed();
-                    if (rule.StickerPath.Length > 0 && !System.IO.File.Exists(rule.StickerPath))
-                        ImGui.TextDisabled("File not found - will fall back to the solid colour.");
-                }
+                DrawRuleStyle(rule);
+
+                ImGui.Separator();
 
                 // ---- auto-fit from the character's mesh ----
                 ImGui.Separator();
@@ -567,39 +569,376 @@ internal sealed class ConfigWindow : Window
 
     // ================= style =================
 
+    private const string ShapeNames = "Circle\0Rounded square\0Square\0";
+    private const string KindNames = "Blur\0Mosaic\0Box\0Bars\0Sticker\0Noise\0Text\0Glitch\0";
+    private static readonly string[] KindLabels = { "Blur", "Mosaic", "Box", "Bars", "Sticker", "Noise", "Text", "Glitch" };
+
     private void DrawStyle()
     {
-        ImGui.TextDisabled("Each rule picks its own mode. These are the shared paint settings.");
+        ImGui.TextWrapped("Styles are effect stacks that rules link to: change a style and every rule " +
+                          "using it changes with it. A rule can also have its own stack instead. " +
+                          "Layers are drawn top of the list first, each one over the last.");
         ImGui.Separator();
 
-        if (ImGui.SliderFloat("Blur strength", ref cfg.BlurStrength, 0.5f, 16f)) Changed();
-        ImGui.SameLine();
-        Help("Dalamud's own default is 1.5. Mosaic mode clamps this to at least 4.");
-
-        if (ImGui.ColorEdit4("Tint", ref cfg.Tint)) Changed();
-        ImGui.SameLine();
-        Help("Laid over blurred and mosaic regions. Alpha 0 = no tint.");
-
-        if (ImGui.SliderFloat("Noise opacity", ref cfg.NoiseOpacity, 0f, 1f)) Changed();
-        ImGui.SameLine();
-        Help("Grain over the blur, hides banding. Dalamud's default is 0.17.");
-
-        ImGui.Separator();
-
-        var solid = ImGui.ColorConvertU32ToFloat4(cfg.SolidColor);
-        if (ImGui.ColorEdit4("Solid colour", ref solid))
+        if (ImGui.CollapsingHeader($"Default ({Uses(Guid.Empty)} rules)###style-default"))
         {
-            cfg.SolidColor = ImGui.ColorConvertFloat4ToU32(solid);
+            ImGui.PushID("style-default");
+            ImGui.TextDisabled("Used by rules with no style of their own, and when a style is deleted.");
+            DrawEffectStack(cfg.DefaultEffects, RegionShape.Circle);
+            ImGui.PopID();
+        }
+
+        CensorStyle? delete = null, duplicate = null;
+        foreach (var st in cfg.Styles)
+        {
+            ImGui.PushID(st.Id.ToString());
+            if (ImGui.CollapsingHeader($"{st.Name} ({Uses(st.Id)} rules)###style"))
+            {
+                if (ImGui.InputText("Name", ref st.Name, 64)) Changed();
+                if (ImGui.Button("Duplicate")) duplicate = st;
+                ImGui.SameLine();
+                if (ImGui.Button("Delete")) delete = st;
+                ImGui.SameLine();
+                Help("Rules using a deleted style go back to the default.");
+                DrawEffectStack(st.Effects, RegionShape.Circle);
+            }
+
+            ImGui.PopID();
+        }
+
+        if (delete != null) { cfg.Styles.Remove(delete); Changed(); }
+        if (duplicate != null) { cfg.Styles.Add(CopyStyle(duplicate.Effects, $"{duplicate.Name} copy")); Changed(); }
+
+        ImGui.Separator();
+        if (ImGui.Button("New style"))
+        {
+            cfg.Styles.Add(CopyStyle(cfg.DefaultEffects, $"Style {cfg.Styles.Count + 1}"));
             Changed();
         }
 
         ImGui.SameLine();
-        Help("Used by Solid mode, and as the fallback when a sticker won't load.");
+        Help("Starts as a copy of the default stack.");
+    }
 
-        ImGui.Separator();
+    private int Uses(Guid style)
+    {
+        var n = 0;
+        foreach (var r in cfg.Rules)
+            if (r.Effects.Count == 0 && (style == Guid.Empty ? cfg.StyleById(r.StyleId) == null : r.StyleId == style))
+                n++;
+        return n;
+    }
 
-        if (ImGui.SliderFloat("Mosaic cell (px)", ref cfg.MosaicCell, 3f, 48f)) Changed();
-        if (ImGui.SliderFloat("Mosaic grid alpha", ref cfg.MosaicGridAlpha, 0f, 1f)) Changed();
+    private static CensorStyle CopyStyle(List<CensorEffect> from, string name)
+    {
+        var st = new CensorStyle { Name = name };
+        foreach (var e in from) st.Effects.Add(e.Clone());
+        return st;
+    }
+
+    /// Default, a named style, or this rule's own stack.
+    private void DrawRuleStyle(CensorRule rule)
+    {
+        var linked = cfg.StyleById(rule.StyleId);
+        var current = rule.Effects.Count > 0 ? "Custom (this rule only)" : linked?.Name ?? "Default";
+
+        if (ImGui.BeginCombo("Style", current))
+        {
+            if (ImGui.Selectable("Default", rule.Effects.Count == 0 && linked == null))
+            {
+                rule.Effects.Clear();
+                rule.StyleId = Guid.Empty;
+                Changed();
+            }
+
+            foreach (var st in cfg.Styles)
+            {
+                ImGui.PushID(st.Id.ToString());
+                if (ImGui.Selectable(st.Name, rule.Effects.Count == 0 && linked == st))
+                {
+                    rule.Effects.Clear();
+                    rule.StyleId = st.Id;
+                    Changed();
+                }
+
+                ImGui.PopID();
+            }
+
+            if (ImGui.Selectable("Custom (this rule only)", rule.Effects.Count > 0) && rule.Effects.Count == 0)
+            {
+                // Starts from what the rule looks like now.
+                foreach (var e in cfg.EffectsFor(rule)) rule.Effects.Add(e.Clone());
+                if (rule.Effects.Count == 0) rule.Effects.Add(new CensorEffect());
+                rule.StyleId = Guid.Empty;
+                Changed();
+            }
+
+            ImGui.EndCombo();
+        }
+
+        ImGui.SameLine();
+        Help("Link the rule to a style so it changes with every other rule on that style, or pick " +
+             "Custom to give this rule layers of its own. Styles are edited in the Style tab.");
+
+        if (rule.Effects.Count > 0)
+        {
+            if (ImGui.Button("Save as a new style"))
+            {
+                var st = CopyStyle(rule.Effects, rule.Name);
+                cfg.Styles.Add(st);
+                rule.Effects.Clear();
+                rule.StyleId = st.Id;
+                Changed();
+            }
+
+            ImGui.SameLine();
+            Help("Turns these layers into a named style and links this rule to it, so other rules can use it too.");
+
+            DrawEffectStack(rule.Effects, rule.Shape);
+        }
+        else
+        {
+            ImGui.TextDisabled("Edit this style in the Style tab. Preview with this rule's shape:");
+            DrawPreview(cfg.EffectsFor(rule), rule.Shape);
+        }
+    }
+
+    /// Edits one stack in place: add, remove, reorder, toggle and tune layers,
+    /// with a live preview painted the same way the renderer paints regions.
+    private void DrawEffectStack(List<CensorEffect> stack, RegionShape shape)
+    {
+        DrawPreview(stack, shape);
+
+        int? remove = null, up = null, down = null;
+
+        for (var i = 0; i < stack.Count; i++)
+        {
+            var e = stack[i];
+            ImGui.PushID($"fx{i}");
+
+            if (ImGui.Checkbox("##on", ref e.Enabled)) Changed();
+            ImGui.SameLine();
+            var open = ImGui.TreeNode($"{i + 1}. {KindLabels[(int)e.Kind]}###node");
+
+            ImGui.SameLine();
+            if (i == 0) ImGui.BeginDisabled();
+            if (ImGui.ArrowButton("##up", ImGuiDir.Up)) up = i;
+            if (i == 0) ImGui.EndDisabled();
+
+            ImGui.SameLine();
+            if (i == stack.Count - 1) ImGui.BeginDisabled();
+            if (ImGui.ArrowButton("##down", ImGuiDir.Down)) down = i;
+            if (i == stack.Count - 1) ImGui.EndDisabled();
+
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Remove")) remove = i;
+
+            if (open)
+            {
+                DrawEffect(e);
+                ImGui.TreePop();
+            }
+
+            ImGui.PopID();
+        }
+
+        if (remove is { } r) { stack.RemoveAt(r); Changed(); }
+        if (up is { } u) { (stack[u - 1], stack[u]) = (stack[u], stack[u - 1]); Changed(); }
+        if (down is { } d) { (stack[d + 1], stack[d]) = (stack[d], stack[d + 1]); Changed(); }
+
+        ImGui.SetNextItemWidth(140f);
+        ImGui.Combo("##addkind", ref addKind, KindNames);
+        ImGui.SameLine();
+        if (ImGui.Button("Add layer"))
+        {
+            stack.Add(CensorEffect.Create((EffectKind)addKind));
+            Changed();
+        }
+
+        if (stack.Count == 0 || !stack.Exists(e => e.Enabled))
+            ImGui.TextDisabled("No layers on: regions fall back to a plain blur, so nothing is left uncovered.");
+    }
+
+    private void DrawPreview(List<CensorEffect> stack, RegionShape shape)
+    {
+        const float Size = 110f;
+        var at = ImGui.GetCursorScreenPos();
+        ImGui.Dummy(new Vector2(Size * 2f + 16f, Size));
+
+        // A checker behind the right swatch shows what the layers let through.
+        var dl = ImGui.GetWindowDrawList();
+        var right = at + new Vector2(Size + 16f, 0f);
+        const float Check = 11f;
+        for (var y = 0; y < (int)(Size / Check); y++)
+        for (var x = 0; x < (int)(Size / Check); x++)
+        {
+            var col = ((x + y) & 1) == 0 ? 0xFFD0D0D0u : 0xFF404040u;
+            var p = right + new Vector2(x * Check, y * Check);
+            dl.AddRectFilled(p, p + new Vector2(Check), col);
+        }
+
+        foreach (var origin in new[] { at, right })
+        {
+            var c = origin + new Vector2(Size * 0.5f);
+            previewBlobs.Clear();
+            previewBlobs.Add(Blob.Of(c, Size * 0.5f - 2f, shape));
+            painter.Paint(dl, previewBlobs, new PaintTarget(c, Size * 0.5f - 2f, 0f, 7), stack);
+        }
+    }
+
+    private void DrawEffect(CensorEffect e)
+    {
+        var kind = (int)e.Kind;
+        if (ImGui.Combo("Kind", ref kind, KindNames))
+        {
+            e.Kind = (EffectKind)kind;
+            Changed();
+        }
+
+        if (e.Kind is not (EffectKind.Sticker or EffectKind.Text))
+        {
+            var shape = (int)e.Shape;
+            if (ImGui.Combo("Layer shape", ref shape, "Same as the region\0Circle\0Rounded square\0Square\0"))
+            {
+                e.Shape = (LayerShape)shape;
+                Changed();
+            }
+
+            if (ImGui.SliderFloat("Layer size", ref e.Size, 0.25f, 2.5f, "%.2fx")) Changed();
+            ImGui.SameLine();
+            Help("Grows or shrinks just this layer around the region's centre.");
+        }
+
+        switch (e.Kind)
+        {
+            case EffectKind.Blur:
+                if (ImGui.SliderFloat("Strength", ref e.BlurStrength, 0.5f, 16f)) Changed();
+                if (ImGui.ColorEdit4("Tint", ref e.Tint)) Changed();
+                if (ImGui.SliderFloat("Grain", ref e.Grain, 0f, 1f)) Changed();
+                ImGui.SameLine();
+                Help("Dalamud's built-in grain over the blur, hides banding. Its default is 0.17.");
+                break;
+
+            case EffectKind.Mosaic:
+                if (ImGui.SliderFloat("Blur strength", ref e.BlurStrength, 4f, 16f)) Changed();
+                if (ImGui.ColorEdit4("Tint", ref e.Tint)) Changed();
+                if (ImGui.SliderFloat("Cell (px)", ref e.CellSize, 3f, 48f)) Changed();
+                if (ImGui.SliderFloat("Grid alpha", ref e.GridAlpha, 0f, 1f)) Changed();
+                ImGui.SameLine();
+                Help("A blur with a pixel grid over it. True pixelation would need the game's frame, " +
+                     "which plugins don't get.");
+                break;
+
+            case EffectKind.Box:
+                if (ImGui.ColorEdit4("Colour", ref e.Color)) Changed();
+                Opacity(e);
+                if (ImGui.SliderFloat("Outline (px)", ref e.OutlineWidth, 0f, 12f)) Changed();
+                if (e.OutlineWidth > 0f && ImGui.ColorEdit4("Outline colour", ref e.OutlineColor)) Changed();
+                break;
+
+            case EffectKind.Bars:
+                if (ImGui.ColorEdit4("Colour", ref e.Color)) Changed();
+                Opacity(e);
+                if (ImGui.SliderInt("Bars", ref e.Count, 1, 12)) Changed();
+                if (ImGui.SliderFloat("Thickness", ref e.Fill, 0.05f, 1f)) Changed();
+                ImGui.SameLine();
+                Help("Share of each bar's slot that is filled. 1 = solid.");
+                Angle(e);
+                break;
+
+            case EffectKind.Sticker:
+                if (ImGui.InputText("Image or folder", ref e.Path, 260)) Changed();
+                ImGui.SameLine();
+                Help("A PNG or JPG, or a folder of them: each character then gets one picked from it, " +
+                     "and keeps it. When nothing loads, the region is filled with the colour below.");
+                if (e.Path.Length > 0 && !System.IO.File.Exists(e.Path) && !System.IO.Directory.Exists(e.Path))
+                    ImGui.TextDisabled("Not found - falls back to the fill colour.");
+                if (ImGui.ColorEdit4("Fill if missing", ref e.Color)) Changed();
+                Opacity(e);
+                if (ImGui.SliderFloat("Size", ref e.Scale, 0.2f, 2f)) Changed();
+                if (ImGui.Checkbox("Keep proportions", ref e.KeepAspect)) Changed();
+                Angle(e);
+                if (System.IO.Directory.Exists(e.Path)) Cycle(e, "images in the folder");
+                Sync(e);
+                break;
+
+            case EffectKind.Noise:
+                if (ImGui.ColorEdit4("Tint", ref e.Color)) Changed();
+                Opacity(e);
+                if (ImGui.SliderFloat("Grain (px)", ref e.GrainSize, 1f, 12f)) Changed();
+                if (ImGui.Checkbox("Monochrome", ref e.Monochrome)) Changed();
+                if (ImGui.SliderFloat("Updates / s", ref e.Speed, 0f, 60f)) Changed();
+                ImGui.SameLine();
+                Help("0 = still. Large regions get coarser grain than asked for.");
+                Sync(e);
+                break;
+
+            case EffectKind.Text:
+                if (ImGui.InputTextMultiline("Text##lines", ref e.Text, 2048, new Vector2(-1f, 70f))) Changed();
+                ImGui.TextDisabled("One option per line.");
+                Cycle(e, "lines");
+                Sync(e);
+                if (ImGui.ColorEdit4("Colour", ref e.Color)) Changed();
+                Opacity(e);
+                if (ImGui.SliderFloat("Outline (px)", ref e.OutlineWidth, 0f, 6f)) Changed();
+                if (e.OutlineWidth > 0f && ImGui.ColorEdit4("Outline colour", ref e.OutlineColor)) Changed();
+                if (ImGui.SliderFloat("Width", ref e.Scale, 0.2f, 2f)) Changed();
+                Angle(e);
+                break;
+
+            case EffectKind.Glitch:
+                Opacity(e);
+                if (ImGui.SliderInt("Bands", ref e.Count, 1, 24)) Changed();
+                if (ImGui.SliderFloat("Shift", ref e.Intensity, 0f, 1f)) Changed();
+                if (ImGui.SliderFloat("Updates / s", ref e.Speed, 0f, 60f)) Changed();
+                ImGui.SameLine();
+                Help("Colour-split bands that jump around. They don't move the real image, so put a " +
+                     "blur under this layer.");
+                Sync(e);
+                break;
+        }
+    }
+
+    private void Cycle(CensorEffect e, string what)
+    {
+        var mode = (int)e.Cycle;
+        if (ImGui.Combo("Choose", ref mode,
+                        "One pick, never changes\0In order, on a timer\0Random, on a timer\0" +
+                        "Next each time it's shown\0Random each time it's shown\0"))
+        {
+            e.Cycle = (CycleMode)mode;
+            Changed();
+        }
+
+        ImGui.SameLine();
+        Help($"How the {what} are chosen. \"Shown\" means the region comes back into view: after being " +
+             "hidden behind something, off screen, or out of range.");
+
+        if (e.Cycle is CycleMode.InOrder or CycleMode.Random &&
+            ImGui.SliderFloat("Every", ref e.CycleSeconds, 0.2f, 30f, "%.1f s")) Changed();
+    }
+
+    private void Sync(CensorEffect e)
+    {
+        if (ImGui.Checkbox("Same on every region", ref e.Sync)) Changed();
+        ImGui.SameLine();
+        Help("Every region using this layer shows the same pick and pattern at the same time, " +
+             "e.g. both chest regions say the same thing. Off: each region and character chooses " +
+             "on its own. The \"each time it's shown\" modes still count per region.");
+    }
+
+    private void Opacity(CensorEffect e)
+    {
+        if (ImGui.SliderFloat("Opacity", ref e.Opacity, 0f, 1f)) Changed();
+    }
+
+    private void Angle(CensorEffect e)
+    {
+        if (ImGui.SliderFloat("Angle", ref e.Angle, -180f, 180f, "%.0f deg")) Changed();
+        if (ImGui.Checkbox("Follow the body", ref e.FollowBody)) Changed();
+        ImGui.SameLine();
+        Help("Measure the angle from the character's left-right axis instead of the screen, so it " +
+             "turns with them.");
     }
 
     // ================= coverage =================

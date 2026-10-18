@@ -5,8 +5,8 @@ using Dalamud.Configuration;
 
 namespace BoneCensor;
 
-/// How one region is painted. Values are fixed so the UI combo
-/// "Blur\0Mosaic\0Solid\0Sticker\0" maps straight onto them.
+/// Legacy (v2): how one region was painted before effect stacks. Only read
+/// by Migrate. Values are fixed so old configs still deserialize.
 public enum CensorMode
 {
     Blur = 0,
@@ -53,7 +53,7 @@ public enum FitSource
 [Serializable]
 public class Configuration : IPluginConfiguration
 {
-    public int Version { get; set; } = 2;
+    public int Version { get; set; } = 3;
 
     // ================= master =================
 
@@ -146,7 +146,28 @@ public class Configuration : IPluginConfiguration
 
     // ================= paint =================
 
-    /// Dalamud's AddBlurBehind defaults to 1.5f. Higher is blurrier.
+    /// Layers for every rule that has none of its own, bottom first. Starts
+    /// empty and is filled by Default() or Migrate: a list field initialiser
+    /// would be appended to, not replaced, when the config loads.
+    public List<CensorEffect> DefaultEffects = new();
+
+    /// Named stacks rules can link to.
+    public List<CensorStyle> Styles = new();
+
+    /// The rule's own layers, else its linked style's, else the default.
+    public List<CensorEffect> EffectsFor(CensorRule rule)
+    {
+        if (rule.Effects.Count > 0) return rule.Effects;
+        if (rule.StyleId != Guid.Empty)
+            foreach (var st in Styles)
+                if (st.Id == rule.StyleId) return st.Effects;
+        return DefaultEffects;
+    }
+
+    public CensorStyle? StyleById(Guid id) => id == Guid.Empty ? null : Styles.Find(st => st.Id == id);
+
+    // Legacy (v2) shared paint settings below, only read by Migrate.
+
     public float BlurStrength = 4f;
 
     /// MUST be Vector4: AddBlurBehind takes tintColor as Vector4 (RGBA 0..1).
@@ -204,20 +225,58 @@ public class Configuration : IPluginConfiguration
     /// Brings an older saved config up to the current Version.
     public void Migrate()
     {
-        if (Version >= 2) return;
+        if (Version >= 3) return;
 
-        // v1 required CensorSelf on top of the filter, which made
-        // EveryoneButMe + CensorSelf the same as Everyone.
-        if (CensorSelf && Filter == TargetFilter.EveryoneButMe) Filter = TargetFilter.Everyone;
-        CensorSelf = false;
+        if (Version < 2)
+        {
+            // v1 required CensorSelf on top of the filter, which made
+            // EveryoneButMe + CensorSelf the same as Everyone.
+            if (CensorSelf && Filter == TargetFilter.EveryoneButMe) Filter = TargetFilter.Everyone;
+            CensorSelf = false;
+        }
 
-        Version = 2;
+        // v3: one mode per rule plus shared settings became effect stacks.
+        // Blur rules use the default stack, which is the old blur.
+        DefaultEffects.Clear();
+        DefaultEffects.Add(LegacyEffect(CensorMode.Blur, string.Empty));
+        foreach (var rule in Rules)
+        {
+            rule.Effects.Clear();
+            if (rule.Mode != CensorMode.Blur) rule.Effects.Add(LegacyEffect(rule.Mode, rule.StickerPath));
+        }
+
+        Version = 3;
         Save();
+    }
+
+    private CensorEffect LegacyEffect(CensorMode mode, string stickerPath)
+    {
+        var solid = new Vector4((SolidColor & 0xFF) / 255f, ((SolidColor >> 8) & 0xFF) / 255f,
+                                ((SolidColor >> 16) & 0xFF) / 255f, ((SolidColor >> 24) & 0xFF) / 255f);
+        return new CensorEffect
+        {
+            Kind = mode switch
+            {
+                CensorMode.Mosaic  => EffectKind.Mosaic,
+                CensorMode.Solid   => EffectKind.Box,
+                CensorMode.Sticker => EffectKind.Sticker,
+                _                  => EffectKind.Blur,
+            },
+            BlurStrength = BlurStrength,
+            Tint = Tint,
+            Grain = NoiseOpacity,
+            CellSize = MosaicCell,
+            GridAlpha = MosaicGridAlpha,
+            Color = solid,
+            Path = stickerPath,
+            KeepAspect = false,
+        };
     }
 
     public static Configuration Default()
     {
         var c = new Configuration();
+        c.DefaultEffects.Add(new CensorEffect());
 
         c.Rules.Add(new CensorRule
         {
@@ -227,7 +286,6 @@ public class Configuration : IPluginConfiguration
             Offset = new Vector3(0f, 0f, 0.055f),
             Radius = 0.055f,
             BustSensitivity = 0.4f,
-            Mode = CensorMode.Blur,
         });
 
         c.Rules.Add(new CensorRule
@@ -238,7 +296,6 @@ public class Configuration : IPluginConfiguration
             Offset = new Vector3(0f, 0f, 0.055f),
             Radius = 0.055f,
             BustSensitivity = 0.4f,
-            Mode = CensorMode.Blur,
         });
 
         c.Rules.Add(new CensorRule
@@ -249,7 +306,6 @@ public class Configuration : IPluginConfiguration
             Offset = new Vector3(0f, -0.06f, 0.05f),
             Radius = 0.07f,
             BustSensitivity = 0f,
-            Mode = CensorMode.Blur,
         });
 
         return c;
@@ -309,9 +365,19 @@ public class CensorRule
 
     // ---- appearance ----
 
+    /// This rule's own layers, bottom first. Empty = its style's.
+    public List<CensorEffect> Effects = new();
+
+    /// Linked CensorStyle, when Effects is empty. Empty Guid, or a style
+    /// that was deleted, means the default stack.
+    public Guid StyleId = Guid.Empty;
+
+    public RegionShape Shape = RegionShape.Circle;
+
+    /// Legacy (v2), only read by Migrate.
     public CensorMode Mode = CensorMode.Blur;
 
-    /// Only read when Mode is Sticker.
+    /// Legacy (v2), only read by Migrate.
     public string StickerPath = string.Empty;
 }
 

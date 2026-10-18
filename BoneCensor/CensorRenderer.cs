@@ -5,8 +5,6 @@ using Dalamud.Bindings.ImGui;                 // older API: using ImGuiNET;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Enums;
 using Dalamud.Game.ClientState.Objects.Types;
-using Dalamud.Interface.Textures.TextureWraps;
-using Dalamud.Interface.Utility;
 
 namespace BoneCensor;
 
@@ -15,16 +13,18 @@ internal sealed class CensorRenderer
     private readonly Configuration cfg;
     private readonly Occlusion occlusion;
     private readonly MeshCover meshCover;
+    private readonly EffectPainter painter;
     private readonly List<Vector2> coverScratch = new(32);
+    private readonly List<Blob> blobs = new(16);
     private readonly Dictionary<string, BoneXf> bones = new(256, StringComparer.Ordinal);
-    private readonly Dictionary<string, (bool Exists, long CheckedAt)> stickerExists = new(StringComparer.Ordinal);
     private int budget;
 
-    public CensorRenderer(Configuration cfg, Occlusion occlusion, MeshCover meshCover)
+    public CensorRenderer(Configuration cfg, Occlusion occlusion, MeshCover meshCover, EffectPainter painter)
     {
         this.cfg = cfg;
         this.occlusion = occlusion;
         this.meshCover = meshCover;
+        this.painter = painter;
     }
 
     public void Draw()
@@ -139,21 +139,26 @@ internal sealed class CensorRenderer
                 var coverAt = default(Vector2);
                 if (visible)
                 {
+                    // Every screen piece of the region first, then the stack
+                    // once over all of them, so text and stickers appear once.
+                    blobs.Clear();
                     var drewMesh = false;
                     if (cfg.MeshCover != MeshCoverMode.Off && cover != null &&
                         MeshCover.TryProject(cover, bones, regionCentre, regionRadius * 3f + 0.1f,
                                              cfg.MeshCoverPadding, coverScratch, out coverAt, out coverPx))
                     {
-                        Blob(dl, coverAt, coverPx, rule);
+                        blobs.Add(Blob.Of(coverAt, coverPx, rule.Shape));
                         budget--;
                         drewMesh = true;
                     }
 
                     if (!drewMesh || cfg.MeshCover == MeshCoverMode.AddToSphere)
                     {
-                        if (pb is { } end) DrawCapsule(dl, pa, end, radius, rule);
-                        else DrawSphere(dl, pa, radius, rule);
+                        if (pb is { } end) AddCapsule(pa, end, radius, rule.Shape);
+                        else AddSphere(pa, radius, rule.Shape);
                     }
+
+                    Paint(dl, chr, rule, frame, pa);
                 }
 
                 if (cfg.DebugMarkers)
@@ -243,75 +248,54 @@ internal sealed class CensorRenderer
             dl.AddLine(s0, sf, 0xFFFF0000, 1f);                       // body-forward, red
     }
 
-    private void DrawSphere(ImDrawListPtr dl, Vector3 world, float radius, CensorRule rule)
+    private void AddSphere(Vector3 world, float radius, RegionShape shape)
     {
         if (!TryProject(world, radius, out var c, out var r)) return;
-        Blob(dl, c, r, rule);
+        blobs.Add(Blob.Of(c, r, shape));
         budget--;
     }
 
-    private void DrawCapsule(ImDrawListPtr dl, Vector3 a, Vector3 b, float rad, CensorRule rule)
+    private void AddCapsule(Vector3 a, Vector3 b, float rad, RegionShape shape)
     {
         // Sample along the bone segment; each sample is one blob.
         if (!TryProject(a, rad, out var ca, out var ra)) return;
-        if (!TryProject(b, rad, out var cb, out _)) { Blob(dl, ca, ra, rule); budget--; return; }
+        if (!TryProject(b, rad, out var cb, out _)) { blobs.Add(Blob.Of(ca, ra, shape)); budget--; return; }
 
         var steps = Math.Clamp((int)(Vector2.Distance(ca, cb) / MathF.Max(ra * 0.9f, 4f)), 1, 8);
         for (var i = 0; i <= steps && budget > 0; i++)
         {
             var w = Vector3.Lerp(a, b, i / (float)steps);
             if (!TryProject(w, rad, out var c, out var r)) continue;
-            Blob(dl, c, r, rule);
+            blobs.Add(Blob.Of(c, r, shape));
             budget--;
         }
     }
 
     // --- the actual censoring --------------------------------------------
 
-    private void Blob(ImDrawListPtr dl, Vector2 c, float r, CensorRule rule)
+    private void Paint(ImDrawListPtr dl, ICharacter chr, CensorRule rule, in BodyFrame frame, Vector3 at)
     {
-        var min = c - new Vector2(r);
-        var max = c + new Vector2(r);
+        if (blobs.Count == 0) return;
 
-        switch (rule.Mode)
+        var min = new Vector2(float.MaxValue);
+        var max = new Vector2(float.MinValue);
+        foreach (var b in blobs)
         {
-            case CensorMode.Blur:
-                // rounding == r turns the square mask into a circle.
-                ImGuiHelpers.AddBlurBehind(dl, min, max, cfg.BlurStrength, r,
-                                           cfg.Tint, default, cfg.NoiseOpacity);
-                break;
-
-            case CensorMode.Solid:
-                dl.AddRectFilled(min, max, ImGui.GetColorU32(cfg.SolidColor), r);
-                break;
-
-            case CensorMode.Mosaic:
-                ImGuiHelpers.AddBlurBehind(dl, min, max, MathF.Max(cfg.BlurStrength, 4f), r,
-                                           cfg.Tint, default, 0f);
-                DrawGrid(dl, min, max, r);
-                break;
-
-            case CensorMode.Sticker:
-                var tex = GetSticker(rule.StickerPath);
-                if (tex != null) dl.AddImage(tex.Handle, min, max);   // older API: tex.ImGuiHandle
-                else dl.AddRectFilled(min, max, ImGui.GetColorU32(cfg.SolidColor), r);
-                break;
+            min = Vector2.Min(min, b.Min);
+            max = Vector2.Max(max, b.Max);
         }
-    }
 
-    /// Fake pixelation: blur, then lay a hard pixel grid over it. Reads as a
-    /// mosaic without needing a custom downsample shader.
-    private void DrawGrid(ImDrawListPtr dl, Vector2 min, Vector2 max, float rounding)
-    {
-        var col = ImGui.GetColorU32(new Vector4(0, 0, 0, cfg.MosaicGridAlpha));
-        var cell = MathF.Max(cfg.MosaicCell, 3f);
+        // Screen angle of the body's left-right axis, for layers that follow it.
+        var bodyAngle = 0f;
+        if (frame.Valid && Projection.WorldToScreen(at, out var s0, out _) &&
+            Projection.WorldToScreen(at + frame.Right * 0.1f, out var s1, out _) &&
+            Vector2.DistanceSquared(s0, s1) > 1e-4f)
+            bodyAngle = MathF.Atan2(s1.Y - s0.Y, s1.X - s0.X);
 
-        dl.PushClipRect(min, max, true);
-        for (var x = MathF.Floor(min.X / cell) * cell; x < max.X; x += cell)
-            dl.AddLine(new Vector2(x, min.Y), new Vector2(x, max.Y), col, 1f);
-        for (var y = MathF.Floor(min.Y / cell) * cell; y < max.Y; y += cell)
-            dl.AddLine(new Vector2(min.X, y), new Vector2(max.X, y), col, 1f);
-        dl.PopClipRect();
+        var half = (max - min) * 0.5f;
+        var target = new PaintTarget((min + max) * 0.5f, MathF.Max(half.X, half.Y), bodyAngle,
+                                     HashCode.Combine(chr.GameObjectId, rule.Id));
+        painter.Paint(dl, blobs, target, cfg.EffectsFor(rule));
     }
 
     private void DrawFallback(ImDrawListPtr dl, ICharacter chr)
@@ -319,26 +303,10 @@ internal sealed class CensorRenderer
         // Skeleton unreadable -> cover a generous body-sized box.
         var centre = chr.Position + new Vector3(0, 0.9f, 0);
         if (!TryProject(centre, 0.9f, out var c, out var r)) return;
-        ImGuiHelpers.AddBlurBehind(dl, c - new Vector2(r * 0.55f, r),
-                                   c + new Vector2(r * 0.55f, r),
-                                   cfg.BlurStrength, r * 0.3f, cfg.Tint, default, cfg.NoiseOpacity);
+
+        blobs.Clear();
+        blobs.Add(new Blob(c - new Vector2(r * 0.55f, r), c + new Vector2(r * 0.55f, r), r * 0.3f));
+        painter.Paint(dl, blobs, new PaintTarget(c, r * 0.55f, 0f, (int)chr.GameObjectId), cfg.DefaultEffects);
         budget--;
-    }
-
-    private IDalamudTextureWrap? GetSticker(string path)
-        => string.IsNullOrWhiteSpace(path) || !StickerExists(path)
-               ? null
-               : Svc.Textures.GetFromFile(path).GetWrapOrDefault();
-
-    /// File.Exists is a disk hit; Blob runs per region per frame. Re-check
-    /// every couple of seconds so a newly saved sticker still shows up.
-    private bool StickerExists(string path)
-    {
-        var now = Environment.TickCount64;
-        if (stickerExists.TryGetValue(path, out var e) && now - e.CheckedAt < 2000) return e.Exists;
-
-        var exists = System.IO.File.Exists(path);
-        stickerExists[path] = (exists, now);
-        return exists;
     }
 }
