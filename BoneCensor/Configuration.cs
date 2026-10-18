@@ -275,6 +275,11 @@ public class CensorRule
     /// Optional. When set and present, the region is drawn as a capsule A->B.
     public string BoneB = string.Empty;
 
+    /// Optional. When set, the region sits on this picked spot of the mesh
+    /// instead of at BoneA + Offset, which become the fallback for bodies the
+    /// spot can't be found on. BoneB is ignored.
+    public SurfaceAnchor? Anchor;
+
     public OffsetSpace Space = OffsetSpace.Body;
     public Vector3 Offset = new(0f, 0f, 0.05f);
     public float Radius = 0.05f;
@@ -321,4 +326,24 @@ public class PlayerOverride
     public OffsetSpace Space = OffsetSpace.Body;
     public Vector3 Offset;
     public float Radius = 0.05f;
+}
+
+/// A spot picked on a character's surface. It is found again on any body
+/// through its texture coordinate, so it doesn't need a bone of its own.
+[Serializable]
+public class SurfaceAnchor
+{
+    /// First UV set at the picked point.
+    public Vector2 Uv;
+
+    /// Shader of the picked material (skin.shpk, iris.shpk, ...). Only
+    /// triangles drawn with it are searched.
+    public string Shader = "skin.shpk";
+
+    /// Model slot it was picked on. Preferred when several models carry the UV.
+    public int Slot = -1;
+
+    /// Bind-pose position at pick time, in model space. Decides between
+    /// copies of the UV, e.g. mirrored halves sharing one texture.
+    public Vector3 BindHint;
 }

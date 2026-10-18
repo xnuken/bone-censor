@@ -41,7 +41,12 @@ internal sealed class CensorRenderer
 
         // Building "Name@World" allocates, so only do it when someone has one.
         var anyPlayerOverrides = false;
-        foreach (var r in cfg.Rules) anyPlayerOverrides |= r.Players.Count > 0;
+        var anyAnchors = false;
+        foreach (var r in cfg.Rules)
+        {
+            anyPlayerOverrides |= r.Players.Count > 0;
+            anyAnchors |= r.Enabled && r.Anchor != null;
+        }
 
         // Background list: over the game, under every ImGui window.
         var dl = ImGui.GetBackgroundDrawList();
@@ -49,7 +54,8 @@ internal sealed class CensorRenderer
         occlusion.BeginFrame();                                   // occlusion hook 1
         meshCover.BeginFrame();
 
-        var useMesh = cfg.MeshCover != MeshCoverMode.Off || cfg.SkipClothedRegions;
+        var useCover = cfg.MeshCover != MeshCoverMode.Off || cfg.SkipClothedRegions;
+        var useMesh = useCover || anyAnchors;
 
         foreach (var obj in Svc.Objects)
         {
@@ -95,9 +101,21 @@ internal sealed class CensorRenderer
                 var nrm = RulePlacement.Direction(rr.Space, a, offA, frame);
                 if (nrm.LengthSquared() < 1e-6f && frame.Valid) nrm = frame.Fwd;
 
+                // A surface anchor, once found on this body, replaces the bone
+                // placement; until then the bone placement is the fallback.
+                var anchorPos = default(Vector3);
+                var anchorNrm = default(Vector3);
+                var anchored = rule.Anchor != null &&
+                               meshCover.TryAnchor(actor, rule, bones, out anchorPos, out anchorNrm);
+                if (anchored)
+                {
+                    pa = anchorPos;
+                    if (anchorNrm.LengthSquared() > 1e-6f) nrm = anchorNrm;
+                }
+
                 // Capsule end, if any.
                 Vector3? pb = null;
-                if (!string.IsNullOrEmpty(rule.BoneB) && bones.TryGetValue(rule.BoneB, out var b))
+                if (!anchored && !string.IsNullOrEmpty(rule.BoneB) && bones.TryGetValue(rule.BoneB, out var b))
                 {
                     var scaleB = RulePlacement.OffsetScale(rule, rr.Space, b, bustBoost);
                     var offB   = RulePlacement.Mirror(rule, rule.BoneB, rr.Offset);
@@ -108,7 +126,7 @@ internal sealed class CensorRenderer
                 // one sphere around its whole length.
                 var regionCentre = pb is { } e ? (pa + e) * 0.5f : pa;
                 var regionRadius = pb is { } e2 ? Vector3.Distance(pa, e2) * 0.5f + radius : radius;
-                var cover = actor != null
+                var cover = useCover && actor != null
                     ? meshCover.Region(actor, rule, regionCentre, regionRadius, nrm, a)
                     : null;
 

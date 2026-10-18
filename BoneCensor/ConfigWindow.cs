@@ -27,6 +27,13 @@ internal sealed class ConfigWindow : Window
     private string fitNote = string.Empty;
     private string fitDetail = string.Empty;
 
+    // Picking a surface anchor: armed for one rule and one character, fired
+    // by the next left click that lands on the game rather than on ImGui.
+    private Guid? pickRule;
+    private ulong pickTarget;
+    private Guid pickNoteRule;
+    private string pickNote = string.Empty;
+
     private bool dirty;
 
     private static readonly (string Label, TargetFilter Value)[] FilterOptions =
@@ -49,6 +56,7 @@ internal sealed class ConfigWindow : Window
     public override void Draw()
     {
         PollFit();
+        PollPick();
 
         if (ImGui.Checkbox("Enabled", ref cfg.Enabled)) Changed();
         ImGui.SameLine();
@@ -65,7 +73,11 @@ internal sealed class ConfigWindow : Window
         if (dirty && !ImGui.IsAnyItemActive()) Flush();
     }
 
-    public override void OnClose() => Flush();
+    public override void OnClose()
+    {
+        pickRule = null;
+        Flush();
+    }
 
     private void Changed() => dirty = true;
 
@@ -297,6 +309,10 @@ internal sealed class ConfigWindow : Window
                 }
 
 
+                // ---- surface anchor ----
+                ImGui.Separator();
+                DrawAnchor(rule);
+
                 // ---- per-race offset overrides ----
                 ImGui.Separator();
 
@@ -362,6 +378,125 @@ internal sealed class ConfigWindow : Window
             cfg.Rules.RemoveAt(d);
             Changed();
         }
+    }
+
+    private void DrawAnchor(CensorRule rule)
+    {
+        if (rule.Anchor is { } anchor)
+        {
+            ImGui.TextUnformatted($"Anchored to a spot on {anchor.Shader}, UV ({anchor.Uv.X:F4}, {anchor.Uv.Y:F4})");
+            if (Svc.Targets.Target is ICharacter on)
+                ImGui.TextDisabled($"On your target: {meshCover.AnchorStatus(on.GameObjectId, rule)}");
+
+            if (ImGui.Button("Clear anchor"))
+            {
+                rule.Anchor = null;
+                Changed();
+            }
+
+            ImGui.SameLine();
+        }
+
+        if (Svc.Targets.Target is ICharacter tgt)
+        {
+            var armed = pickRule == rule.Id;
+            var label = armed ? "Cancel picking" : rule.Anchor == null ? "Pick spot on target" : "Re-pick spot";
+            if (ImGui.Button(label))
+            {
+                pickRule = armed ? null : rule.Id;
+                pickTarget = tgt.GameObjectId;
+                pickNoteRule = rule.Id;
+                pickNote = armed ? string.Empty : "Click the spot on your target in the game. Right-click cancels.";
+            }
+
+            ImGui.SameLine();
+            Help("Pins the region to a spot on the model's surface instead of a bone: nipples, eyes, " +
+                 "mouth, a tattoo. The spot is remembered by its texture coordinate, so it is found " +
+                 "again on other bodies that use the same textures, and it follows the mesh as it " +
+                 "moves. Bone A and Offset are rewritten to the picked spot and stay as the fallback " +
+                 "for bodies the spot can't be found on. Race overrides are cleared, since they were " +
+                 "relative to the old bone.");
+        }
+        else
+        {
+            ImGui.TextDisabled("Target a character to pick a spot on their mesh.");
+        }
+
+        if (pickNoteRule == rule.Id && pickNote.Length > 0) ImGui.TextWrapped(pickNote);
+    }
+
+    private void PollPick()
+    {
+        if (pickRule is not { } id) return;
+
+        // Dalamud only hands mouse buttons to ImGui while it wants the mouse;
+        // otherwise a click on the world goes straight to the game. Claim it
+        // for as long as picking is armed, as Dalamud's own element selector
+        // does. This also keeps the pick click from retargeting.
+        ImGui.GetIO().WantCaptureMouse = true;
+
+        var mouse = ImGui.GetMousePos();
+        var overWindow = ImGui.IsWindowHovered(ImGuiHoveredFlags.AnyWindow);
+        if (!overWindow) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+
+        var fg = ImGui.GetForegroundDrawList();
+        fg.AddText(mouse + new Vector2(18f, 10f), 0xFF00FFFFu, "Click a spot on your target (right-click cancels)");
+        if (pickNote.Length > 0 && pickNoteRule == id)
+            fg.AddText(mouse + new Vector2(18f, 26f), 0xFFC0C0C0u, pickNote);
+
+        if (ImGui.IsMouseClicked(ImGuiMouseButton.Right))
+        {
+            pickRule = null;
+            pickNote = "Picking cancelled.";
+            return;
+        }
+
+        if (!ImGui.IsMouseClicked(ImGuiMouseButton.Left) || overWindow) return;
+
+        var rule = cfg.Rules.Find(r => r.Id == id);
+        ICharacter? chr = null;
+        foreach (var o in Svc.Objects)
+            if (o.GameObjectId == pickTarget && o is ICharacter c) { chr = c; break; }
+
+        if (rule == null || chr == null)
+        {
+            pickRule = null;
+            pickNote = rule == null ? "Rule was deleted." : "Target is gone.";
+            return;
+        }
+
+        // A miss stays armed so the next click can try again.
+        var res = meshCover.Pick(chr, mouse);
+        pickNote = res.Note;
+        Svc.Log.Debug($"[BoneCensor] Pick on {chr.Name.TextValue} at {mouse}: {res.Note}");
+        if (!res.Ok || res.Anchor == null) return;
+        pickRule = null;
+
+        var bones = new Dictionary<string, BoneXf>(256, StringComparer.Ordinal);
+        if (!SkeletonReader.TryGetBones(chr.Address, bones) || !bones.TryGetValue(res.Bone, out var bone))
+        {
+            pickNote = "skeleton changed while picking - try again";
+            return;
+        }
+
+        // Bone fallback: the same spot as a bone-local offset, laid out the
+        // way the renderer reads it back.
+        var bust = RulePlacement.BustBoost(rule, CharacterTraits.Read(chr));
+        var scale = RulePlacement.OffsetScale(rule, OffsetSpace.BoneLocal, bone, bust);
+        var local = Vector3.Transform(res.World - bone.Pos, Quaternion.Inverse(bone.Rot)) / MathF.Max(scale, 1e-4f);
+
+        if (rule.Overrides.Count > 0)
+        {
+            pickNote += $" - cleared {rule.Overrides.Count} race override(s)";
+            rule.Overrides.Clear();
+        }
+
+        rule.Space = OffsetSpace.BoneLocal;
+        rule.BoneA = res.Bone;
+        rule.BoneB = string.Empty;
+        rule.Offset = RulePlacement.Mirror(rule, res.Bone, local);
+        rule.Anchor = res.Anchor;
+        Changed();
     }
 
     /// Per-player versions of one rule, for bodies the defaults don't fit.

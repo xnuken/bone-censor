@@ -7,6 +7,7 @@ This plugin is **not** on the official Dalamud repository and isn't intended to 
 ## Features
 
 - **Bone-anchored rules.** Each rule picks a bone (e.g. `j_mune_l`), an offset and a radius. Give it a second bone and it becomes a capsule between the two.
+- **Surface anchors.** Pick a spot on a character's mesh (nipple, eye, mouth, a tattoo) and the rule sits on that spot instead of a bone. The spot is remembered by its texture coordinate, so it is found again on other bodies that use the same textures, and it follows the mesh as it moves. Face bones (eyelids, lips, jaw) are also available to ordinary rules.
 - **Offset spaces.** Body frame (fractions of torso length, follows the body's facing), bone local (follows the bone's rotation), or world (metres along the world axes).
 - **Scaling.** Regions follow the bone's live scale, so Customize+ and the height slider are taken into account. Chest rules can also follow the vanilla bust slider.
 - **Per-race offsets.** Target a character and save an offset just for their race and gender.
@@ -72,6 +73,7 @@ Three default rules (left chest, right chest, groin) are created on first run.
 
 - **Placing a rule:** turn on **Debug markers**. Yellow is the raw bone, green is the offset point, and the red line is the body's forward direction.
 - **Auto-fit:** target a character standing in a neutral pose, set the rule's offset roughly in the right direction, then press **Auto-fit from model**. The first fit on a character parses all their equipped models, which takes a moment.
+- **Censoring a spot with no bone:** target a character, open the rule, press **Pick spot on target**, and click the spot in the game. Bone A and Offset are rewritten to the spot as a fallback for bodies where it can't be found. Right-click cancels.
 - **Someone's body doesn't fit the defaults:** target them, open the rule, and press **Add player override**. It starts from what they get now. Adjust it, or press **Auto-fit from model** to refit just their override.
 - **Edges still show at some angles:** make sure **Mesh cover** is on (Coverage tab), and raise **Skin search radius** or **Cover padding**. Turn on **Debug markers** to see the mesh cover outline and its skin points in magenta.
 - **Bone names:** use the **Bones** tab. Modded bodies (e.g. IVCS) add extra bones.

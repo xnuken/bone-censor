@@ -69,6 +69,26 @@ internal sealed unsafe class MeshCover
         public RegionCover? Cover;
     }
 
+    /// A surface anchor resolved on one character: the triangle holding the
+    /// anchor's UV, as three bind-pose points pinned to their bones.
+    private sealed class AnchorFit
+    {
+        public string[] Bones = new string[3];
+        public Vector3[] Local = new Vector3[3];
+        public Vector3 Bary;
+        /// Flips the triangle's winding normal so it points out of the body.
+        public float Outward = 1f;
+    }
+
+    private sealed class AnchorState
+    {
+        public int Key;
+        public int BuildingKey;
+        public Task<AnchorFit?>? Build;
+        public AnchorFit? Fit;
+        public bool Resolved;
+    }
+
     private sealed class ActorState
     {
         public ulong Signature;
@@ -76,6 +96,7 @@ internal sealed unsafe class MeshCover
         public Task<Loaded>? Load;
         public Loaded? Models;
         public readonly Dictionary<Guid, RegionState> Regions = new();
+        public readonly Dictionary<Guid, AnchorState> Anchors = new();
         public int LastFrame;
     }
 
@@ -197,6 +218,202 @@ internal sealed unsafe class MeshCover
          : a.Load != null ? "loading models..."
          : a.Models == null ? "no models"
          : $"{a.Models.Models.Count} models" + (a.Models.BodySlotFailed ? ", a body slot failed to decode" : "");
+
+    // ================= surface anchors =================
+
+    /// Where the rule's surface anchor is on this character right now. False
+    /// while it resolves, or when this body has no matching spot; the caller
+    /// then places the rule from its bone.
+    public bool TryAnchor(object? actor, CensorRule rule, Dictionary<string, BoneXf> live,
+                          out Vector3 pos, out Vector3 normal)
+    {
+        pos = normal = default;
+        if (rule.Anchor is not { } anchor || actor is not ActorState a || a.Models == null) return false;
+
+        if (!a.Anchors.TryGetValue(rule.Id, out var st))
+            a.Anchors[rule.Id] = st = new AnchorState { Key = int.MinValue };
+
+        if (st.Build is { IsCompleted: true } done)
+        {
+            if (done.IsCompletedSuccessfully)
+            {
+                st.Fit = done.Result;
+                st.Key = st.BuildingKey;
+                st.Resolved = true;
+            }
+            else
+            {
+                Svc.Log.Warning(done.Exception!, "[BoneCensor] Surface anchor: resolve failed");
+            }
+
+            st.Build = null;
+        }
+
+        var key = HashCode.Combine(anchor.Uv, anchor.Shader, anchor.Slot, Quantise(anchor.BindHint));
+        if (key != st.Key && st.Build == null)
+        {
+            var models = a.Models;
+            var bind = a.Bind;
+            var copy = new SurfaceAnchor
+            {
+                Uv = anchor.Uv, Shader = anchor.Shader, Slot = anchor.Slot, BindHint = anchor.BindHint,
+            };
+            st.BuildingKey = key;
+            st.Build = Task.Run(() => ResolveAnchor(models, bind, copy));
+        }
+
+        // Only a fit for the current anchor counts; a stale one would sit on
+        // the old spot.
+        if (st.Key != key || st.Fit is not { } fit) return false;
+
+        Span<Vector3> p = stackalloc Vector3[3];
+        for (var i = 0; i < 3; i++)
+        {
+            if (!live.TryGetValue(fit.Bones[i], out var b)) return false;
+            p[i] = b.Pos + Vector3.Transform(fit.Local[i] * b.Scale, b.Rot);
+        }
+
+        pos = p[0] * fit.Bary.X + p[1] * fit.Bary.Y + p[2] * fit.Bary.Z;
+        var n = Vector3.Cross(p[1] - p[0], p[2] - p[0]);
+        normal = n.LengthSquared() > 1e-14f ? Vector3.Normalize(n) * fit.Outward : Vector3.Zero;
+        return true;
+    }
+
+    public string AnchorStatus(ulong actorId, CensorRule rule)
+        => rule.Anchor == null ? "no anchor"
+         : !actors.TryGetValue(actorId, out var a) ? "character not seen yet"
+         : a.Models == null ? "models loading..."
+         : !a.Anchors.TryGetValue(rule.Id, out var st) || !st.Resolved ? "resolving..."
+         : st.Fit == null ? "not found on this body - using the bone fallback"
+         : $"on {string.Join(", ", new HashSet<string>(st.Fit.Bones))}";
+
+    public readonly record struct PickResult(bool Ok, string Note, SurfaceAnchor? Anchor, string Bone,
+                                             Vector3 World, Vector3 Normal);
+
+    /// What's under a screen position on this character, as an anchor. Poses
+    /// every visible triangle with the live skeleton (one bone per vertex,
+    /// close enough to aim with) and takes the first hit along the ray.
+    public PickResult Pick(ICharacter chr, Vector2 screen)
+    {
+        if (Actor(chr) is not ActorState a) return Fail("character has no draw object");
+        if (a.Models == null) return Fail("models still loading - try again in a moment");
+        if (!Projection.TryScreenRay(screen, out var origin, out var dir)) return Fail("camera not readable");
+
+        var live = new Dictionary<string, BoneXf>(256, StringComparer.Ordinal);
+        if (!SkeletonReader.TryGetBones(chr.Address, live)) return Fail("skeleton not readable");
+
+        var bestT = float.MaxValue;
+        (ModelInfo Info, MdlGeometry Geo, Vector3[] Posed, int Tri, float U, float V)? best = null;
+
+        foreach (var (info, geo) in a.Models.Models)
+        {
+            if (geo.Triangles.Length == 0) continue;
+            var posed = PoseVertices(geo, a.Bind, live);
+
+            for (var t = 0; t < geo.TriangleMaterial.Length; t++)
+            {
+                if ((geo.TriangleAttributes[t] & ~info.EnabledAttributes) != 0) continue;   // part hidden
+
+                var p0 = posed[geo.Triangles[t * 3]];
+                var p1 = posed[geo.Triangles[t * 3 + 1]];
+                var p2 = posed[geo.Triangles[t * 3 + 2]];
+                if (float.IsNaN(p0.X) || float.IsNaN(p1.X) || float.IsNaN(p2.X)) continue;
+
+                if (Intersect(origin, dir, p0, p1, p2, out var hitT, out var u, out var v) && hitT < bestT)
+                {
+                    bestT = hitT;
+                    best = (info, geo, posed, t, u, v);
+                }
+            }
+        }
+
+        if (best is not { } hit) return Fail("nothing on this character under the cursor");
+
+        var g = hit.Geo;
+        var i0 = g.Triangles[hit.Tri * 3];
+        var i1 = g.Triangles[hit.Tri * 3 + 1];
+        var i2 = g.Triangles[hit.Tri * 3 + 2];
+        var bary = new Vector3(1f - hit.U - hit.V, hit.U, hit.V);
+
+        if (i2 >= g.Uvs.Length || float.IsNaN(g.Uvs[i0].X) || float.IsNaN(g.Uvs[i1].X) || float.IsNaN(g.Uvs[i2].X))
+            return Fail("that part of the model has no texture coordinates");
+
+        var mat = g.TriangleMaterial[hit.Tri];
+        var shader = mat < hit.Info.Shaders.Length ? hit.Info.Shaders[mat] : null;
+        if (string.IsNullOrEmpty(shader)) return Fail("material not loaded yet - try again in a moment");
+
+        var world = origin + dir * bestT;
+        var n = Vector3.Cross(hit.Posed[i1] - hit.Posed[i0], hit.Posed[i2] - hit.Posed[i0]);
+        // The side facing the camera is the side that was clicked.
+        n = n.LengthSquared() > 1e-14f ? Vector3.Normalize(n) : -dir;
+        if (Vector3.Dot(n, dir) > 0f) n = -n;
+
+        var corner = bary.X >= bary.Y && bary.X >= bary.Z ? i0 : bary.Y >= bary.Z ? i1 : i2;
+        var bone = g.DominantBone[corner] >= 0 ? g.BoneNames[g.DominantBone[corner]] : string.Empty;
+        if (bone.Length == 0 || !live.ContainsKey(bone)) return Fail("that part of the model isn't skinned to a bone");
+
+        var anchor = new SurfaceAnchor
+        {
+            Uv = g.Uvs[i0] * bary.X + g.Uvs[i1] * bary.Y + g.Uvs[i2] * bary.Z,
+            Shader = shader,
+            Slot = hit.Info.Slot,
+            BindHint = g.Positions[i0] * bary.X + g.Positions[i1] * bary.Y + g.Positions[i2] * bary.Z,
+        };
+
+        return new PickResult(true, $"picked {shader} on slot {hit.Info.Slot}, near {bone}", anchor, bone, world, n);
+
+        static PickResult Fail(string why) => new(false, why, null, string.Empty, default, default);
+    }
+
+    /// Bind-pose vertices moved by their dominant bone's live transform. NaN
+    /// for vertices with no usable bone.
+    private static Vector3[] PoseVertices(MdlGeometry geo, Dictionary<string, BoneXf> bind,
+                                          Dictionary<string, BoneXf> live)
+    {
+        var have = new bool[geo.BoneNames.Length];
+        var bx = new BoneXf[geo.BoneNames.Length];
+        var lx = new BoneXf[geo.BoneNames.Length];
+        for (var i = 0; i < geo.BoneNames.Length; i++)
+            have[i] = bind.TryGetValue(geo.BoneNames[i], out bx[i]) && live.TryGetValue(geo.BoneNames[i], out lx[i]);
+
+        var posed = new Vector3[geo.Positions.Length];
+        for (var v = 0; v < posed.Length; v++)
+        {
+            var db = geo.DominantBone[v];
+            if (db < 0 || !have[db]) { posed[v] = new Vector3(float.NaN); continue; }
+
+            var b = bx[db];
+            var l = lx[db];
+            var local = Vector3.Transform(geo.Positions[v] - b.Pos, Quaternion.Inverse(b.Rot)) / b.Scale;
+            posed[v] = l.Pos + Vector3.Transform(local * l.Scale, l.Rot);
+        }
+
+        return posed;
+    }
+
+    /// Möller-Trumbore, both faces.
+    private static bool Intersect(Vector3 o, Vector3 d, Vector3 a, Vector3 b, Vector3 c,
+                                  out float t, out float u, out float v)
+    {
+        t = u = v = 0f;
+        var e1 = b - a;
+        var e2 = c - a;
+        var pv = Vector3.Cross(d, e2);
+        var det = Vector3.Dot(e1, pv);
+        if (MathF.Abs(det) < 1e-12f) return false;
+
+        var inv = 1f / det;
+        var tv = o - a;
+        u = Vector3.Dot(tv, pv) * inv;
+        if (u is < 0f or > 1f) return false;
+
+        var qv = Vector3.Cross(tv, e1);
+        v = Vector3.Dot(d, qv) * inv;
+        if (v < 0f || u + v > 1f) return false;
+
+        t = Vector3.Dot(e2, qv) * inv;
+        return t > 0f;
+    }
 
     // ================= projection =================
 
@@ -460,6 +677,92 @@ internal sealed unsafe class MeshCover
         cover.Local = locals.ToArray();
     }
 
+    /// Finds the triangle whose UVs contain the anchor's, among triangles drawn
+    /// with the anchor's shader. UVs can repeat (mirrored halves, several
+    /// models), so the copy nearest the picked bind position wins, with a
+    /// small preference for the slot it was picked on.
+    private static AnchorFit? ResolveAnchor(Loaded loaded, Dictionary<string, BoneXf> bind, SurfaceAnchor anchor)
+    {
+        const float OtherSlotPenalty = 0.05f;
+        var bestScore = float.MaxValue;
+        AnchorFit? best = null;
+
+        foreach (var (info, geo) in loaded.Models)
+        {
+            if (geo.Triangles.Length == 0 || geo.Uvs.Length != geo.Positions.Length) continue;
+
+            for (var t = 0; t < geo.TriangleMaterial.Length; t++)
+            {
+                var mat = geo.TriangleMaterial[t];
+                if (mat >= info.Shaders.Length || info.Shaders[mat] != anchor.Shader) continue;
+
+                var i0 = geo.Triangles[t * 3];
+                var i1 = geo.Triangles[t * 3 + 1];
+                var i2 = geo.Triangles[t * 3 + 2];
+                if (!UvBary(anchor.Uv, geo.Uvs[i0], geo.Uvs[i1], geo.Uvs[i2], out var bary)) continue;
+
+                var p = geo.Positions[i0] * bary.X + geo.Positions[i1] * bary.Y + geo.Positions[i2] * bary.Z;
+                var score = Vector3.Distance(p, anchor.BindHint) + (info.Slot == anchor.Slot ? 0f : OtherSlotPenalty);
+                if (score >= bestScore) continue;
+
+                var fit = Pin(geo, bind, i0, i1, i2, bary, p);
+                if (fit == null) continue;
+
+                bestScore = score;
+                best = fit;
+            }
+        }
+
+        return best;
+    }
+
+    private static AnchorFit? Pin(MdlGeometry geo, Dictionary<string, BoneXf> bind, int i0, int i1, int i2,
+                                  Vector3 bary, Vector3 point)
+    {
+        Span<int> idx = stackalloc int[3] { i0, i1, i2 };
+
+        // An unskinned corner borrows a skinned neighbour's bone.
+        short fallback = -1;
+        foreach (var i in idx)
+            if (geo.DominantBone[i] >= 0 && bind.ContainsKey(geo.BoneNames[geo.DominantBone[i]])) { fallback = geo.DominantBone[i]; break; }
+        if (fallback < 0) return null;
+
+        var fit = new AnchorFit { Bary = bary };
+        for (var k = 0; k < 3; k++)
+        {
+            var db = geo.DominantBone[idx[k]];
+            if (db < 0 || !bind.ContainsKey(geo.BoneNames[db])) db = fallback;
+
+            var b = bind[geo.BoneNames[db]];
+            fit.Bones[k] = geo.BoneNames[db];
+            fit.Local[k] = Vector3.Transform(geo.Positions[idx[k]] - b.Pos, Quaternion.Inverse(b.Rot)) / b.Scale;
+        }
+
+        // Skin lies outside its bone, so "away from the bone" is outward.
+        var n = Vector3.Cross(geo.Positions[i1] - geo.Positions[i0], geo.Positions[i2] - geo.Positions[i0]);
+        var heaviest = bary.X >= bary.Y && bary.X >= bary.Z ? 0 : bary.Y >= bary.Z ? 1 : 2;
+        fit.Outward = Vector3.Dot(n, point - bind[fit.Bones[heaviest]].Pos) >= 0f ? 1f : -1f;
+        return fit;
+    }
+
+    private static bool UvBary(Vector2 p, Vector2 a, Vector2 b, Vector2 c, out Vector3 bary)
+    {
+        bary = default;
+        var v0 = b - a;
+        var v1 = c - a;
+        var v2 = p - a;
+        var den = v0.X * v1.Y - v1.X * v0.Y;
+        if (!float.IsFinite(den) || MathF.Abs(den) < 1e-12f) return false;
+
+        var u = (v2.X * v1.Y - v1.X * v2.Y) / den;
+        var v = (v0.X * v2.Y - v2.X * v0.Y) / den;
+        const float Eps = -1e-4f;
+        if (u < Eps || v < Eps || u + v > 1f - Eps) return false;
+
+        bary = new Vector3(1f - u - v, u, v);
+        return true;
+    }
+
     private static Loaded LoadModels(List<ModelInfo> infos)
     {
         var result = new Loaded();
@@ -515,10 +818,6 @@ internal sealed unsafe class MeshCover
         var list = new List<ModelInfo>(cb->SlotCount);
         for (var i = 0; i < cb->SlotCount; i++)
         {
-            // Head and accessories can't sit over the torso or hips; skipping
-            // them keeps the shared model cache small in crowds.
-            if (!BodySlots.Contains(i)) continue;
-
             var m = cb->Models[i];
             if (m == null || m->ModelResourceHandle == null) continue;
 
@@ -532,6 +831,11 @@ internal sealed unsafe class MeshCover
                 if (!ShaderReady(mat)) continue;
                 shaders[k] = mat->MaterialResourceHandle->ShpkName.ToString();
             }
+
+            // Accessories can't sit over the torso or hips; skipping them keeps
+            // the shared model cache small in crowds. The face and any other
+            // model with skin stays, for surface anchors.
+            if (!BodySlots.Contains(i) && Array.IndexOf(shaders, "skin.shpk") < 0) continue;
 
             list.Add(new ModelInfo
             {

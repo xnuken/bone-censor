@@ -47,6 +47,11 @@ internal sealed class MdlGeometry
 
     public bool HasVertices => Positions.Length > 0;
 
+    /// Per vertex: first UV set, NaN where the mesh has none. Body mods keep
+    /// the vanilla texture layout, so a UV names the same spot of skin on
+    /// every body that wears the same textures.
+    public Vector2[] Uvs = Array.Empty<Vector2>();
+
     /// One LOD0 mesh's run of vertices in Positions, and its material slot.
     public readonly record struct MeshRange(int Start, int Count, ushort Material);
 
@@ -91,11 +96,14 @@ internal sealed class MdlGeometry
     private const byte UsagePosition = 0;
     private const byte UsageBlendWeights = 1;
     private const byte UsageBlendIndices = 2;
+    private const byte UsageUv = 4;
 
+    private const byte TypeSingle2 = 1;
     private const byte TypeSingle3 = 2;
     private const byte TypeSingle4 = 3;
     private const byte TypeByte4 = 5;
     private const byte TypeByteFloat4 = 8;
+    private const byte TypeHalf2 = 13;
     private const byte TypeHalf4 = 14;
 
     // Dawntrail's 8-weight skinning stores weights and
@@ -152,6 +160,7 @@ internal sealed class MdlGeometry
         catch (Exception ex)
         {
             geo.Positions = Array.Empty<Vector3>();
+            geo.Uvs = Array.Empty<Vector2>();
             geo.ByBone.Clear();
             geo.VertexNote = $"skipped ({ex.GetType().Name})";
         }
@@ -231,6 +240,7 @@ internal sealed class MdlGeometry
         var boneNames = mdl.BoneNameOffsets;
 
         var positions = new List<Vector3>(1 << 14);
+        var uvs = new List<Vector2>(1 << 14);
         var byBone = new Dictionary<string, List<Weighted>>(StringComparer.Ordinal);
         var dominant = new List<short>(1 << 14);
         var attrs = new List<long>(1 << 14);
@@ -254,7 +264,8 @@ internal sealed class MdlGeometry
             byte posStream = 0, posOffset = 0, posType = 0;
             byte wStream = 0, wOffset = 0, wType = 0;
             byte iStream = 0, iOffset = 0, iType = 0;
-            bool hasPos = false, hasW = false, hasI = false;
+            byte uStream = 0, uOffset = 0, uType = 0;
+            bool hasPos = false, hasW = false, hasI = false, hasUv = false;
 
             foreach (var el in elements)
             {
@@ -272,6 +283,9 @@ internal sealed class MdlGeometry
                     case UsageBlendIndices when !hasI:
                         iStream = stream; iOffset = el.Offset; iType = el.Type; hasI = true;
                         break;
+                    case UsageUv when !hasUv:
+                        uStream = stream; uOffset = el.Offset; uType = el.Type; hasUv = true;
+                        break;
                 }
             }
 
@@ -285,6 +299,8 @@ internal sealed class MdlGeometry
                            && RangeOk(data, vtxBase, mesh, wStream, vertexCount);
             var iOk = hasI && iStream < mesh.VertexBufferStride.Length
                            && RangeOk(data, vtxBase, mesh, iStream, vertexCount);
+            var uOk = hasUv && uStream < mesh.VertexBufferStride.Length
+                            && RangeOk(data, vtxBase, mesh, uStream, vertexCount);
 
             // Resolve the mesh's bone palette once. 255 means unskinned.
             string[]? palette = null;
@@ -308,6 +324,8 @@ internal sealed class MdlGeometry
             var wStride = wOk ? mesh.VertexBufferStride[wStream] : 0;
             var iBase = iOk ? (int)(vtxBase + mesh.VertexBufferOffset[iStream]) : 0;
             var iStride = iOk ? mesh.VertexBufferStride[iStream] : 0;
+            var uBase = uOk ? (int)(vtxBase + mesh.VertexBufferOffset[uStream]) : 0;
+            var uStride = uOk ? mesh.VertexBufferStride[uStream] : 0;
 
             // Mesh-local vertex -> index in positions, -1 where skipped. The
             // index buffer speaks mesh-local indices.
@@ -322,7 +340,7 @@ internal sealed class MdlGeometry
                     geo.VertexNote = $"capped at {MaxVertices}";
                     ranges.Add(new MeshRange(rangeStart, positions.Count - rangeStart, mesh.MaterialIndex));
                     attrsOk &= MarkSubmeshes(mdl, data, mesh, localToGlobal, attrs, tris);
-                    Finish(geo, mdl, positions, byBone, dominant, boneIndex, ranges, attrsOk ? attrs : null, tris);
+                    Finish(geo, mdl, positions, uvs, byBone, dominant, boneIndex, ranges, attrsOk ? attrs : null, tris);
                     return;
                 }
 
@@ -332,6 +350,7 @@ internal sealed class MdlGeometry
                 var index = positions.Count;
                 localToGlobal[v] = index;
                 positions.Add(p);
+                uvs.Add(uOk && TryUv(data, uBase + v * uStride + uOffset, uType, out var uv) ? uv : new Vector2(float.NaN));
                 dominant.Add(-1);
                 attrs.Add(-1);
 
@@ -395,15 +414,16 @@ internal sealed class MdlGeometry
         geo.VertexNote = $"{positions.Count} verts, {skinned} skinned meshes, " +
                          $"{byBone.Count} bones, extent {extent:F2} m" +
                          (attrsOk ? string.Empty : ", submesh visibility unknown");
-        Finish(geo, mdl, positions, byBone, dominant, boneIndex, ranges, attrsOk ? attrs : null, tris);
+        Finish(geo, mdl, positions, uvs, byBone, dominant, boneIndex, ranges, attrsOk ? attrs : null, tris);
     }
 
-    private static void Finish(MdlGeometry geo, MdlParser mdl, List<Vector3> positions,
+    private static void Finish(MdlGeometry geo, MdlParser mdl, List<Vector3> positions, List<Vector2> uvs,
                                Dictionary<string, List<Weighted>> byBone, List<short> dominant,
                                Dictionary<string, short> boneIndex, List<MeshRange> ranges, List<long>? attrs,
                                TriangleLists tris)
     {
         geo.Positions = positions.ToArray();
+        geo.Uvs = uvs.ToArray();
         geo.ByBone = new Dictionary<string, Weighted[]>(byBone.Count, StringComparer.Ordinal);
         foreach (var (k, list) in byBone) geo.ByBone[k] = list.ToArray();
 
@@ -530,6 +550,31 @@ internal sealed class MdlGeometry
             default:
                 // Normalised short formats need a scale/bias we have no verified
                 // source for. Refuse rather than invent numbers.
+                return false;
+        }
+    }
+
+    private static bool TryUv(byte[] d, int at, byte type, out Vector2 uv)
+    {
+        uv = new Vector2(float.NaN);
+
+        switch (type)
+        {
+            case TypeSingle2:
+            case TypeSingle3:
+            case TypeSingle4:
+                if (at < 0 || at + 8 > d.Length) return false;
+                uv = new Vector2(BitConverter.ToSingle(d, at), BitConverter.ToSingle(d, at + 4));
+                return true;
+
+            case TypeHalf2:
+            case TypeHalf4:
+                if (at < 0 || at + 4 > d.Length) return false;
+                uv = new Vector2((float)BitConverter.UInt16BitsToHalf(BitConverter.ToUInt16(d, at)),
+                                 (float)BitConverter.UInt16BitsToHalf(BitConverter.ToUInt16(d, at + 2)));
+                return true;
+
+            default:
                 return false;
         }
     }
