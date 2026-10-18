@@ -188,10 +188,15 @@ internal sealed class CensorRenderer
     /// Only "behind the camera" rejects. A centre just off-screen still yields
     /// a usable position, and the part of the circle that pokes into the
     /// viewport has to be covered; ImGui clips the rest.
+    ///
+    /// A sphere that reaches the camera plane has no bounded projection (the
+    /// camera is clipping into the body), so it is skipped rather than drawn
+    /// as a screen-filling blob.
     private static bool TryProject(Vector3 world, float radius, out Vector2 center, out float px)
     {
         px = 0f;
-        if (!Svc.GameGui.WorldToScreen(world, out center, out _)) return false;
+        if (!Projection.WorldToScreen(world, out center, out var depth)) return false;
+        if (depth - radius < Projection.MinDepth) return false;
 
         Span<Vector3> axes = stackalloc Vector3[3]
         {
@@ -199,7 +204,7 @@ internal sealed class CensorRenderer
         };
 
         foreach (var ax in axes)
-            if (Svc.GameGui.WorldToScreen(world + ax, out var p, out _))
+            if (Projection.WorldToScreen(world + ax, out var p, out _))
                 px = MathF.Max(px, Vector2.Distance(center, p));
 
         return px >= 1.5f;

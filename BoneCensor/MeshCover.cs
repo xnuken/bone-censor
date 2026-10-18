@@ -232,20 +232,22 @@ internal sealed unsafe class MeshCover
         var mid = sum / n;
         if (Vector3.Distance(mid, expect) > maxDeviation) return false;
 
+        // Any vertex at or behind the camera plane makes the outline unbounded;
+        // let the caller fall back to the sphere instead of covering the screen.
         for (var i = 0; i < n; i++)
-            if (Svc.GameGui.WorldToScreen(world[i], out var s, out _))
-                scratch.Add(s);
-
-        if (scratch.Count == 0) return false;
+        {
+            if (!Projection.WorldToScreen(world[i], out var s, out _)) { scratch.Clear(); return false; }
+            scratch.Add(s);
+        }
 
         EnclosingCircle(scratch, out centre, out radius);
 
         // Pixel size of the padding at the region's depth.
-        if (Svc.GameGui.WorldToScreen(mid, out var m0, out _))
+        if (Projection.WorldToScreen(mid, out var m0, out _))
         {
             var px = 0f;
             foreach (var ax in Axes)
-                if (Svc.GameGui.WorldToScreen(mid + ax * padMetres, out var m1, out _))
+                if (Projection.WorldToScreen(mid + ax * padMetres, out var m1, out _))
                     px = MathF.Max(px, Vector2.Distance(m0, m1));
             radius += px;
         }
