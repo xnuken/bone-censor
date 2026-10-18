@@ -23,7 +23,7 @@ internal static unsafe class MeshExtents
     // access goes through the lock.
     private static readonly Dictionary<string, MdlGeometry?> cache = new(StringComparer.Ordinal);
     private static readonly object cacheLock = new();
-    private const int MaxCached = 64;
+    private const int MaxCached = 256;
 
     public struct FitResult
     {
@@ -421,6 +421,9 @@ internal static unsafe class MeshExtents
         Svc.Log.Information($"[BoneCensor] Fit: {result.Count} models usable, {failed} failed.");
         return result;
     }
+
+    /// Thread-safe; shared with MeshCover.
+    public static MdlGeometry? LoadCached(string path) => Load(path);
 
     private static MdlGeometry? Load(string path)
     {

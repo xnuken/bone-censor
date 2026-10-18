@@ -28,6 +28,16 @@ public enum TargetFilter
 /// Which frame a rule's Offset is interpreted in.
 public enum OffsetSpace { World, Body, BoneLocal }
 
+/// Whether regions are also drawn around the actual skin under them.
+public enum MeshCoverMode
+{
+    Off = 0,
+    /// Draw the mesh cover and the rule's sphere. Safest.
+    AddToSphere = 1,
+    /// Mesh cover only, sphere as a fallback while it isn't available.
+    ReplaceSphere = 2,
+}
+
 /// Where an auto-fit measurement comes from.
 public enum FitSource
 {
@@ -96,6 +106,25 @@ public class Configuration : IPluginConfiguration
     public float FitPadding = 1.05f;
 
     public int FitMinSamples = 12;
+
+
+    // ================= mesh coverage =================
+
+    public MeshCoverMode MeshCover = MeshCoverMode.AddToSphere;
+
+    /// Skin within Radius x this of the region centre belongs to the region.
+    public float MeshSelectScale = 1.3f;
+
+    /// Added around the posed skin points, in metres.
+    public float MeshCoverPadding = 0.015f;
+
+    /// Don't censor a region when only visible, opaque cloth is under it.
+    /// Off by default: it trades certainty for fewer blurs.
+    public bool SkipClothedRegions = false;
+
+    /// Rays (of 25) allowed to hit skin in a region that still counts as
+    /// clothed. Hems catch a few; 0 is strictest.
+    public int ClothedSkinTolerance = 3;
 
 
     // ================= who =================

@@ -9,6 +9,7 @@ public sealed class Plugin : IDalamudPlugin
 {
     private readonly Configuration cfg;
     private readonly Occlusion occlusion;
+    private readonly MeshCover meshCover;
     private readonly CensorRenderer renderer;
     private readonly WindowSystem windows = new("BoneCensor");
     private readonly ConfigWindow window;
@@ -21,9 +22,10 @@ public sealed class Plugin : IDalamudPlugin
         cfg.Migrate();
 
         occlusion = new Occlusion(cfg);
-        renderer  = new CensorRenderer(cfg, occlusion);
+        meshCover = new MeshCover(cfg);
+        renderer  = new CensorRenderer(cfg, occlusion, meshCover);
 
-        window = new ConfigWindow(cfg, occlusion);
+        window = new ConfigWindow(cfg, occlusion, meshCover);
         windows.AddWindow(window);
 
         Svc.Pi.UiBuilder.Draw += OnDraw;
@@ -45,6 +47,7 @@ public sealed class Plugin : IDalamudPlugin
     private void OnTerritoryChanged(uint _)
     {
         occlusion.ForgetAll();
+        meshCover.ForgetAll();
         CameraInfo.Recalibrate();
     }
 
@@ -52,6 +55,7 @@ public sealed class Plugin : IDalamudPlugin
     private void OnLogout(int type, int code)
     {
         occlusion.ForgetAll();
+        meshCover.ForgetAll();
         CameraInfo.Recalibrate();
     }
 

@@ -95,4 +95,62 @@ internal static unsafe class SkeletonReader
 
         return output.Count > 0;
     }
+
+    /// The skeleton's reference (bind) pose in model space: where each bone
+    /// sat when the meshes were skinned. Pos/Rot/Scale are model-space, and
+    /// PoseScale mirrors Scale. Chained from the parent-local reference pose.
+    public static bool TryGetBindPose(IntPtr address, Dictionary<string, BoneXf> output)
+    {
+        output.Clear();
+        if (address == IntPtr.Zero) return false;
+
+        var go = (CSGameObject*)address;
+        var draw = go->DrawObject;
+        if (draw == null) return false;
+        if (draw->Object.GetObjectType() != ObjectType.CharacterBase) return false;
+
+        var skel = ((CharacterBase*)draw)->Skeleton;
+        if (skel == null || skel->PartialSkeletonCount == 0) return false;
+
+        var pose = skel->PartialSkeletons[0].GetHavokPose(0);
+        if (pose == null || pose->Skeleton == null) return false;
+
+        var hk = pose->Skeleton;
+        var count = hk->Bones.Length;
+        if (count == 0 || hk->ReferencePose.Length < count || hk->ParentIndices.Length < count) return false;
+
+        var pos = new Vector3[count];
+        var rot = new Quaternion[count];
+        var scl = new Vector3[count];
+
+        for (var i = 0; i < count; i++)
+        {
+            var xf = &hk->ReferencePose.Data[i];
+            var q  = *(Vector4*)&xf->Rotation;
+            var s  = *(Vector4*)&xf->Scale;
+            var tr = *(Vector4*)&xf->Translation;
+
+            var lp = new Vector3(tr.X, tr.Y, tr.Z);
+            var lr = Quaternion.Normalize(new Quaternion(q.X, q.Y, q.Z, q.W));
+            var ls = new Vector3(s.X, s.Y, s.Z);
+
+            // Havok stores parents before children.
+            var parent = hk->ParentIndices.Data[i];
+            if (parent >= 0 && parent < i)
+            {
+                pos[i] = pos[parent] + Vector3.Transform(lp * scl[parent], rot[parent]);
+                rot[i] = Quaternion.Normalize(rot[parent] * lr);
+                scl[i] = scl[parent] * ls;
+            }
+            else
+            {
+                pos[i] = lp; rot[i] = lr; scl[i] = ls;
+            }
+
+            var name = hk->Bones[i].Name.String;
+            if (!string.IsNullOrEmpty(name)) output[name] = new BoneXf(pos[i], rot[i], scl[i], scl[i]);
+        }
+
+        return output.Count > 0;
+    }
 }

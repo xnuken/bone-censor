@@ -13,6 +13,7 @@ internal sealed class ConfigWindow : Window
 {
     private readonly Configuration cfg;
     private readonly Occlusion occlusion;
+    private readonly MeshCover meshCover;
     private readonly Dictionary<string, BoneXf> browse = new(256, StringComparer.Ordinal);
     private string boneFilter = string.Empty;
     private string nameInput = string.Empty;
@@ -36,10 +37,11 @@ internal sealed class ConfigWindow : Window
         ("Blacklist (everyone but names below)", TargetFilter.Blacklist),
     };
 
-    public ConfigWindow(Configuration cfg, Occlusion occlusion) : base("BoneCensor###bonecensor")
+    public ConfigWindow(Configuration cfg, Occlusion occlusion, MeshCover meshCover) : base("BoneCensor###bonecensor")
     {
         this.cfg = cfg;
         this.occlusion = occlusion;
+        this.meshCover = meshCover;
         Size = new Vector2(600, 660);
         SizeCondition = ImGuiCond.FirstUseEver;
     }
@@ -79,6 +81,7 @@ internal sealed class ConfigWindow : Window
         if (ImGui.BeginTabItem("Targets"))   { DrawTargets();     ImGui.EndTabItem(); }
         if (ImGui.BeginTabItem("Rules"))     { DrawRules();       ImGui.EndTabItem(); }
         if (ImGui.BeginTabItem("Style"))     { DrawStyle();       ImGui.EndTabItem(); }
+        if (ImGui.BeginTabItem("Coverage"))  { DrawCoverage();    ImGui.EndTabItem(); }
         if (ImGui.BeginTabItem("Occlusion")) { DrawOcclusion();   ImGui.EndTabItem(); }
         if (ImGui.BeginTabItem("Bodies"))    { DrawBodies();      ImGui.EndTabItem(); }
         if (ImGui.BeginTabItem("Bones"))     { DrawBoneBrowser(); ImGui.EndTabItem(); }
@@ -464,6 +467,88 @@ internal sealed class ConfigWindow : Window
         if (ImGui.SliderFloat("Mosaic grid alpha", ref cfg.MosaicGridAlpha, 0f, 1f)) Changed();
     }
 
+    // ================= coverage =================
+
+    private void DrawCoverage()
+    {
+        ImGui.TextWrapped("Mesh cover finds the skin under each region in the character's equipped " +
+                          "models, poses it with their live skeleton, and censors wherever it lands on " +
+                          "screen. It follows the real shape from any angle, where a fixed sphere can " +
+                          "leave edges showing.");
+        ImGui.Separator();
+
+        var mm = (int)cfg.MeshCover;
+        if (ImGui.Combo("Mesh cover", ref mm, "Off\0Mesh + sphere (safest)\0Mesh only\0"))
+        {
+            cfg.MeshCover = (MeshCoverMode)mm;
+            Changed();
+        }
+
+        ImGui.SameLine();
+        Help("Mesh + sphere draws both. Mesh only drops the sphere once the mesh cover is ready, " +
+             "and falls back to it whenever the mesh can't be used.");
+
+        if (ImGui.SliderFloat("Skin search radius (x rule radius)", ref cfg.MeshSelectScale, 0.8f, 3f)) Changed();
+        ImGui.SameLine();
+        Help("How far from the region centre skin still counts as part of the region. " +
+             "Raise it if edges of the area show; lower it if the cover spreads too far.");
+
+        if (ImGui.SliderFloat("Cover padding (m)", ref cfg.MeshCoverPadding, 0f, 0.06f)) Changed();
+
+        ImGui.Separator();
+
+        if (ImGui.Checkbox("Skip regions covered by clothing", ref cfg.SkipClothedRegions)) Changed();
+        ImGui.SameLine();
+        Help("Probes each region with rays against the equipped models and checks the shader of " +
+             "whatever each ray hits first. A region is only skipped when every body piece decoded, " +
+             "at least 80% of rays hit visible opaque cloth, and almost none hit skin. Glass and " +
+             "stocking shaders count as see-through. Anything uncertain is still censored.");
+
+        if (cfg.SkipClothedRegions)
+        {
+            if (ImGui.SliderInt("Skin rays tolerated (of 25)", ref cfg.ClothedSkinTolerance, 0, 6)) Changed();
+            ImGui.SameLine();
+            Help("Each region is probed with 25 rays, straight on and from four tilted angles. " +
+                 "A hem right at the edge catches a few of them on bare skin; this many are still " +
+                 "allowed. Vanilla smallclothes need about 3. 0 is strictest.");
+        }
+
+        if (cfg.SkipClothedRegions)
+            ImGui.TextColored(new Vector4(1f, 0.75f, 0.3f, 1f),
+                              "Lace or alpha-cut textures on ordinary cloth shaders look opaque to this " +
+                              "check. Leave it off if you need certainty.");
+
+        ImGui.Separator();
+
+        if (Svc.Targets.Target is not ICharacter tgt)
+        {
+            ImGui.TextDisabled("Target a character to see what mesh cover finds on them.");
+            return;
+        }
+
+        ImGui.TextUnformatted($"Target: {tgt.Name.TextValue} - {meshCover.StatusFor(tgt.GameObjectId)}");
+
+        var any = false;
+        foreach (var (id, cover) in meshCover.Describe(tgt.GameObjectId))
+        {
+            var rule = cfg.Rules.Find(r => r.Id == id);
+            if (rule == null) continue;
+            any = true;
+
+            var col = cover.Exposure switch
+            {
+                Exposure.Exposed => new Vector4(1f, 0.5f, 0.5f, 1f),
+                Exposure.Clothed => new Vector4(0.5f, 1f, 0.5f, 1f),
+                _                => new Vector4(1f, 0.85f, 0.4f, 1f),
+            };
+            ImGui.TextColored(col, $"{rule.Name}: {cover.Note}");
+        }
+
+        if (!any)
+            ImGui.TextDisabled("No regions built yet. They build once the target is in range " +
+                               "and censoring is enabled.");
+    }
+
     // ================= occlusion =================
 
     private void DrawOcclusion()
@@ -669,6 +754,9 @@ internal sealed class ConfigWindow : Window
         ImGui.BulletText("actor     - another character in the way");
         ImGui.BulletText("budget    - ran out of rays this frame, censoring to be safe");
         ImGui.BulletText("<x> n/m   - occluded, waiting out the hide delay");
+        ImGui.BulletText("clothed   - only cloth under the region, skipped");
+        ImGui.BulletText("[...]     - mesh cover's verdict on what is under the region");
+        ImGui.BulletText("magenta   - mesh cover outline and its posed skin points");
         ImGui.Separator();
         ImGui.TextUnformatted($"Model geometry cache: {MeshExtents.CacheCount} entries");
         if (ImGui.Button("Clear geometry cache")) MeshExtents.ClearCache();

@@ -13,6 +13,8 @@ This plugin is **not** on the official Dalamud repository and isn't intended to 
 - **Per-player overrides.** Give one player their own offset, radius and offset space for any rule, or turn a rule off just for them. This is for players whose body mods or scaling the defaults don't fit. Players are matched by name and home world, and player overrides win over race overrides.
 - **Auto-fit.** Target a character and measure where the model's surface actually is, from the per-bone bounding boxes in the equipped models or from the decoded mesh vertices.
 - **Who gets censored.** Everyone, everyone but you, a whitelist or a blacklist of names, filtered further by race, body type and bust slider.
+- **Mesh cover.** Finds the actual skin under each region in the character's equipped models, poses it with their live skeleton every frame, and censors wherever it lands on screen. It follows the real shape from any camera angle, where a fixed sphere can leave edges showing. By default it's drawn on top of the rule's sphere.
+- **Clothing detection (optional, off by default).** Probes each region with rays against the equipped models and checks whether they hit skin or opaque cloth. A region is only skipped when it's confidently covered; anything uncertain is still censored.
 - **Occlusion (optional).** Skips regions that face away from the camera, or are behind walls or other characters. Whenever it isn't sure, it falls back to censoring.
 - **Fail-safe.** If a character's skeleton can't be read, their whole body can be covered instead.
 
@@ -57,6 +59,7 @@ The settings window has these tabs:
 
 - **Targets** – who gets censored, max distance, the per-frame region cap, and cutscene and gpose behaviour.
 - **Rules** – add, edit and delete regions, run auto-fit, and save per-race offsets.
+- **Coverage** – mesh cover, clothing detection, and a readout of what they find on your target.
 - **Style** – blur strength, tint, noise, solid colour and mosaic settings.
 - **Occlusion** – occlusion mode, camera status, and live counters.
 - **Bodies** – race, body type and bust filters.
@@ -70,9 +73,18 @@ Three default rules (left chest, right chest, groin) are created on first run.
 - **Placing a rule:** turn on **Debug markers**. Yellow is the raw bone, green is the offset point, and the red line is the body's forward direction.
 - **Auto-fit:** target a character standing in a neutral pose, set the rule's offset roughly in the right direction, then press **Auto-fit from model**. The first fit on a character parses all their equipped models, which takes a moment.
 - **Someone's body doesn't fit the defaults:** target them, open the rule, and press **Add player override**. It starts from what they get now. Adjust it, or press **Auto-fit from model** to refit just their override.
+- **Edges still show at some angles:** make sure **Mesh cover** is on (Coverage tab), and raise **Skin search radius** or **Cover padding**. Turn on **Debug markers** to see the mesh cover outline and its skin points in magenta.
 - **Bone names:** use the **Bones** tab. Modded bodies (e.g. IVCS) add extra bones.
 - **Stuttering in crowds:** lower **Max regions per frame** or **Max distance**, or set occlusion to **Off** or **Facing only**.
 - **Occlusion hides a censor that should be visible:** raise **Backface slack** or **Hide after N frames**, or set occlusion to **Off** for maximum reliability.
+
+### How clothing detection works, and its limits
+
+Each region is probed with 25 rays: at its centre and a ring around it, straight on and tilted about 35° four ways. Whatever each ray hits first is classified by its material's shader: the game's skin shader (which body mods also use) counts as skin, and the regular character shaders count as cloth. Glass and stocking shaders count as see-through. Parts of a model the game has hidden (e.g. body pieces under boots) are left out.
+
+A region is skipped only when every body slot (top, hands, legs, feet) decoded, at least 80% of the rays hit cloth, and no more than **Skin rays tolerated** hit skin. Vanilla smallclothes need about 3, because bare skin right at a hem catches a grazing ray or two.
+
+It can't see through texture tricks. Lace, mesh, or alpha-cut cloth on an ordinary cloth shader looks opaque to this check, and so does a body mod that paints nudity onto a cloth material. Leave it off if you need certainty.
 
 ## Troubleshooting
 
@@ -80,6 +92,7 @@ Logs go to the Dalamud log. Open it with `/xllog` and filter on `BoneCensor`. Th
 
 - **"Camera NOT calibrated"** – occlusion stays off and everything is censored. Try `/censor recal` or change zones.
 - **Walls don't block** – in the Occlusion tab, try a **Layer mask** of `2147483647`.
+- **Coverage tab says a body slot failed to decode** – that character's region falls back to the sphere and is never treated as clothed. The model's error is in `/xllog`.
 - **Auto-fit says no usable vertices** – set **Fit source** to *Auto* or *Bone bounding box* in the Debug tab.
 
 ## License

@@ -14,14 +14,17 @@ internal sealed class CensorRenderer
 {
     private readonly Configuration cfg;
     private readonly Occlusion occlusion;
+    private readonly MeshCover meshCover;
+    private readonly List<Vector2> coverScratch = new(32);
     private readonly Dictionary<string, BoneXf> bones = new(256, StringComparer.Ordinal);
     private readonly Dictionary<string, (bool Exists, long CheckedAt)> stickerExists = new(StringComparer.Ordinal);
     private int budget;
 
-    public CensorRenderer(Configuration cfg, Occlusion occlusion)
+    public CensorRenderer(Configuration cfg, Occlusion occlusion, MeshCover meshCover)
     {
         this.cfg = cfg;
         this.occlusion = occlusion;
+        this.meshCover = meshCover;
     }
 
     public void Draw()
@@ -44,6 +47,9 @@ internal sealed class CensorRenderer
         var dl = ImGui.GetBackgroundDrawList();
         budget = cfg.MaxRegionsPerFrame;
         occlusion.BeginFrame();                                   // occlusion hook 1
+        meshCover.BeginFrame();
+
+        var useMesh = cfg.MeshCover != MeshCoverMode.Off || cfg.SkipClothedRegions;
 
         foreach (var obj in Svc.Objects)
         {
@@ -68,6 +74,7 @@ internal sealed class CensorRenderer
             var yawFwd = new Vector3(MathF.Sin(chr.Rotation), 0f, MathF.Cos(chr.Rotation));
             var frame  = BodyFrame.Build(bones, yawFwd);
             var who    = anyPlayerOverrides ? PlayerKey.For(chr) : null;
+            var actor  = useMesh ? meshCover.Actor(chr) : null;
 
             foreach (var rule in cfg.Rules)
             {
@@ -88,21 +95,46 @@ internal sealed class CensorRenderer
                 var nrm = RulePlacement.Direction(rr.Space, a, offA, frame);
                 if (nrm.LengthSquared() < 1e-6f && frame.Valid) nrm = frame.Fwd;
 
-                var visible = occlusion.ShouldDraw(                // occlusion hook 2
+                // Capsule end, if any.
+                Vector3? pb = null;
+                if (!string.IsNullOrEmpty(rule.BoneB) && bones.TryGetValue(rule.BoneB, out var b))
+                {
+                    var scaleB = RulePlacement.OffsetScale(rule, rr.Space, b, bustBoost);
+                    var offB   = RulePlacement.Mirror(rule, rule.BoneB, rr.Offset);
+                    pb = RulePlacement.Apply(rr.Space, b, offB, scaleB, frame);
+                }
+
+                // What's actually under the region. A capsule is treated as
+                // one sphere around its whole length.
+                var regionCentre = pb is { } e ? (pa + e) * 0.5f : pa;
+                var regionRadius = pb is { } e2 ? Vector3.Distance(pa, e2) * 0.5f + radius : radius;
+                var cover = actor != null
+                    ? meshCover.Region(actor, rule, regionCentre, regionRadius, nrm, a)
+                    : null;
+
+                var clothed = cfg.SkipClothedRegions && cover?.Exposure == Exposure.Clothed;
+
+                var visible = !clothed && occlusion.ShouldDraw(    // occlusion hook 2
                     chr.GameObjectId, rule.Id, pa, nrm, radius);
 
+                var coverPx = 0f;
+                var coverAt = default(Vector2);
                 if (visible)
                 {
-                    if (!string.IsNullOrEmpty(rule.BoneB) && bones.TryGetValue(rule.BoneB, out var b))
+                    var drewMesh = false;
+                    if (cfg.MeshCover != MeshCoverMode.Off && cover != null &&
+                        MeshCover.TryProject(cover, bones, regionCentre, regionRadius * 3f + 0.1f,
+                                             cfg.MeshCoverPadding, coverScratch, out coverAt, out coverPx))
                     {
-                        var scaleB = RulePlacement.OffsetScale(rule, rr.Space, b, bustBoost);
-                        var offB   = RulePlacement.Mirror(rule, rule.BoneB, rr.Offset);
-
-                        DrawCapsule(dl, pa, RulePlacement.Apply(rr.Space, b, offB, scaleB, frame), radius, rule);
+                        Blob(dl, coverAt, coverPx, rule);
+                        budget--;
+                        drewMesh = true;
                     }
-                    else
+
+                    if (!drewMesh || cfg.MeshCover == MeshCoverMode.AddToSphere)
                     {
-                        DrawSphere(dl, pa, radius, rule);
+                        if (pb is { } end) DrawCapsule(dl, pa, end, radius, rule);
+                        else DrawSphere(dl, pa, radius, rule);
                     }
                 }
 
@@ -110,13 +142,20 @@ internal sealed class CensorRenderer
                 {
                     DrawMarkers(dl, a.Pos, pa, frame);
 
+                    if (coverPx > 0f)
+                    {
+                        dl.AddCircle(coverAt, coverPx, 0xFFFF00FFu, 32, 1f);           // mesh cover, magenta
+                        foreach (var sp in coverScratch) dl.AddCircleFilled(sp, 2f, 0xFFFF00FFu);
+                    }
+
                     if (Svc.GameGui.WorldToScreen(pa, out var sv))
                     {
                         dl.AddCircle(sv, 6f, visible ? 0xFF00FF00u : 0xFF0000FFu, 12, 1.5f);
 
                         if (cfg.DebugShowReasonText)
                         {
-                            var reason = occlusion.ReasonFor(chr.GameObjectId, rule.Id);
+                            var reason = clothed ? "clothed" : occlusion.ReasonFor(chr.GameObjectId, rule.Id);
+                            if (cover != null && !clothed) reason += $" [{cover.Exposure.ToString().ToLowerInvariant()}]";
                             if (reason.Length > 0)
                                 dl.AddText(sv + new Vector2(9f, -7f),
                                            visible ? 0xFF80FF80u : 0xFF8080FFu,
