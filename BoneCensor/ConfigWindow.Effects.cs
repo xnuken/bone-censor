@@ -21,8 +21,9 @@ internal sealed partial class ConfigWindow
             try
             {
                 var lines = CaptionImport.Read(paths[0]);
-                captionUndo = e.Text;
-                e.Text = string.Join("\n", lines);
+                captionUndo = (e.Text, e.TextOff);
+                e.Text = TextLines.Join(lines);
+                e.TextOff = string.Empty;
                 captionNote = $"Imported {lines.Count} captions from {System.IO.Path.GetFileName(paths[0])}.";
                 Changed();
             }
@@ -213,30 +214,7 @@ internal sealed partial class ConfigWindow
                 break;
 
             case EffectKind.Text:
-                // Room to keep typing past an imported list, which can be long.
-                if (ImGui.InputTextMultiline("Text##lines", ref e.Text, Math.Max(2048, e.Text.Length + 1024),
-                                             new Vector2(-1f, 70f))) Changed();
-                ImGui.TextDisabled("One option per line.");
-                ImGui.SameLine();
-                if (ImGui.SmallButton("Import captions (.json)...")) PickCaptions(e);
-                ImGui.SameLine();
-                Help("Replaces the lines with the captions in a caption collection .json. Their " +
-                     "chances, tags and content types aren't used.");
-                if (captionEffect == e && captionNote.Length > 0)
-                {
-                    ImGui.TextDisabled(captionNote);
-                    if (captionUndo != null)
-                    {
-                        ImGui.SameLine();
-                        if (ImGui.SmallButton("Undo##captions"))
-                        {
-                            e.Text = captionUndo;
-                            captionUndo = null;
-                            captionNote = string.Empty;
-                            Changed();
-                        }
-                    }
-                }
+                DrawCaptions(e);
                 if (ImGui.Checkbox("Wall of text", ref e.Wall)) Changed();
                 ImGui.SameLine();
                 Help("Fills the whole layer with rows of the text, repeated edge to edge. With several " +

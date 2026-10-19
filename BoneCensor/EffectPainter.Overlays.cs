@@ -79,7 +79,7 @@ internal sealed partial class EffectPainter
     /// next line of the list, or all repeat the chosen one.
     private unsafe void TextWall(ImDrawListPtr dl, List<Blob> blobs, in PaintTarget t, CensorEffect e)
     {
-        var options = Lines(e.Text);
+        var options = Lines(e);
         if (options.Length == 0) return;
 
         var font = ImGui.GetFont();

@@ -175,6 +175,10 @@ public class CensorEffect
     /// One option per line; Cycle picks between them.
     public string Text = "CENSORED";
 
+    /// Lines of Text that are turned off, one per line. Kept when the line
+    /// is, so it can be turned back on.
+    public string TextOff = string.Empty;
+
     /// Fill the layer with rows of the text instead of writing it once.
     public bool Wall;
 

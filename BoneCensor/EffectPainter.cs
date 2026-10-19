@@ -28,7 +28,7 @@ internal sealed partial class EffectPainter : IDisposable
 
     private readonly Dictionary<string, (bool Exists, long CheckedAt)> fileExists = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (string[] Files, long CheckedAt)> folders = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string[]> lines = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Text, string Off), string[]> lines = new();
 
     // Text wall: one line plus its gap and that unit's width at the base
     // font size; and whole rows of a unit repeated.
@@ -222,20 +222,18 @@ internal sealed partial class EffectPainter : IDisposable
 
     private string PickLine(CensorEffect e, int seed)
     {
-        var options = Lines(e.Text);
+        var options = Lines(e);
         return options.Length == 0 ? string.Empty : options[Pick(e, seed, options.Length)];
     }
 
-    /// The non-empty lines of a text layer, cached per text.
-    private string[] Lines(string text)
+    /// The lines of a text layer that are turned on, cached per text.
+    private string[] Lines(CensorEffect e)
     {
-        if (lines.TryGetValue(text, out var options)) return options;
+        var key = (e.Text, e.TextOff);
+        if (lines.TryGetValue(key, out var options)) return options;
 
         if (lines.Count > 256) lines.Clear();
-        var list = new List<string>();
-        foreach (var l in text.Split('\n'))
-            if (l.Trim().Length > 0) list.Add(l.Trim());
-        return lines[text] = list.ToArray();
+        return lines[key] = TextLines.Enabled(e.Text, e.TextOff);
     }
 
     // ================= helpers =================

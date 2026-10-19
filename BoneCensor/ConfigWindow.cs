@@ -33,7 +33,11 @@ internal sealed partial class ConfigWindow : Window
     // Last caption import, and the lines it replaced so it can be undone.
     private CensorEffect? captionEffect;
     private string captionNote = string.Empty;
-    private string? captionUndo;
+    private (string Text, string Off)? captionUndo;
+
+    // Caption being typed, and the text layer shown as a plain text box.
+    private string captionInput = string.Empty;
+    private CensorEffect? captionsAsText;
 
     // Auto-fit runs in the background; the result is applied to whichever rule
     // has fitRule's Id once it lands.

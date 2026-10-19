@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -123,6 +123,7 @@ internal static class StyleShare
         }
 
         e.Text = Clip(e.Text, MaxText);
+        e.TextOff = Clip(e.TextOff, MaxText);
         e.Path = Clip(e.Path, 260);
         return e;
     }

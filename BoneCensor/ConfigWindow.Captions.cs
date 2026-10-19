@@ -1,0 +1,171 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Numerics;
+using Dalamud.Bindings.ImGui;
+
+namespace BoneCensor;
+
+/// A text layer's lines as captions: bubbles that turn on or off when
+/// clicked, a box to add more, and the plain text box for bulk edits.
+internal sealed partial class ConfigWindow
+{
+    private void DrawCaptions(CensorEffect e)
+    {
+        var lines = TextLines.Split(e.Text);
+        var off = new HashSet<string>(TextLines.Split(e.TextOff), StringComparer.Ordinal);
+        var onCount = lines.FindAll(l => !off.Contains(l)).Count;
+
+        ImGui.TextUnformatted($"Captions - {onCount} of {lines.Count} on");
+        ImGui.SameLine();
+        Help("Click a caption to turn it on or off, x deletes it. Only captions that are on are " +
+             "drawn; Choose below picks between them.");
+
+        if (captionsAsText == e)
+        {
+            // Room to keep typing past an imported list, which can be long.
+            if (ImGui.InputTextMultiline("##lines", ref e.Text, Math.Max(2048, e.Text.Length + 1024),
+                                         new Vector2(-1f, 120f))) Changed();
+            ImGui.TextDisabled("One caption per line. Captions turned off stay off.");
+        }
+        else
+        {
+            DrawCaptionBubbles(e, lines, off);
+            DrawCaptionInput(e, lines, off);
+        }
+
+        if (lines.Count > 0 && onCount == 0) ImGui.TextDisabled("All captions are off, so nothing is drawn.");
+
+        if (ImGui.SmallButton("All on") && off.Count > 0)
+        {
+            e.TextOff = string.Empty;
+            Changed();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.SmallButton("All off") && lines.Count > 0)
+        {
+            e.TextOff = TextLines.Join(lines);
+            Changed();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.SmallButton(captionsAsText == e ? "Show as bubbles" : "Edit as text"))
+            captionsAsText = captionsAsText == e ? null : e;
+
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Import captions (.json)...")) PickCaptions(e);
+        ImGui.SameLine();
+        Help("Replaces the captions with those in a caption collection .json, all turned on. " +
+             "Their chances, tags and content types aren't used.");
+
+        if (captionEffect != e || captionNote.Length == 0) return;
+
+        ImGui.TextDisabled(captionNote);
+        if (captionUndo is not { } undo) return;
+
+        ImGui.SameLine();
+        if (!ImGui.SmallButton("Undo##captions")) return;
+
+        (e.Text, e.TextOff) = undo;
+        captionUndo = null;
+        captionNote = string.Empty;
+        Changed();
+    }
+
+    private void DrawCaptionBubbles(CensorEffect e, List<string> lines, HashSet<string> off)
+    {
+        var height = Math.Clamp(lines.Count, 1, 6) * ImGui.GetFrameHeightWithSpacing() + 8f;
+        if (!ImGui.BeginChild("##captions", new Vector2(-1f, height), true))
+        {
+            ImGui.EndChild();
+            return;
+        }
+
+        if (lines.Count == 0) ImGui.TextDisabled("No captions yet - add one below.");
+
+        var style = ImGui.GetStyle();
+        var right = ImGui.GetContentRegionAvail().X;
+        var x = 0f;
+        int? toggle = null, remove = null;
+
+        for (var i = 0; i < lines.Count; i++)
+        {
+            var w = ImGui.CalcTextSize(lines[i]).X + ImGui.CalcTextSize("x").X + style.FramePadding.X * 4f +
+                    style.ItemInnerSpacing.X;
+
+            // Wrap like words: next to the last bubble while it fits.
+            if (i > 0 && x + style.ItemSpacing.X + w <= right)
+            {
+                ImGui.SameLine();
+                x += style.ItemSpacing.X + w;
+            }
+            else
+            {
+                x = w;
+            }
+
+            // On is a plain button in the current Dalamud style; off borrows
+            // its input-box colours and disabled text.
+            var on = !off.Contains(lines[i]);
+            ImGui.PushID(i);
+            if (!on)
+            {
+                var colors = style.Colors;
+                ImGui.PushStyleColor(ImGuiCol.Button, colors[(int)ImGuiCol.FrameBg]);
+                ImGui.PushStyleColor(ImGuiCol.ButtonHovered, colors[(int)ImGuiCol.FrameBgHovered]);
+                ImGui.PushStyleColor(ImGuiCol.ButtonActive, colors[(int)ImGuiCol.FrameBgActive]);
+                ImGui.PushStyleColor(ImGuiCol.Text, colors[(int)ImGuiCol.TextDisabled]);
+            }
+
+            if (ImGui.Button(lines[i])) toggle = i;
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(on ? "On - click to turn off" : "Off - click to turn on");
+            ImGui.SameLine(0f, style.ItemInnerSpacing.X);
+            if (ImGui.Button("x")) remove = i;
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Delete");
+
+            if (!on) ImGui.PopStyleColor(4);
+            ImGui.PopID();
+        }
+
+        ImGui.EndChild();
+
+        if (toggle is { } t)
+        {
+            if (!off.Remove(lines[t])) off.Add(lines[t]);
+            e.TextOff = TextLines.Join(lines.FindAll(off.Contains));
+            Changed();
+        }
+
+        if (remove is { } r)
+        {
+            var gone = lines[r];
+            lines.RemoveAt(r);
+            if (!lines.Contains(gone)) off.Remove(gone);
+            e.Text = TextLines.Join(lines);
+            e.TextOff = TextLines.Join(lines.FindAll(off.Contains));
+            Changed();
+        }
+    }
+
+    private void DrawCaptionInput(CensorEffect e, List<string> lines, HashSet<string> off)
+    {
+        ImGui.SetNextItemWidth(-ImGui.CalcTextSize("Add").X - ImGui.GetStyle().FramePadding.X * 2f -
+                               ImGui.GetStyle().ItemSpacing.X);
+        var entered = ImGui.InputTextWithHint("##newcaption", "New caption", ref captionInput, 256,
+                                              ImGuiInputTextFlags.EnterReturnsTrue);
+        if (entered) ImGui.SetKeyboardFocusHere(-1);    // keep typing the next one
+        ImGui.SameLine();
+        if (!(ImGui.Button("Add") | entered)) return;
+
+        var add = captionInput.ReplaceLineEndings(" ").Trim();
+        captionInput = string.Empty;
+        if (add.Length == 0) return;
+
+        // Adding one that's already there turns it on instead of repeating it.
+        if (!lines.Contains(add)) lines.Add(add);
+        off.Remove(add);
+        e.Text = TextLines.Join(lines);
+        e.TextOff = TextLines.Join(lines.FindAll(off.Contains));
+        Changed();
+    }
+}
