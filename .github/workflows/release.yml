@@ -1,0 +1,74 @@
+name: Release BoneCensor
+
+# Pushing a build-<hash> tag builds that commit and publishes it as a GitHub
+# release: the plugin zip, its manifest, and a repo.json that Dalamud can use
+# as a custom plugin repository (the latest release's copy is always at
+# releases/latest/download/repo.json).
+
+on:
+  push:
+    tags: [ 'build-*' ]
+
+permissions:
+  contents: write
+
+jobs:
+
+  release:
+    runs-on: windows-2022
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v5
+      with:
+        fetch-depth: 0
+
+    - name: Install .NET
+      uses: actions/setup-dotnet@v5
+      with:
+        dotnet-version: 10.0.x
+
+    - name: Download Dalamud
+      run: |
+        Invoke-WebRequest -Uri https://goatcorp.github.io/dalamud-distrib/latest.zip -OutFile latest.zip
+        Expand-Archive -Force latest.zip "$env:AppData\XIVLauncher\addon\Hooks\dev"
+
+    # Commit subjects since the previous build tag, without the version
+    # bumps. MSBuild reads the Changelog environment variable as the
+    # property DalamudPackager puts in the manifest.
+    - name: Write changelog
+      shell: bash
+      run: |
+        prev=$(git describe --tags --abbrev=0 --match 'build-*' "$GITHUB_REF_NAME^" 2>/dev/null || true)
+        git log --no-merges --format='- %s' "${prev:+$prev..}$GITHUB_REF_NAME" \
+          | grep -v -E '^- Version [0-9.]+$' > changelog.md || true
+        [ -s changelog.md ] || echo '- Maintenance' > changelog.md
+        cat changelog.md
+        { echo 'Changelog<<CHANGELOG_END'; cat changelog.md; echo 'CHANGELOG_END'; } >> "$GITHUB_ENV"
+
+    - name: Build with dotnet
+      run: dotnet build --configuration Release
+
+    - name: Test
+      run: dotnet test --configuration Release --no-build
+
+    - name: Write repo.json
+      shell: bash
+      run: |
+        out=BoneCensor/bin/x64/Release/BoneCensor
+        zip="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/latest.zip"
+        jq --arg zip "$zip" --argjson now "$(date +%s)" \
+          '[. + { DownloadLinkInstall: $zip, DownloadLinkTesting: $zip, DownloadLinkUpdate: $zip,
+                  LastUpdate: $now, IsHide: false, IsTestingExclusive: false }]' \
+          "$out/BoneCensor.json" > repo.json
+        cat repo.json
+
+    - name: Publish release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        out=BoneCensor/bin/x64/Release/BoneCensor
+        version=$(jq -r .AssemblyVersion "$out/BoneCensor.json")
+        gh release create "$GITHUB_REF_NAME" "$out/latest.zip" "$out/BoneCensor.json" repo.json \
+          --title "BoneCensor $version ($GITHUB_REF_NAME)" --notes-file changelog.md

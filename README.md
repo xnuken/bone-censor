@@ -2,7 +2,7 @@
 
 A Dalamud plugin for FINAL FANTASY XIV that draws censor regions on characters, anchored to their skeleton bones. Each region follows its bone as the character moves, and is painted with a stack of effects: blur, pixelate, mosaic, box, bars, sticker, noise, text and glitch, combined in any order.
 
-This plugin is **not** on the official Dalamud repository and isn't intended to be. To use it, build it yourself (see below) and load it as a dev plugin.
+This plugin is **not** on the official Dalamud repository and isn't intended to be. Install it from this repository's releases as a custom plugin repository (see [Installing in game](#installing-in-game)), or build it yourself and load it as a dev plugin.
 
 ## Features
 
@@ -54,10 +54,22 @@ The tests cover the parts that don't need the game: the painter's maths, surface
 
 ## Installing in game
 
+### From the releases
+
+1. Type `/xlsettings` in chat, open the **Experimental** tab, and add this under **Custom Plugin Repositories**, then tick it and save:
+   `https://github.com/xnuken/bone-censor/releases/latest/download/repo.json`
+2. Type `/xlplugins`, search for **BoneCensor** and install it. Dalamud offers updates as new releases come out.
+
+### As a dev plugin
+
 1. Type `/xlsettings` in chat, open the **Experimental** tab, and add the full path to `BoneCensor.dll` under **Dev Plugin Locations**. Save.
 2. Type `/xlplugins`, go to **Dev Tools > Installed Dev Plugins**, and enable **BoneCensor**.
 
 You only need to add the path once. After rebuilding, reload the plugin from the same screen.
+
+## Releasing
+
+Bump `<Version>` in `BoneCensor/BoneCensor.csproj`, commit, then tag that commit `build-<short hash>` and push the tag. The release workflow builds and tests it and publishes a GitHub release with the plugin zip and a `repo.json` for the custom repository above. The release notes and the plugin's in-game changelog list the commits since the previous `build-` tag, leaving out version bumps.
 
 ## Usage
 
