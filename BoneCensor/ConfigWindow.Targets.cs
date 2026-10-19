@@ -29,6 +29,11 @@ internal sealed partial class ConfigWindow
         ImGui.SameLine();
         Help("Everyone and Blacklist include you; Whitelist includes you if your name is listed.");
 
+        if (ImGui.Checkbox("Players only (skip NPCs)", ref cfg.PlayersOnly)) Changed();
+        ImGui.SameLine();
+        Help("Leaves NPCs, enemies and cutscene actors alone. The filter above still decides which " +
+             "players are censored.");
+
         if (cfg.Filter is TargetFilter.Whitelist or TargetFilter.Blacklist)
             DrawNameList();
 

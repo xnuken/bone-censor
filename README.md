@@ -15,7 +15,7 @@ This plugin is **not** on the official Dalamud repository and isn't intended to 
 - **Per-race offsets.** Target a character and save an offset just for their race and gender.
 - **Per-player overrides.** Give one player their own offset, radius and offset space for any rule, or turn a rule off just for them. This is for players whose body mods or scaling the defaults don't fit. Players are matched by name and home world, and player overrides win over race overrides.
 - **Auto-fit.** Target a character and measure where the model's surface actually is, from the per-bone bounding boxes in the equipped models or from the decoded mesh vertices.
-- **Who gets censored.** Everyone, everyone but you, a whitelist or a blacklist of names, filtered further by race, body type and bust slider.
+- **Who gets censored.** Everyone, everyone but you, a whitelist or a blacklist of names, players only or NPCs too, filtered further by race, body type and bust slider.
 - **Mesh cover.** Finds the actual skin under each region in the character's equipped models, poses it with their live skeleton every frame, and censors wherever it lands on screen. It follows the real shape from any camera angle, where a fixed sphere can leave edges showing. By default it's drawn on top of the rule's sphere.
 - **Clothing detection (optional, off by default).** Probes each region with rays against the equipped models and checks whether they hit skin or opaque cloth. A region is only skipped when it's confidently covered; anything uncertain is still censored.
 - **Occlusion (optional).** Skips regions that face away from the camera, or are behind walls or other characters. Whenever it isn't sure, it falls back to censoring.

@@ -92,6 +92,7 @@ internal sealed class CensorRenderer
             if (obj is not ICharacter chr) continue;
             if (chr.ObjectKind is not (ObjectKind.Pc or ObjectKind.BattleNpc
                                        or ObjectKind.EventNpc or ObjectKind.Cutscene)) continue;
+            if (cfg.PlayersOnly && chr.ObjectKind != ObjectKind.Pc) continue;
             if (!ShouldCensor(chr, me.GameObjectId)) continue;
 
             var traits = CharacterTraits.Read(chr);
