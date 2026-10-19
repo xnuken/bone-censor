@@ -241,7 +241,15 @@ internal sealed partial class ConfigWindow
                 ImGui.SameLine();
                 Help("Fills the whole layer with rows of the text, repeated edge to edge. With several " +
                      "lines, each row starts on the next one.");
-                Cycle(e, e.Wall ? "line the rows start from" : "lines");
+                if (e.Wall)
+                {
+                    if (ImGui.Checkbox("Same line on every row", ref e.WallSameLine)) Changed();
+                    ImGui.SameLine();
+                    Help("Every row repeats the chosen line. Off: each row starts on the next line " +
+                         "of the list.");
+                }
+
+                Cycle(e, e.Wall && !e.WallSameLine ? "line the rows start from" : "lines");
                 Sync(e);
                 if (ImGui.ColorEdit4("Colour", ref e.Color)) Changed();
                 Opacity(e);

@@ -76,7 +76,7 @@ internal sealed partial class EffectPainter
 
     /// Rows of the text repeated edge to edge over the layer's blobs, turned
     /// as a whole and cut to the blobs glyph by glyph. Each row starts on the
-    /// next line of the list.
+    /// next line of the list, or all repeat the chosen one.
     private unsafe void TextWall(ImDrawListPtr dl, List<Blob> blobs, in PaintTarget t, CensorEffect e)
     {
         var options = Lines(e.Text);
@@ -116,7 +116,7 @@ internal sealed partial class EffectPainter
         var rows = Math.Min((int)MathF.Ceiling(reach / lineH) + 1, 100);
         for (var r = -rows; r <= rows; r++)
         {
-            var (unit, unitW) = WallUnit(options[Mod(pick + r, options.Length)]);
+            var (unit, unitW) = WallUnit(options[e.WallSameLine ? pick : Mod(pick + r, options.Length)]);
             var w = unitW * scale;
             if (w < 1f) continue;
 

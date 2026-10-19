@@ -178,6 +178,10 @@ public class CensorEffect
     /// Fill the layer with rows of the text instead of writing it once.
     public bool Wall;
 
+    /// Every wall row shows the one chosen line, instead of each row
+    /// starting on the next line of the list.
+    public bool WallSameLine;
+
     /// Wall rows across the region's height.
     public int Rows = 5;
 
