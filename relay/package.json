@@ -1,0 +1,13 @@
+{
+  "name": "bonecensor-relay",
+  "private": true,
+  "type": "module",
+  "description": "Mailbox relay for BoneCensor live control. Stores signed, encrypted blobs it can't read.",
+  "scripts": {
+    "test": "node --test",
+    "start": "node server/server.js"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

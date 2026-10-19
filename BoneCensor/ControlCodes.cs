@@ -41,7 +41,11 @@ public enum ControlAreas
 /// and macOS.
 internal static class ControlCodes
 {
+    /// A key alone, for pasted codes only.
     public const string KeyPrefix = "BCKEY1:";
+
+    /// A key and the pairing secret live control uses (see LiveControl).
+    public const string LiveKeyPrefix = "BCKEY2:";
     public const string Prefix = "BCCTRL1:";
 
     private const int MaxInput = 1024 * 1024;
@@ -87,27 +91,43 @@ internal static class ControlCodes
     private static string Public(Ed25519PrivateKeyParameters key)
         => Convert.ToBase64String(key.GeneratePublicKey().GetEncoded());
 
-    /// The public half of `key` as text to give the player being controlled.
-    public static string KeyCode(Ed25519PrivateKeyParameters key) => KeyPrefix + Public(key);
+    /// The public half of `key` as text to give the player being controlled,
+    /// with the pairing secret when there is one.
+    public static string KeyCode(Ed25519PrivateKeyParameters key, byte[]? secret = null)
+        => secret == null ? KeyPrefix + Public(key) : LiveKeyPrefix + Public(key) + "." + Convert.ToBase64String(secret);
 
-    /// A key code, checked, with its prefix and whitespace removed.
-    public static bool TryReadKey(string? text, out string key, out string error)
+    /// A key code, checked: the key in base64, and its pairing secret in
+    /// base64 or empty when it has none.
+    public static bool TryReadKey(string? text, out string key, out string secret, out string error)
     {
         key = string.Empty;
+        secret = string.Empty;
         error = string.Empty;
         text = text?.Trim() ?? string.Empty;
-        if (!text.StartsWith(KeyPrefix, StringComparison.Ordinal))
+        var live = text.StartsWith(LiveKeyPrefix, StringComparison.Ordinal);
+        if (!live && !text.StartsWith(KeyPrefix, StringComparison.Ordinal))
         {
             error = text.StartsWith(Prefix, StringComparison.Ordinal)
                 ? "that's a control code - pair with their key first, then paste codes below"
-                : "that isn't a controller key (it should start with " + KeyPrefix + ")";
+                : "that isn't a controller key (it should start with " + LiveKeyPrefix + ")";
             return false;
         }
 
         try
         {
-            PublicKey(text[KeyPrefix.Length..]);
-            key = text[KeyPrefix.Length..];
+            var body = text[(live ? LiveKeyPrefix : KeyPrefix).Length..];
+            var pub = body;
+            if (live)
+            {
+                var dot = body.IndexOf('.');
+                if (dot < 0) throw new FormatException();
+                pub = body[..dot];
+                secret = body[(dot + 1)..];
+                if (Convert.FromBase64String(secret).Length != LiveControl.SecretSize) throw new FormatException();
+            }
+
+            PublicKey(pub);
+            key = pub;
             return true;
         }
         catch (Exception ex) when (ex is FormatException or ArgumentException)
@@ -448,10 +468,11 @@ internal static class ControlCodes
     public static bool Locked(Configuration cfg, ControlAreas area)
         => Paired(cfg) && (cfg.Control.Locked & area) != 0;
 
-    public static void Pair(Configuration cfg, string key, string name)
+    public static void Pair(Configuration cfg, string key, string secret, string name)
     {
         var c = cfg.Control;
         c.ControllerKey = key;
+        c.ControllerSecret = secret;
         c.ControllerName = StyleShare.Clip(name.Trim(), 32);
         c.LastIssued = 0;
         Log(cfg, $"Paired with {Who(cfg)} ({Fingerprint(key)})");
@@ -465,6 +486,7 @@ internal static class ControlCodes
         Log(cfg, $"Released from {Who(cfg)}");
         var c = cfg.Control;
         c.ControllerKey = string.Empty;
+        c.ControllerSecret = string.Empty;
         c.ControllerName = string.Empty;
         c.LastIssued = 0;
     }
@@ -510,6 +532,16 @@ public class ControlSettings
     /// What the controller calls themself, as their codes say.
     public string ControllerName = string.Empty;
 
+    /// The pairing secret (base64) from their key code, for live control.
+    /// Empty when they paired with a key that has none.
+    public string ControllerSecret = string.Empty;
+
+    /// Fetch their codes from the relay by themselves.
+    public bool Live = false;
+
+    /// Seconds between checks of the relay while live.
+    public int PollSeconds = 5;
+
     /// What the controller owns while paired. Chosen before pairing.
     public ControlAreas Locked = ControlAreas.All;
 
@@ -525,6 +557,14 @@ public class ControlSettings
 
     /// What codes made here carry.
     public ControlAreas Send = ControlAreas.All;
+
+    /// Send a live code by itself a few seconds after these settings change.
+    public bool AutoSend = false;
+
+    // ---- both ----
+
+    /// The relay live codes go through. Empty = none, so no live control.
+    public string RelayUrl = string.Empty;
 }
 
 [Serializable]

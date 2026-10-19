@@ -18,6 +18,7 @@ internal sealed partial class ConfigWindow : Window
     private readonly EffectPainter painter;
     private readonly CensorRenderer renderer;
     private readonly FrameCost cost;
+    private readonly LiveControl live;
     private readonly List<Blob> previewBlobs = new(1);
     private int addKind;
     private readonly Dictionary<string, BoneXf> browse = new(256, StringComparer.Ordinal);
@@ -68,7 +69,7 @@ internal sealed partial class ConfigWindow : Window
     };
 
     public ConfigWindow(Configuration cfg, Occlusion occlusion, MeshCover meshCover, EffectPainter painter,
-                        FrameCost cost, CensorRenderer renderer)
+                        FrameCost cost, CensorRenderer renderer, LiveControl live)
         : base("BoneCensor###bonecensor")
     {
         this.cfg = cfg;
@@ -77,6 +78,7 @@ internal sealed partial class ConfigWindow : Window
         this.painter = painter;
         this.cost = cost;
         this.renderer = renderer;
+        this.live = live;
         Size = new Vector2(860, 720);
         SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(560, 420), MaximumSize = new Vector2(float.MaxValue) };
@@ -121,6 +123,7 @@ internal sealed partial class ConfigWindow : Window
         if (!dirty) return;
         dirty = false;
         cfg.Save();
+        live.SettingsChanged(MyKey(make: false), mySecret);
     }
 
     /// On/off, what censoring is doing right now, and the Advanced switch.

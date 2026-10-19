@@ -1,0 +1,17 @@
+# Self-hosted BoneCensor relay. See README.md.
+services:
+  relay:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # Set to 1 behind a reverse proxy, so rate limits see players' addresses.
+      TRUST_PROXY: "0"
+    volumes:
+      - relay-data:/data
+
+volumes:
+  relay-data:

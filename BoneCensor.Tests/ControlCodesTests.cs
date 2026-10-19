@@ -33,8 +33,8 @@ public class ControlCodesTests
         var key = ControlCodes.NewKey();
         var mine = Configuration.Default();
         mine.Control.Locked = locked;
-        Assert.True(ControlCodes.TryReadKey(ControlCodes.KeyCode(key), out var pub, out var error), error);
-        ControlCodes.Pair(mine, pub, string.Empty);
+        Assert.True(ControlCodes.TryReadKey(ControlCodes.KeyCode(key), out var pub, out var secret, out var error), error);
+        ControlCodes.Pair(mine, pub, secret, string.Empty);
         return (mine, ControlCodes.Create(key, "Boss", sent, Controller(), issued));
     }
 
@@ -81,8 +81,8 @@ public class ControlCodesTests
     {
         var key = ControlCodes.NewKey();
         var mine = Configuration.Default();
-        ControlCodes.TryReadKey(ControlCodes.KeyCode(key), out var pub, out _);
-        ControlCodes.Pair(mine, pub, string.Empty);
+        ControlCodes.TryReadKey(ControlCodes.KeyCode(key), out var pub, out _, out _);
+        ControlCodes.Pair(mine, pub, string.Empty, string.Empty);
 
         var older = ControlCodes.Create(key, "", ControlAreas.Who, Controller(), 1000);
         var newer = ControlCodes.Create(key, "", ControlAreas.Who, Controller(), 2000);
@@ -144,9 +144,9 @@ public class ControlCodesTests
     public void KeysAndCodesAreToldApart()
     {
         var key = ControlCodes.NewKey();
-        Assert.False(ControlCodes.TryReadKey("BCCTRL1:abc.def", out _, out var error));
+        Assert.False(ControlCodes.TryReadKey("BCCTRL1:abc.def", out _, out _, out var error));
         Assert.Contains("control code", error);
-        Assert.False(ControlCodes.TryReadKey(ControlCodes.KeyPrefix + "bm90IGEga2V5", out _, out _));
+        Assert.False(ControlCodes.TryReadKey(ControlCodes.KeyPrefix + "bm90IGEga2V5", out _, out _, out _));
         Assert.Equal(ControlCodes.KeyCode(key), ControlCodes.KeyCode(ControlCodes.LoadKey(ControlCodes.SaveKey(key))));
         Assert.Equal(ControlCodes.Fingerprint(key),
                      ControlCodes.Fingerprint(ControlCodes.KeyCode(key)[ControlCodes.KeyPrefix.Length..]));

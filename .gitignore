@@ -6,3 +6,7 @@ bin/
 .idea/**/workspace.xml
 # Sample .pstp sticker packs, kept out of the repo
 purify-examples/
+# Relay: wrangler state, Node packages, the self-hosted server's mailboxes
+.wrangler/
+node_modules/
+relay/data/

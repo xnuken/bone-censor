@@ -1,0 +1,13 @@
+# Cloudflare Worker for the BoneCensor relay. See ../README.md.
+name = "bonecensor-relay"
+main = "index.js"
+compatibility_date = "2026-09-01"
+
+# One Durable Object per mailbox. SQLite-backed ones are on the free plan.
+[[durable_objects.bindings]]
+name = "MAILBOX"
+class_name = "Mailbox"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Mailbox"]

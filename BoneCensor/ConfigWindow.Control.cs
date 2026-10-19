@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Numerics;
 using Org.BouncyCastle.Crypto.Parameters;
@@ -11,6 +11,7 @@ namespace BoneCensor;
 internal sealed partial class ConfigWindow
 {
     private const string KeyFile = "control-key.bin";
+    private const string SecretFile = "control-relay.bin";
 
     private static readonly (string Label, ControlAreas Area, string About)[] AreaOptions =
     {
@@ -28,6 +29,7 @@ internal sealed partial class ConfigWindow
     private string controlNote = string.Empty;
     private string sendNote = string.Empty;
     private Ed25519PrivateKeyParameters? myKey;
+    private byte[]? mySecret;
     private bool myKeyFailed;
 
     private bool Locked(ControlAreas area) => ControlCodes.Locked(cfg, area);
@@ -62,15 +64,17 @@ internal sealed partial class ConfigWindow
         DrawControlled();
         Heading("Control someone else");
         DrawController();
+        Heading("Live control");
+        DrawRelay();
     }
 
     private void DrawControlled()
     {
         ImGui.TextUnformatted("Let someone control your settings");
         ImGui.SameLine();
-        Help("Your controller sends you control codes as text, any way you like. Only codes made with " +
-             "the key you paired with are applied, and only to the parts you chose. No server is " +
-             "involved: codes hold settings, never who either of you is. Turning censoring on or off is " +
+        Help("Your controller sends you control codes as text, any way you like, or live through a " +
+             "relay. Only codes made with the key you paired with are applied, and only to the parts you " +
+             "chose. Codes hold settings, never who either of you is. Turning censoring on or off is " +
              "always yours, and Release, or /censor release, ends it at any time.");
         ImGui.Separator();
         ImGui.Spacing();
@@ -97,7 +101,7 @@ internal sealed partial class ConfigWindow
 
         if (!paired)
         {
-            ImGui.InputTextWithHint("##pair", "Paste their key (" + ControlCodes.KeyPrefix + "...)", ref pairInput, 512);
+            ImGui.InputTextWithHint("##pair", "Paste their key (" + ControlCodes.LiveKeyPrefix + "...)", ref pairInput, 512);
             ImGui.SameLine();
             if (ImGui.Button("Pair"))
             {
@@ -105,9 +109,9 @@ internal sealed partial class ConfigWindow
                 {
                     controlNote = "Tick at least one part they can set first.";
                 }
-                else if (ControlCodes.TryReadKey(pairInput, out var key, out var error))
+                else if (ControlCodes.TryReadKey(pairInput, out var key, out var secret, out var error))
                 {
-                    ControlCodes.Pair(cfg, key, string.Empty);
+                    ControlCodes.Pair(cfg, key, secret, string.Empty);
                     pairInput = string.Empty;
                     controlNote = $"Paired. Check with them that their key shows {ControlCodes.Fingerprint(key)}.";
                     Changed();
@@ -146,6 +150,8 @@ internal sealed partial class ConfigWindow
 
             Tip("Ends the pairing and unlocks everything at once. They aren't told, and their codes stop " +
                 "working. /censor release does the same.");
+
+            DrawReceiveLive();
         }
 
         if (controlNote.Length > 0) ImGui.TextWrapped(controlNote);
@@ -176,13 +182,15 @@ internal sealed partial class ConfigWindow
         // The key is only made once someone asks for it.
         var key = MyKey(make: false);
         var c = cfg.Control;
-        if (ImGui.Button("Copy my key") && (key ??= MyKey(make: true)) != null)
+        if (ImGui.Button("Copy my key") && MyKey(make: true) is { } made)
         {
-            ImGui.SetClipboardText(ControlCodes.KeyCode(key));
+            key = made;
+            ImGui.SetClipboardText(ControlCodes.KeyCode(made, mySecret));
             sendNote = "Copied your key. They paste it under \"Let someone control your settings\" and press Pair.";
         }
 
-        Tip("The public half of your key. It only lets them check that codes are yours, never make them.");
+        Tip("The public half of your key, which only lets them check that codes are yours, never make " +
+            "them, and the secret your live codes are locked with. Give it only to people you control.");
         if (key != null)
         {
             ImGui.SameLine();
@@ -233,6 +241,22 @@ internal sealed partial class ConfigWindow
             cfg.Filter is TargetFilter.Whitelist or TargetFilter.Blacklist)
             ImGui.TextDisabled($"Codes include your name list ({cfg.NameList.Count} names).");
 
+        var canSend = c.Send != ControlAreas.None && live.Relay.Length > 0 && mySecret != null;
+        if (!canSend) ImGui.BeginDisabled();
+        if (ImGui.Button("Send live")) live.SendNow(key, mySecret!);
+        if (!canSend) ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            WrappedTooltip(live.Relay.Length == 0
+                               ? "Set a relay under Live control first."
+                               : "Sends the same code through the relay. Players paired with your key " +
+                                 "who have live control on get it by themselves.");
+
+        ImGui.SameLine();
+        if (ImGui.Checkbox("Send when my settings change", ref c.AutoSend)) Changed();
+        Tip("Sends a live code a few seconds after you change any of the parts ticked above, so " +
+            "they follow along as you edit.");
+
+        if (live.SendStatus.Length > 0) ImGui.TextDisabled(live.SendStatus);
         if (sendNote.Length > 0) ImGui.TextWrapped(sendNote);
 
         ImGui.Spacing();
@@ -241,8 +265,69 @@ internal sealed partial class ConfigWindow
         if (ImGui.SmallButton("Make a new key")) NewKey();
         if (!ctrl) ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            WrappedTooltip("Hold Ctrl and click. Replaces your key, so everyone paired with you has to pair " +
-                           "again before your codes work for them.");
+            WrappedTooltip("Hold Ctrl and click. Replaces your key and live secret, so everyone paired " +
+                           "with you has to pair again before your codes work for them.");
+    }
+
+    /// Being controlled: getting codes from the relay by themselves.
+    private void DrawReceiveLive()
+    {
+        var c = cfg.Control;
+        if (c.ControllerSecret.Length == 0)
+        {
+            ImGui.TextDisabled("For live codes, they copy their key again (it now starts with " +
+                               ControlCodes.LiveKeyPrefix + "), and you release and pair with it.");
+            return;
+        }
+
+        if (ImGui.Checkbox("Get their codes live", ref c.Live))
+        {
+            if (c.Live) live.CheckNow();
+            Changed();
+        }
+
+        ImGui.SameLine();
+        Help("Checks the relay for a new code from them every few seconds while you're logged in, and " +
+             "applies it as if you'd pasted it. The relay can't read codes or tell who you are, but like " +
+             "any server it sees your IP address when you check.");
+
+        if (!c.Live) return;
+
+        if (ImGui.SliderInt("Check every (seconds)", ref c.PollSeconds, LiveControl.MinPollSeconds, LiveControl.MaxPollSeconds))
+            Changed();
+        ImGui.SameLine();
+        Help("How long a new code can take to reach you. Each check is one request to the relay: a " +
+             "Cloudflare relay on the free plan allows 100,000 a day for everyone using it, and checking " +
+             "every 5 seconds makes 720 an hour while you're logged in.");
+
+        if (live.Relay.Length == 0)
+        {
+            ImGui.TextDisabled("Set a relay under Live control below.");
+            return;
+        }
+
+        var ago = live.PolledAt == 0 ? "not checked yet" : $"checked {(Environment.TickCount64 - live.PolledAt) / 1000}s ago";
+        ImGui.TextDisabled(live.PollStatus.Length > 0 ? $"{live.PollStatus} ({ago})" : ago);
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Check now")) live.CheckNow();
+    }
+
+    private void DrawRelay()
+    {
+        var c = cfg.Control;
+        if (ImGui.InputTextWithHint("Relay", "https://your-relay.example", ref c.RelayUrl, 256)) Changed();
+        ImGui.SameLine();
+        Help("The server live codes pass through. BoneCensor doesn't run one: the controller sets one " +
+             "up, free on Cloudflare or on their own server (see the relay folder in the BoneCensor " +
+             "repository), and gives the people they control its address. Everyone in a pairing must " +
+             "use the same one. It only stores the latest code for each pairing, encrypted, for up to " +
+             "a week.");
+
+        if (c.RelayUrl.Length == 0)
+            ImGui.TextDisabled("No relay set, so live control is off. Pasting codes works without one.");
+
+        if (c.RelayUrl.Length > 0 && c.RelayUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            ImGui.TextDisabled("Without https, others on the network can see when you check, though not the codes.");
     }
 
     /// This player's signing key, kept in its own file beside the settings
@@ -266,6 +351,18 @@ internal sealed partial class ConfigWindow
                 File.WriteAllBytes(file, ControlCodes.SaveKey(key));
                 myKey = key;
             }
+
+            // Keys made before live control have no secret yet.
+            var secretFile = Path.Combine(Svc.Pi.ConfigDirectory.FullName, SecretFile);
+            if (File.Exists(secretFile) && File.ReadAllBytes(secretFile) is { Length: LiveControl.SecretSize } saved)
+            {
+                mySecret = saved;
+            }
+            else
+            {
+                mySecret = LiveControl.NewSecret();
+                File.WriteAllBytes(secretFile, mySecret);
+            }
         }
         catch (Exception ex)
         {
@@ -282,9 +379,12 @@ internal sealed partial class ConfigWindow
         try
         {
             var key = ControlCodes.NewKey();
+            var secret = LiveControl.NewSecret();
             Svc.Pi.ConfigDirectory.Create();
             File.WriteAllBytes(file, ControlCodes.SaveKey(key));
+            File.WriteAllBytes(Path.Combine(Svc.Pi.ConfigDirectory.FullName, SecretFile), secret);
             myKey = key;
+            mySecret = secret;
             myKeyFailed = false;
             sendNote = "Made a new key. Send it to anyone you control so they can pair again.";
         }
