@@ -243,6 +243,11 @@ public class Configuration : IPluginConfiguration
     /// Someone else setting parts of these settings with signed codes.
     public ControlSettings Control = new();
 
+    // ================= profiles =================
+
+    /// Saved who, regions and looks to switch between.
+    public List<Profile> Profiles = new();
+
     public void Save() => Svc.Pi.SavePluginConfig(this);
 
     /// Brings an older saved config up to the current Version. True when it

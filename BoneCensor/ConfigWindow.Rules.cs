@@ -67,7 +67,7 @@ internal sealed partial class ConfigWindow
         DrawSetupSharing();
 
         ImGui.SameLine();
-        if (ImGui.Checkbox("Show markers", ref cfg.DebugMarkers)) Changed();
+        if (ImGui.Checkbox("Show markers", ref own.DebugMarkers)) Changed();
         Tip("Draws each region's bone and offset point on screen while you place it. The Debug tab " +
             "under Tools explains the colours.");
 

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Numerics;
 using Org.BouncyCastle.Crypto.Parameters;
@@ -32,7 +32,9 @@ internal sealed partial class ConfigWindow
     private byte[]? mySecret;
     private bool myKeyFailed;
 
-    private bool Locked(ControlAreas area) => ControlCodes.Locked(cfg, area);
+    /// A profile being edited is the player's own, whatever is locked;
+    /// switching to it is what leaves locked parts alone.
+    private bool Locked(ControlAreas area) => editing == null && ControlCodes.Locked(own, area);
 
     /// Greys out what follows while the controller owns `area`. Pair with
     /// EndLock(true) when it returned true.
@@ -132,9 +134,24 @@ internal sealed partial class ConfigWindow
             ImGui.SameLine();
             Help("Their key's fingerprint. It should match the one their Control tab shows for their key.");
 
+            if (c.Until > 0)
+            {
+                var left = DateTimeOffset.FromUnixTimeMilliseconds(c.Until) - DateTimeOffset.UtcNow;
+                ImGui.TextDisabled($"Their control ends at {DateTimeOffset.FromUnixTimeMilliseconds(c.Until).ToLocalTime():MMM d HH:mm}" +
+                                   (left > TimeSpan.Zero ? $" (in {Duration(left)})." : "."));
+                ImGui.SameLine();
+                Help("The time their last code set. Then everything unlocks by itself, as if you'd pressed " +
+                     "Release. A later code from them sets it again.");
+            }
+
             if (ImGui.Button("Apply code from clipboard"))
             {
-                if (ControlCodes.TryApply(cfg, ImGui.GetClipboardText(), out var note)) Changed();
+                if (ControlCodes.TryApply(cfg, ImGui.GetClipboardText(), out var note))
+                {
+                    live.Applied();
+                    Changed();
+                }
+
                 controlNote = note;
             }
 
@@ -209,6 +226,8 @@ internal sealed partial class ConfigWindow
         Help("Put in every code you make and shown to them. Anything you like; it doesn't have to be " +
              "your character's name.");
 
+        DrawCodeSource();
+
         ImGui.TextUnformatted("Codes set:");
         foreach (var (label, area, about) in AreaOptions)
         {
@@ -223,19 +242,34 @@ internal sealed partial class ConfigWindow
             Tip(about + " Only the parts they let you set are applied.");
         }
 
+        var lasts = Array.IndexOf(DurationMinutes, c.SendMinutes);
+        if (lasts < 0) lasts = 0;
+        ImGui.SetNextItemWidth(160f);
+        if (ImGui.Combo("Control lasts", ref lasts, DurationNames))
+        {
+            c.SendMinutes = DurationMinutes[lasts];
+            Changed();
+        }
+
+        ImGui.SameLine();
+        Help("How long control lasts from each code you send. When it's up, their settings unlock by " +
+             "themselves, as if they'd released. Each code sets it again, so sending another extends " +
+             "it. They can always release earlier.");
+
         if (c.Send == ControlAreas.None) ImGui.BeginDisabled();
         if (ImGui.Button("Copy control code"))
         {
-            ImGui.SetClipboardText(ControlCodes.Create(key, c.MyName, c.Send, cfg,
-                                                       DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
-            sendNote = "Copied a control code with your settings. Send it to them; they apply it in their Control tab.";
+            var issued = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            ImGui.SetClipboardText(live.MakeCode(key, issued));
+            if (mySecret != null) live.Sent(issued, mySecret);
+            sendNote = "Copied a control code. Send it to them; they apply it in their Control tab.";
         }
 
         if (c.Send == ControlAreas.None) ImGui.EndDisabled();
         ImGui.SameLine();
-        Help("Codes carry your own current settings for the parts ticked, so set yours up the way you " +
-             "want theirs first. Player overrides are never included. Each code replaces the last one " +
-             "you sent; an older code can't be applied after a newer one.");
+        Help("Codes carry the settings chosen above for the parts ticked. Player overrides are never " +
+             "included. Each code replaces the last one you sent; an older code can't be applied after " +
+             "a newer one.");
 
         if ((c.Send & ControlAreas.Who) != 0 && cfg.NameList.Count > 0 &&
             cfg.Filter is TargetFilter.Whitelist or TargetFilter.Blacklist)
@@ -257,6 +291,7 @@ internal sealed partial class ConfigWindow
             "they follow along as you edit.");
 
         if (live.SendStatus.Length > 0) ImGui.TextDisabled(live.SendStatus);
+        if (live.ReceiptStatus.Length > 0) ImGui.TextDisabled(live.ReceiptStatus);
         if (sendNote.Length > 0) ImGui.TextWrapped(sendNote);
 
         ImGui.Spacing();
@@ -291,6 +326,18 @@ internal sealed partial class ConfigWindow
              "applies it as if you'd pasted it. The relay can't read codes or tell who you are, but like " +
              "any server it sees your IP address when you check.");
 
+        if (ImGui.Checkbox("Tell them when I've applied a code", ref c.Receipts)) Changed();
+        ImGui.SameLine();
+        Help("Sends a receipt back through the relay each time you apply one of their codes, pasted or " +
+             "live, so they know it worked. It tells them when you were online. Off by default.");
+        if (c.Receipts)
+        {
+            ImGui.SetNextItemWidth(200f);
+            if (ImGui.InputTextWithHint("Name on receipts", "None", ref c.ReceiptName, 32)) Changed();
+            Tip("Shown to them with each receipt, so they can tell who it's from if they control " +
+                "several people. Anything you like.");
+        }
+
         if (!c.Live) return;
 
         if (ImGui.SliderInt("Check every (seconds)", ref c.PollSeconds, LiveControl.MinPollSeconds, LiveControl.MaxPollSeconds))
@@ -310,6 +357,58 @@ internal sealed partial class ConfigWindow
         ImGui.TextDisabled(live.PollStatus.Length > 0 ? $"{live.PollStatus} ({ago})" : ago);
         ImGui.SameLine();
         if (ImGui.SmallButton("Check now")) live.CheckNow();
+    }
+
+    private static readonly int[] DurationMinutes = { 0, 30, 60, 120, 240, 480, 1440, 10080 };
+    private static readonly string[] DurationNames =
+        { "Until released", "30 minutes", "1 hour", "2 hours", "4 hours", "8 hours", "1 day", "1 week" };
+
+    private static string Duration(TimeSpan t)
+        => t.TotalDays >= 1 ? $"{(int)t.TotalDays}d {t.Hours}h"
+         : t.TotalHours >= 1 ? $"{(int)t.TotalHours}h {t.Minutes}m"
+         : $"{Math.Max(1, (int)Math.Ceiling(t.TotalMinutes))}m";
+
+    /// Codes from these settings or from a profile, which can then be set
+    /// up for them without changing your own.
+    private void DrawCodeSource()
+    {
+        var c = own.Control;
+        var from = Profiles.Find(own, c.SendProfile);
+        ImGui.SetNextItemWidth(220f);
+        if (ImGui.BeginCombo("Codes carry", from?.Name ?? "My settings"))
+        {
+            if (ImGui.Selectable("My settings", from == null))
+            {
+                c.SendProfile = Guid.Empty;
+                Changed();
+            }
+
+            foreach (var p in own.Profiles)
+            {
+                ImGui.PushID(p.Id.ToString());
+                if (ImGui.Selectable(p.Name, from == p))
+                {
+                    c.SendProfile = p.Id;
+                    Changed();
+                }
+
+                ImGui.PopID();
+            }
+
+            ImGui.EndCombo();
+        }
+
+        ImGui.SameLine();
+        if (from != null)
+        {
+            if (ImGui.Button("Edit##codeprofile")) StartEditing(from);
+            Tip("Opens this profile in the Who, Regions and Looks tabs, so you can set up theirs without " +
+                "changing your own. With \"Send when my settings change\", edits go out as you make them.");
+            ImGui.SameLine();
+        }
+
+        Help("What your codes set their settings to: your own, or a profile from Tools > Profiles. " +
+             "A profile lets you give them a different setup from yours.");
     }
 
     private void DrawRelay()

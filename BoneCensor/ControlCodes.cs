@@ -53,26 +53,17 @@ internal static class ControlCodes
     private const int MaxNames = 256;
     private const int MaxHistory = 20;
 
-    internal sealed class WhoSettings
-    {
-        public TargetFilter Filter;
-        public List<string> NameList = new();
-        public bool PlayersOnly;
-        public RaceMask Races;
-        public GenderFilter Gender;
-        public byte MinBust;
-        public bool SkipUnknownRace;
-        public bool FailSafeFullBody;
-        public bool DisableInCutscene;
-        public bool DisableInGpose;
-    }
-
     internal sealed class Payload
     {
         public int V = 1;
         public string From = string.Empty;
         public long Issued;
         public ControlAreas Areas;
+
+        /// When control ends (Unix ms), or 0 for when it's released. Each
+        /// code applied sets it again.
+        public long Until;
+
         public WhoSettings? Who;
         public List<CensorRule> Rules = new();
         public List<CensorStyle> Styles = new();
@@ -170,24 +161,18 @@ internal static class ControlCodes
     // ---- codes ----
 
     /// A control code setting `areas` of the player's settings to these.
-    public static string Create(Ed25519PrivateKeyParameters key, string from, ControlAreas areas, Configuration cfg, long issued)
+    /// A control code setting `areas` of the player's settings to those in
+    /// `cfg`, with control ending at `until` (Unix ms), or 0 for never.
+    public static string Create(Ed25519PrivateKeyParameters key, string from, ControlAreas areas, Configuration cfg,
+                                long issued, long until = 0)
     {
-        var p = new Payload { From = StyleShare.Clip(from.Trim(), 32), Issued = issued, Areas = areas & ControlAreas.All };
+        var p = new Payload
+        {
+            From = StyleShare.Clip(from.Trim(), 32), Issued = issued, Areas = areas & ControlAreas.All,
+            Until = Math.Max(0, until),
+        };
 
-        if ((areas & ControlAreas.Who) != 0)
-            p.Who = new WhoSettings
-            {
-                Filter = cfg.Filter,
-                NameList = new List<string>(cfg.NameList),
-                PlayersOnly = cfg.PlayersOnly,
-                Races = cfg.Races,
-                Gender = cfg.Gender,
-                MinBust = cfg.MinBust,
-                SkipUnknownRace = cfg.SkipUnknownRace,
-                FailSafeFullBody = cfg.FailSafeFullBody,
-                DisableInCutscene = cfg.DisableInCutscene,
-                DisableInGpose = cfg.DisableInGpose,
-            };
+        if ((areas & ControlAreas.Who) != 0) p.Who = WhoSettings.From(cfg);
 
         if ((areas & (ControlAreas.Regions | ControlAreas.Looks)) != 0)
         {
@@ -335,6 +320,7 @@ internal static class ControlCodes
             From = StyleShare.Clip(p.From ?? string.Empty, 32),
             Issued = p.Issued,
             Areas = p.Areas & ControlAreas.All,
+            Until = Math.Max(0, p.Until),
         };
 
         if ((clean.Areas & ControlAreas.Who) != 0 && p.Who is { } w)
@@ -381,16 +367,7 @@ internal static class ControlCodes
 
         if ((areas & ControlAreas.Who) != 0 && p.Who is { } w)
         {
-            cfg.Filter = w.Filter;
-            cfg.NameList = new List<string>(w.NameList);
-            cfg.PlayersOnly = w.PlayersOnly;
-            cfg.Races = w.Races;
-            cfg.Gender = w.Gender;
-            cfg.MinBust = w.MinBust;
-            cfg.SkipUnknownRace = w.SkipUnknownRace;
-            cfg.FailSafeFullBody = w.FailSafeFullBody;
-            cfg.DisableInCutscene = w.DisableInCutscene;
-            cfg.DisableInGpose = w.DisableInGpose;
+            w.ApplyTo(cfg);
             done.Add("who is censored");
         }
 
@@ -464,9 +441,20 @@ internal static class ControlCodes
 
     public static bool Paired(Configuration cfg) => cfg.Control.ControllerKey.Length > 0;
 
-    /// Whether the controller owns `area` right now.
+    /// Whether the controller owns `area` right now. Nothing is locked once
+    /// the end time a code set has passed, even before Expire releases it.
     public static bool Locked(Configuration cfg, ControlAreas area)
-        => Paired(cfg) && (cfg.Control.Locked & area) != 0;
+        => Paired(cfg) && (cfg.Control.Locked & area) != 0 &&
+           (cfg.Control.Until == 0 || DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < cfg.Control.Until);
+
+    /// Releases the player when the end time their controller set has
+    /// passed. True when it did.
+    public static bool Expire(Configuration cfg, long nowMs)
+    {
+        if (!Paired(cfg) || cfg.Control.Until == 0 || nowMs < cfg.Control.Until) return false;
+        Release(cfg, $"Control by {Who(cfg)} ended: the time they set is up");
+        return true;
+    }
 
     public static void Pair(Configuration cfg, string key, string secret, string name)
     {
@@ -475,16 +463,18 @@ internal static class ControlCodes
         c.ControllerSecret = secret;
         c.ControllerName = StyleShare.Clip(name.Trim(), 32);
         c.LastIssued = 0;
+        c.Until = 0;
         Log(cfg, $"Paired with {Who(cfg)} ({Fingerprint(key)})");
     }
 
     /// Ends the pairing and unlocks everything. Always possible, without
     /// the controller.
-    public static void Release(Configuration cfg)
+    public static void Release(Configuration cfg, string? why = null)
     {
         if (!Paired(cfg)) return;
-        Log(cfg, $"Released from {Who(cfg)}");
+        Log(cfg, why ?? $"Released from {Who(cfg)}");
         var c = cfg.Control;
+        c.Until = 0;
         c.ControllerKey = string.Empty;
         c.ControllerSecret = string.Empty;
         c.ControllerName = string.Empty;
@@ -502,10 +492,12 @@ internal static class ControlCodes
         }
 
         c.LastIssued = p.Issued;
+        c.Until = p.Until;
         if (p.From.Length > 0) c.ControllerName = p.From;
         var what = Apply(cfg, p);
-        Log(cfg, $"{Who(cfg)} set {what}");
-        note = $"Applied: {what}.";
+        var ends = p.Until == 0 ? "" : $", until {DateTimeOffset.FromUnixTimeMilliseconds(p.Until).ToLocalTime():MMM d HH:mm}";
+        Log(cfg, $"{Who(cfg)} set {what}{ends}");
+        note = $"Applied: {what}{ends}.";
         return true;
     }
 
@@ -548,6 +540,16 @@ public class ControlSettings
     /// Issued time (Unix ms) of the last code applied; older ones are refused.
     public long LastIssued;
 
+    /// When control ends (Unix ms), as the last code applied set it; 0 =
+    /// when released.
+    public long Until;
+
+    /// Tell the controller, through the relay, when a code has been applied.
+    public bool Receipts = false;
+
+    /// The name receipts carry. Empty = none.
+    public string ReceiptName = string.Empty;
+
     public List<ControlEvent> History = new();
 
     // ---- controlling someone ----
@@ -561,6 +563,12 @@ public class ControlSettings
     /// Send a live code by itself a few seconds after these settings change.
     public bool AutoSend = false;
 
+    /// What codes carry: these settings (empty), or a profile's by Id.
+    public Guid SendProfile = Guid.Empty;
+
+    /// How long control lasts from each code, in minutes; 0 = until released.
+    public int SendMinutes = 0;
+
     // ---- both ----
 
     /// The relay live codes go through. Empty = none, so no live control.
@@ -573,4 +581,48 @@ public class ControlEvent
     /// Unix seconds, UTC.
     public long At;
     public string What = string.Empty;
+}
+
+/// Who is censored and when: what ControlAreas.Who covers.
+[Serializable]
+public class WhoSettings
+{
+    public TargetFilter Filter;
+    public List<string> NameList = new();
+    public bool PlayersOnly;
+    public RaceMask Races;
+    public GenderFilter Gender;
+    public byte MinBust;
+    public bool SkipUnknownRace;
+    public bool FailSafeFullBody;
+    public bool DisableInCutscene;
+    public bool DisableInGpose;
+
+    public static WhoSettings From(Configuration cfg) => new()
+    {
+        Filter = cfg.Filter,
+        NameList = new List<string>(cfg.NameList),
+        PlayersOnly = cfg.PlayersOnly,
+        Races = cfg.Races,
+        Gender = cfg.Gender,
+        MinBust = cfg.MinBust,
+        SkipUnknownRace = cfg.SkipUnknownRace,
+        FailSafeFullBody = cfg.FailSafeFullBody,
+        DisableInCutscene = cfg.DisableInCutscene,
+        DisableInGpose = cfg.DisableInGpose,
+    };
+
+    public void ApplyTo(Configuration cfg)
+    {
+        cfg.Filter = Filter;
+        cfg.NameList = new List<string>(NameList);
+        cfg.PlayersOnly = PlayersOnly;
+        cfg.Races = Races;
+        cfg.Gender = Gender;
+        cfg.MinBust = MinBust;
+        cfg.SkipUnknownRace = SkipUnknownRace;
+        cfg.FailSafeFullBody = FailSafeFullBody;
+        cfg.DisableInCutscene = DisableInCutscene;
+        cfg.DisableInGpose = DisableInGpose;
+    }
 }

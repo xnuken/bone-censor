@@ -50,19 +50,19 @@ internal sealed partial class ConfigWindow
         EndLock(locked);
         Heading("Range");
 
-        if (ImGui.SliderFloat("Max distance (m)", ref cfg.MaxDistance, 2f, 60f)) Changed();
+        if (ImGui.SliderFloat("Max distance (m)", ref own.MaxDistance, 2f, 60f)) Changed();
         ImGui.SameLine();
         Help("Characters further than this from you aren't censored. Lower it to save frame time " +
              "in crowds.");
 
         if (Advanced)
         {
-            if (ImGui.SliderInt("Max regions per frame", ref cfg.MaxRegionsPerFrame, 4, 256)) Changed();
+            if (ImGui.SliderInt("Max regions per frame", ref own.MaxRegionsPerFrame, 4, 256)) Changed();
             ImGui.SameLine();
             Help("Hard cap on the pieces drawn per frame, so crowds can't stall the game. Tools > Debug " +
                  "shows how often it's reached.");
 
-            if (ImGui.Checkbox("Cover characters past the cap", ref cfg.CoverPastCap)) Changed();
+            if (ImGui.Checkbox("Cover characters past the cap", ref own.CoverPastCap)) Changed();
             ImGui.SameLine();
             Help("When the cap is reached, characters it left out (or only partly drew) get one plain " +
                  "blur over their whole body instead of their regions. It doesn't count against the cap " +
@@ -88,7 +88,7 @@ internal sealed partial class ConfigWindow
 
         Heading("Server info bar");
 
-        if (ImGui.Checkbox("Show on/off in the server info bar", ref cfg.ShowInStatusBar)) Changed();
+        if (ImGui.Checkbox("Show on/off in the server info bar", ref own.ShowInStatusBar)) Changed();
         ImGui.SameLine();
         Help("Adds \"Censor: on\" to the bar at the top right of the screen. Left-click it to turn " +
              "censoring on or off, right-click it for these settings. Its tooltip shows what " +

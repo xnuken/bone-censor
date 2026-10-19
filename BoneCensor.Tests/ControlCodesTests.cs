@@ -128,6 +128,42 @@ public class ControlCodesTests
     }
 
     [Fact]
+    public void ControlEndsWhenTheTimeACodeSetIsUp()
+    {
+        var key = ControlCodes.NewKey();
+        var mine = Configuration.Default();
+        ControlCodes.TryReadKey(ControlCodes.KeyCode(key), out var pub, out _, out _);
+        ControlCodes.Pair(mine, pub, string.Empty, string.Empty);
+
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var code = ControlCodes.Create(key, "", ControlAreas.Who, Controller(), now, now + 60_000);
+        Assert.True(ControlCodes.TryApply(mine, code, out var note), note);
+
+        Assert.Equal(now + 60_000, mine.Control.Until);
+        Assert.True(ControlCodes.Locked(mine, ControlAreas.Who));
+        Assert.False(ControlCodes.Expire(mine, now + 30_000));
+        Assert.True(ControlCodes.Expire(mine, now + 60_000));
+        Assert.False(ControlCodes.Paired(mine));
+        Assert.Equal(0, mine.Control.Until);
+        Assert.Contains("time they set is up", mine.Control.History[^1].What);
+    }
+
+    [Fact]
+    public void ALaterCodeWithoutATimeLimitClearsIt()
+    {
+        var key = ControlCodes.NewKey();
+        var mine = Configuration.Default();
+        ControlCodes.TryReadKey(ControlCodes.KeyCode(key), out var pub, out _, out _);
+        ControlCodes.Pair(mine, pub, string.Empty, string.Empty);
+
+        ControlCodes.TryApply(mine, ControlCodes.Create(key, "", ControlAreas.Who, Controller(), 1000, 5000), out _);
+        ControlCodes.TryApply(mine, ControlCodes.Create(key, "", ControlAreas.Who, Controller(), 2000), out _);
+
+        Assert.Equal(0, mine.Control.Until);
+        Assert.False(ControlCodes.Expire(mine, long.MaxValue));
+    }
+
+    [Fact]
     public void ReleaseUnlocksAndStopsCodesWorking()
     {
         var (mine, code) = Paired(ControlAreas.All, ControlAreas.Who);

@@ -33,6 +33,26 @@ public class LiveControlTests
     }
 
     [Fact]
+    public void ReceiptsUseTheirOwnMailboxAndKeys()
+    {
+        var secret = LiveControl.NewSecret();
+        Assert.NotEqual(LiveControl.BoxId(secret), LiveControl.BoxId(secret, Channel.Receipts));
+
+        var receipt = LiveControl.Seal(secret, "applied", Channel.Receipts);
+        Assert.Equal("applied", LiveControl.Open(secret, receipt, Channel.Receipts));
+        Assert.Throws<InvalidCipherTextException>(() => LiveControl.Open(secret, receipt));
+    }
+
+    [Fact]
+    public void FailedChecksWaitLongerUpToFiveMinutes()
+    {
+        Assert.Equal(10, LiveControl.Backoff(5, 1));
+        Assert.Equal(40, LiveControl.Backoff(5, 3));
+        Assert.Equal(300, LiveControl.Backoff(5, 10));
+        Assert.Equal(300, LiveControl.Backoff(60, 1000));
+    }
+
+    [Fact]
     public void ALiveKeyCodeCarriesItsSecret()
     {
         var key = ControlCodes.NewKey();
@@ -60,12 +80,18 @@ public class LiveControlTests
 
         var first = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         await LiveControl.Put(relay, secret, "BCCTRL1:first", first, CancellationToken.None);
-        Assert.Equal("BCCTRL1:first", await LiveControl.Fetch(relay, secret, 0, CancellationToken.None));
+        Assert.Equal("BCCTRL1:first", (await LiveControl.Fetch(relay, secret, 0, CancellationToken.None))?.Text);
         Assert.Null(await LiveControl.Fetch(relay, secret, first, CancellationToken.None));
 
         await Assert.ThrowsAsync<System.Net.Http.HttpRequestException>(
             () => LiveControl.Put(relay, secret, "BCCTRL1:older", first - 1, CancellationToken.None));
         await LiveControl.Put(relay, secret, "BCCTRL1:second", first + 1, CancellationToken.None);
-        Assert.Equal("BCCTRL1:second", await LiveControl.Fetch(relay, secret, 0, CancellationToken.None));
+        Assert.Equal("BCCTRL1:second", (await LiveControl.Fetch(relay, secret, 0, CancellationToken.None))?.Text);
+
+        // Receipts have a mailbox of their own.
+        Assert.Null(await LiveControl.Fetch(relay, secret, 0, CancellationToken.None, Channel.Receipts));
+        await LiveControl.Put(relay, secret, "receipt", first + 2, CancellationToken.None, Channel.Receipts);
+        Assert.Equal("receipt", (await LiveControl.Fetch(relay, secret, 0, CancellationToken.None, Channel.Receipts))?.Text);
+        Assert.Equal("BCCTRL1:second", (await LiveControl.Fetch(relay, secret, 0, CancellationToken.None))?.Text);
     }
 }

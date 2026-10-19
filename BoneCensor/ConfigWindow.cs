@@ -12,7 +12,12 @@ namespace BoneCensor;
 
 internal sealed partial class ConfigWindow : Window
 {
-    private readonly Configuration cfg;
+    // What the tabs edit: the settings themselves (own), or while a profile
+    // is being edited, a copy holding that profile, so editing it doesn't
+    // change what's censored now.
+    private readonly Configuration own;
+    private Configuration cfg;
+    private Profile? editing;
     private readonly Occlusion occlusion;
     private readonly MeshCover meshCover;
     private readonly EffectPainter painter;
@@ -72,7 +77,7 @@ internal sealed partial class ConfigWindow : Window
                         FrameCost cost, CensorRenderer renderer, LiveControl live)
         : base("BoneCensor###bonecensor")
     {
-        this.cfg = cfg;
+        own = this.cfg = cfg;
         this.occlusion = occlusion;
         this.meshCover = meshCover;
         this.painter = painter;
@@ -92,6 +97,8 @@ internal sealed partial class ConfigWindow : Window
 
         DrawTopBar();
 
+        if (editing != null) DrawEditingBar();
+
         if (ImGui.BeginTabBar("##tabs"))
         {
             DrawTabs();
@@ -109,6 +116,7 @@ internal sealed partial class ConfigWindow : Window
 
     public override void OnClose()
     {
+        StopEditing();
         pickRule = null;
         fileDialog.Reset();
         packAsk = null;
@@ -122,19 +130,26 @@ internal sealed partial class ConfigWindow : Window
     {
         if (!dirty) return;
         dirty = false;
-        cfg.Save();
-        live.SettingsChanged(MyKey(make: false), mySecret);
+        if (editing != null) Profiles.Store(editing, cfg);
+        own.Save();
+
+        // Codes come from the settings or a profile; only a change to the
+        // one they come from needs sending.
+        if (own.Control.SendProfile == (editing?.Id ?? Guid.Empty))
+            live.SettingsChanged(MyKey(make: false), mySecret);
     }
 
     /// On/off, what censoring is doing right now, and the Advanced switch.
     private void DrawTopBar()
     {
-        if (ImGui.Checkbox("Enabled", ref cfg.Enabled)) Changed();
+        if (ImGui.Checkbox("Enabled", ref own.Enabled)) Changed();
         Tip("Turns all censoring on or off. The server info bar entry does the same.");
 
         ImGui.SameLine();
         var (status, colour) = Status();
         ImGui.TextColored(colour, status);
+
+        DrawProfileSwitch();
 
         // The Advanced switch sits at the right edge.
         const string Label = "Advanced settings";
@@ -142,7 +157,7 @@ internal sealed partial class ConfigWindow : Window
         var width = ImGui.GetFrameHeight() + style.ItemInnerSpacing.X + ImGui.CalcTextSize(Label).X;
         var right = ImGui.GetWindowContentRegionMax().X - width;
         if (right > ImGui.GetCursorPosX() + style.ItemSpacing.X) ImGui.SameLine(right);
-        if (ImGui.Checkbox(Label, ref cfg.ShowAdvanced)) Changed();
+        if (ImGui.Checkbox(Label, ref own.ShowAdvanced)) Changed();
         Tip("Shows the settings most setups never need: offset spaces and mirroring, mesh cover and " +
             "occlusion tuning, auto-fit tuning and logging. Hidden settings keep working as set.");
 
@@ -152,11 +167,11 @@ internal sealed partial class ConfigWindow : Window
     private (string Text, Vector4 Colour) Status()
     {
         var grey = ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled];
-        if (!cfg.Enabled) return ("Off", grey);
+        if (!own.Enabled) return ("Off", grey);
 
         var paused = renderer.Paused;
         if (paused.Length > 0) return ($"Paused: {paused}", new Vector4(1f, 0.8f, 0.35f, 1f));
-        if (!cfg.Rules.Exists(r => r.Enabled)) return ("No regions are turned on", new Vector4(1f, 0.8f, 0.35f, 1f));
+        if (!own.Rules.Exists(r => r.Enabled)) return ("No regions are turned on", new Vector4(1f, 0.8f, 0.35f, 1f));
 
         var s = cost.Last;
         if (s.Frames == 0) return ("Waiting for the game...", grey);
@@ -171,6 +186,20 @@ internal sealed partial class ConfigWindow : Window
 
     private void DrawTabs()
     {
+        // A profile has only these parts.
+        if (editing != null)
+        {
+            Tab("Who", () =>
+            {
+                DrawTargets();
+                Heading("Bodies");
+                DrawBodies();
+            });
+            Tab("Regions", DrawRules);
+            Tab("Looks", DrawStyle);
+            return;
+        }
+
         Tab("Who", () =>
         {
             LockBanner(ControlAreas.Who, "Who is censored");
@@ -184,7 +213,7 @@ internal sealed partial class ConfigWindow : Window
         Tab("Looks", DrawStyle);
         Tab("Accuracy", () => SubTabs("##accuracy", ("Mesh cover", DrawCoverage), ("Occlusion", DrawOcclusion)));
         Tab("Control", DrawControl);
-        Tab("Tools", () => SubTabs("##tools", ("Bones", DrawBoneBrowser), ("Debug", DrawDebug)));
+        Tab("Tools", () => SubTabs("##tools", ("Profiles", DrawProfiles), ("Bones", DrawBoneBrowser), ("Debug", DrawDebug)));
     }
 
     private void Tab(string name, Action draw)
@@ -228,7 +257,7 @@ internal sealed partial class ConfigWindow : Window
         ImGui.Spacing();
     }
 
-    private bool Advanced => cfg.ShowAdvanced;
+    private bool Advanced => own.ShowAdvanced;
 
     /// Says that a section has more settings behind the Advanced switch.
     private void MoreInAdvanced()
