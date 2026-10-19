@@ -145,8 +145,8 @@ public class Configuration : IPluginConfiguration
     /// ShouldCensor uses List.Contains, so matching is case sensitive.
     public List<string> NameList = new();
 
-    /// Only censor player characters; NPCs (battle, event and cutscene
-    /// actors) are skipped before the filter above runs.
+    /// Only censor player characters, and the copies of them cutscenes and
+    /// group pose use; NPCs are skipped before the filter above runs.
     public bool PlayersOnly = true;
 
     // ================= performance =================

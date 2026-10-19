@@ -28,13 +28,15 @@ internal sealed partial class ConfigWindow
 
         ImGui.SameLine();
         Help("Everyone: every character in range, you included. Everyone but me: the same without " +
-             "you. Whitelist: only the names listed below. Blacklist: everyone except the names " +
-             "listed below, you included unless your name is listed.");
+             "you, or your copies in cutscenes and group pose. Whitelist: only the names listed " +
+             "below. Blacklist: everyone except the names listed below, you included unless your " +
+             "name is listed.");
 
         if (ImGui.Checkbox("Players only (skip NPCs)", ref cfg.PlayersOnly)) Changed();
         ImGui.SameLine();
-        Help("Leaves NPCs, enemies and cutscene actors alone. The filter above still decides which " +
-             "players are censored.");
+        Help("Leaves NPCs and enemies alone. The copies of players the game uses in cutscenes and " +
+             "group pose still count as those players, matched by name and appearance. The filter " +
+             "above still decides which players are censored.");
 
         if (cfg.Filter is TargetFilter.Whitelist or TargetFilter.Blacklist)
             DrawNameList();

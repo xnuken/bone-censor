@@ -18,6 +18,7 @@ internal sealed class CensorRenderer
     private readonly List<Blob> blobs = new(16);
     private readonly Dictionary<string, BoneXf> bones = new(256, StringComparer.Ordinal);
     private readonly FrameCost cost;
+    private readonly PlayerCopies copies = new();
     private int budget;
 
     // Set when the region cap stopped a character's regions partway.
@@ -74,6 +75,7 @@ internal sealed class CensorRenderer
         // Background list: over the game, under every ImGui window.
         var dl = ImGui.GetBackgroundDrawList();
         budget = cfg.MaxRegionsPerFrame;
+        copies.BeginFrame(me);
         occlusion.BeginFrame();                                   // occlusion hook 1
         meshCover.BeginFrame();
 
@@ -92,7 +94,9 @@ internal sealed class CensorRenderer
             if (obj is not ICharacter chr) continue;
             if (chr.ObjectKind is not (ObjectKind.Pc or ObjectKind.BattleNpc
                                        or ObjectKind.EventNpc or ObjectKind.Cutscene)) continue;
-            if (cfg.PlayersOnly && chr.ObjectKind != ObjectKind.Pc) continue;
+            // A cutscene or group pose copy of a player counts as that player.
+            var player = cfg.PlayersOnly || anyPlayerOverrides ? copies.PlayerFor(chr) : null;
+            if (cfg.PlayersOnly && player == null) continue;
             if (!ShouldCensor(chr, me.GameObjectId)) continue;
 
             var traits = CharacterTraits.Read(chr);
@@ -116,7 +120,7 @@ internal sealed class CensorRenderer
             cost.Characters++;
             var yawFwd = new Vector3(MathF.Sin(chr.Rotation), 0f, MathF.Cos(chr.Rotation));
             var frame  = BodyFrame.Build(bones, yawFwd);
-            var who    = anyPlayerOverrides ? NameCache.Key(chr) : null;
+            var who    = anyPlayerOverrides ? NameCache.Key(player ?? chr) : null;
             var actor  = useMesh ? meshCover.Actor(chr) : null;
             cutShort = false;
 
@@ -243,7 +247,7 @@ internal sealed class CensorRenderer
         return cfg.Filter switch
         {
             TargetFilter.Everyone      => true,
-            TargetFilter.EveryoneButMe => chr.GameObjectId != myId,
+            TargetFilter.EveryoneButMe => !copies.IsMe(chr, myId),
             TargetFilter.Whitelist     => cfg.NameList.Contains(NameCache.Name(chr)),
             TargetFilter.Blacklist     => !cfg.NameList.Contains(NameCache.Name(chr)),
             _ => false,
