@@ -37,6 +37,8 @@ internal sealed partial class ConfigWindow
              "Raise it if edges of the area show; lower it if the cover spreads too far.");
 
         if (ImGui.SliderFloat("Cover padding (m)", ref cfg.MeshCoverPadding, 0f, 0.06f)) Changed();
+        ImGui.SameLine();
+        Help("Extra margin around the skin the cover finds, in metres.");
 
         ImGui.Separator();
 
@@ -104,6 +106,11 @@ internal sealed partial class ConfigWindow
             Changed();
         }
 
+        ImGui.SameLine();
+        Help("Skips drawing regions you couldn't see anyway. Facing: regions turned away from the " +
+             "camera. Walls: regions behind world geometry. Characters: regions behind other " +
+             "characters (never you). Off draws every region.");
+
         ImGui.Separator();
 
         // ---- camera health, the single most useful readout here ----
@@ -130,8 +137,10 @@ internal sealed partial class ConfigWindow
         ImGui.TextDisabled($"attempts {CameraInfo.Attempts}, successes {CameraInfo.Successes}");
 
         if (ImGui.Button("Recalibrate camera")) CameraInfo.Recalibrate();
+        Tip("Looks for the game camera again. Try it if the camera shows as not calibrated.");
         ImGui.SameLine();
         if (ImGui.Button("Log full diagnostics")) occlusion.Diagnose();
+        Tip("Writes the camera and occlusion state to the Dalamud log (/xllog).");
 
         ImGui.Separator();
 
@@ -159,7 +168,8 @@ internal sealed partial class ConfigWindow
 
         if (ImGui.SliderFloat("Backface slack", ref cfg.BackfaceSlack, 0f, 0.5f)) Changed();
         ImGui.SameLine();
-        Help("Higher = censors further past the silhouette edge.");
+        Help("How far a region may turn away from the camera and still be drawn. Higher = " +
+             "censors further past the silhouette edge.");
 
         if (ImGui.SliderInt("Hide after N frames", ref cfg.HideAfterFrames, 1, 30)) Changed();
         ImGui.SameLine();
@@ -168,7 +178,13 @@ internal sealed partial class ConfigWindow
         if (cfg.Occlusion >= OcclusionMode.BackfaceAndWorld)
         {
             if (ImGui.SliderFloat("Ray epsilon (m)", ref cfg.RayEpsilon, 0.05f, 1f)) Changed();
+            ImGui.SameLine();
+            Help("Wall rays stop this far short of the region, so the character's own collision " +
+                 "doesn't count as a wall in front of them.");
             if (ImGui.SliderInt("Rays per frame", ref cfg.RaysPerFrame, 0, 200)) Changed();
+            ImGui.SameLine();
+            Help("Most wall checks per frame, up to five per region. Regions left once they run " +
+                 "out are drawn, to be safe. 0 = no wall checks.");
             if (ImGui.InputInt("Layer mask", ref cfg.RayLayerMask)) Changed();
             ImGui.SameLine();
             Help("Try 2147483647 if walls are not blocking.");
@@ -189,18 +205,25 @@ internal sealed partial class ConfigWindow
 
         if (ImGui.Checkbox("On-screen markers", ref cfg.DebugMarkers)) Changed();
         ImGui.SameLine();
-        Help("Yellow = raw bone, green = offset point, red line = body forward. " +
+        Help("Yellow = raw bone, green = offset point, blue line = body forward. " +
              "The ring around the offset point is green when drawn, red when suppressed.");
 
         if (ImGui.Checkbox("Show occlusion verdict next to markers", ref cfg.DebugShowReasonText))
             Changed();
+        ImGui.SameLine();
+        Help("Writes why each region was drawn or hidden next to its marker. The legend below " +
+             "explains the words.");
 
         ImGui.Separator();
 
         if (ImGui.Checkbox("Periodic summary in the log", ref cfg.DebugLogging)) Changed();
+        ImGui.SameLine();
+        Help("Writes a one-line occlusion summary to the Dalamud log every interval.");
         if (cfg.DebugLogging)
         {
             if (ImGui.SliderFloat("Interval (s)", ref cfg.DebugLogInterval, 0.25f, 30f)) Changed();
+            ImGui.SameLine();
+            Help("Seconds between summary lines.");
         }
 
         if (ImGui.Checkbox("Verbose per-region logging", ref cfg.DebugVerboseOcclusion)) Changed();
@@ -210,10 +233,13 @@ internal sealed partial class ConfigWindow
         ImGui.Separator();
 
         if (ImGui.Button("Log full diagnostics now")) occlusion.Diagnose();
+        Tip("Writes the camera and occlusion state to the Dalamud log.");
         ImGui.SameLine();
         if (ImGui.Button("Camera only")) CameraInfo.Diagnose();
+        Tip("Writes just the camera's state to the Dalamud log.");
         ImGui.SameLine();
         if (ImGui.Button("Recalibrate camera")) CameraInfo.Recalibrate();
+        Tip("Looks for the game camera again.");
 
         ImGui.Separator();
         ImGui.TextWrapped("Output goes to the Dalamud log: /xllog, or " +
@@ -235,6 +261,9 @@ internal sealed partial class ConfigWindow
         ImGui.Separator();
         ImGui.TextUnformatted($"Model geometry cache: {MeshExtents.CacheCount} entries");
         if (ImGui.Button("Clear geometry cache")) MeshExtents.ClearCache();
+        ImGui.SameLine();
+        Help("Forgets the parsed models, so they're read from the game again the next time " +
+             "they're needed. Try it after changing mods.");
 
         if (ImGui.BeginChild("##geocache", new Vector2(0, 140), true))
             foreach (var (path, status) in MeshExtents.CacheEntries())
@@ -249,6 +278,9 @@ internal sealed partial class ConfigWindow
         }
 
         ImGui.Separator();
+        ImGui.TextUnformatted("Auto-fit tuning");
+        ImGui.SameLine();
+        Help("How \"Auto-fit from model\" on the Rules tab measures. The defaults suit most bodies.");
 
         var fs = (int)cfg.FitSource;
         if (ImGui.Combo("Fit source", ref fs, "Auto\0Bone bounding box\0Mesh vertices\0"))
@@ -262,13 +294,33 @@ internal sealed partial class ConfigWindow
              "but not every file decodes.");
 
         if (ImGui.SliderFloat("Box shrink", ref cfg.FitBoxShrink, 0.2f, 1f)) Changed();
+        ImGui.SameLine();
+        Help("A bone box covers everything weighted to the bone, so on big bones like the hips it " +
+             "reaches too far. Boxes are pulled in by this factor.");
         if (ImGui.Checkbox("Fit by skin weights", ref cfg.FitUseWeights)) Changed();
+        ImGui.SameLine();
+        Help("Measures the vertices weighted to the rule's bone. Off: only the spatial fallback " +
+             "below is used, so keep that on.");
         if (ImGui.SliderFloat("Weight threshold", ref cfg.FitWeightThreshold, 0.01f, 1f)) Changed();
+        ImGui.SameLine();
+        Help("How much weight a vertex needs on the bone to be measured.");
         if (ImGui.Checkbox("Spatial fallback", ref cfg.FitSpatialFallback)) Changed();
+        ImGui.SameLine();
+        Help("When too few weighted vertices are found, measure every vertex near the bone instead, " +
+             "within the gather radius.");
         if (ImGui.SliderFloat("Fit gather radius (m)", ref cfg.FitGatherRadius, 0.05f, 0.6f)) Changed();
+        ImGui.SameLine();
+        Help("How far from the bone the spatial search looks.");
         if (ImGui.SliderFloat("Fit cone (deg)", ref cfg.FitConeDegrees, 10f, 80f)) Changed();
+        ImGui.SameLine();
+        Help("Only vertices within this angle of the offset's direction are measured.");
         if (ImGui.SliderFloat("Fit percentile", ref cfg.FitPercentile, 0.5f, 1f)) Changed();
+        ImGui.SameLine();
+        Help("Which measured distance counts as the surface: 0.9 takes the one 90% of vertices " +
+             "fall within, ignoring the farthest 10% as stray.");
         if (ImGui.SliderFloat("Fit padding", ref cfg.FitPadding, 1f, 1.5f)) Changed();
+        ImGui.SameLine();
+        Help("Grows the fitted radius by this factor, for a little margin.");
 
     }
 
@@ -295,6 +347,9 @@ internal sealed partial class ConfigWindow
 
         ImGui.TextDisabled($"Body: {GuessBodyKind(browse)}   ({browse.Count} bones)");
         ImGui.InputText("Filter", ref boneFilter, 64);
+        ImGui.SameLine();
+        Help("Shows only bones whose name contains this. Click a bone to copy its name, for a " +
+             "rule's Bone A or B.");
 
         // Old ImGui.NET: BeginChild(id, size, bool border).
         if (ImGui.BeginChild("##bonelist", new Vector2(0, 320), true))

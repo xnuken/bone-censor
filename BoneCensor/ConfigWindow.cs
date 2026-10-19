@@ -86,7 +86,12 @@ internal sealed partial class ConfigWindow : Window
 
         if (ImGui.Checkbox("Enabled", ref cfg.Enabled)) Changed();
         ImGui.SameLine();
+        Help("Turns all censoring on or off. The server info bar entry does the same.");
+        ImGui.SameLine();
         if (ImGui.Checkbox("Debug markers", ref cfg.DebugMarkers)) Changed();
+        ImGui.SameLine();
+        Help("Draws each region's bone and offset point on screen, to help place rules. The Debug " +
+             "tab explains the colours.");
 
         if (ImGui.BeginTabBar("##tabs"))
         {
@@ -132,6 +137,12 @@ internal sealed partial class ConfigWindow : Window
     private static void Help(string text)
     {
         ImGui.TextDisabled("(?)");
+        Tip(text);
+    }
+
+    /// Tooltip on the item just drawn, for controls too small for a (?).
+    private static void Tip(string text)
+    {
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(text);
     }
 

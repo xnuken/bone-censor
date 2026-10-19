@@ -14,6 +14,24 @@ internal sealed partial class ConfigWindow
     private const string KindNames = "Blur\0Mosaic\0Box\0Bars\0Sticker\0Noise\0Text\0Glitch\0Pixelate\0";
     private static readonly string[] KindLabels = { "Blur", "Mosaic", "Box", "Bars", "Sticker", "Noise", "Text", "Glitch", "Pixelate" };
 
+    /// Hover text for each kind, in KindLabels order.
+    private static readonly string[] KindAbout =
+    {
+        "Blurs the game image behind the region.",
+        "A blur with a grid of cells over it. It looks pixelated but doesn't move real pixels; " +
+        "for that, use Pixelate.",
+        "A solid fill, with an optional outline.",
+        "Stripes across the region, like censor bars.",
+        "An image or animated GIF, or one picked from a folder of them.",
+        "Moving grain, like TV static.",
+        "Captions, written once or repeated as a wall of rows.",
+        "Colour-split bands that jump around. They don't move the real image, so put a blur under " +
+        "this layer.",
+        "Real pixelation: each cell is one colour taken from the game image. Plugin windows aren't " +
+        "captured, so layers under this one don't show through it. Shows a blur until the first " +
+        "frame is captured.",
+    };
+
     // Result of the last copy, paste or import, shown under the buttons.
     private string shareNote = string.Empty;
     private Guid? shareNoteRule;    // null = the Style tab's
@@ -63,10 +81,12 @@ internal sealed partial class ConfigWindow
             {
                 if (ImGui.InputText("Name", ref st.Name, 64)) Changed();
                 if (ImGui.Button("Duplicate")) duplicate = st;
+                Tip("Adds a copy of this style. Rules stay linked to this one.");
                 ImGui.SameLine();
                 if (ImGui.Button("Delete")) delete = st;
                 ImGui.SameLine();
-                Help("Rules using a deleted style go back to the default.");
+                Help("Rules using a deleted style go back to the default. An Undo button appears " +
+                     "at the top.");
                 ImGui.SameLine();
                 CopyButton(st.Name, st.Effects);
                 DrawEffectStack(st.Effects, RegionShape.Circle);
@@ -139,6 +159,10 @@ internal sealed partial class ConfigWindow
             Changed();
         }
 
+        ImGui.SameLine();
+        Help("Adds the style picked on the left to your styles. No rule changes until you link it " +
+             "to the style. Hover a style in the list for what it does.");
+
         if (shareNoteRule == null && shareNote.Length > 0) ImGui.TextWrapped(shareNote);
     }
 
@@ -150,7 +174,9 @@ internal sealed partial class ConfigWindow
 
     private void CopyButton(string name, List<CensorEffect> effects)
     {
-        if (!ImGui.Button("Copy to clipboard")) return;
+        var copy = ImGui.Button("Copy to clipboard");
+        Tip("Copies this style as text, to share it or keep a backup. \"Import from clipboard\" reads it back.");
+        if (!copy) return;
         ImGui.SetClipboardText(StyleShare.Export(name, effects));
         Note($"Copied \"{name}\". Paste it anywhere to share it or keep it as a backup. Sticker layers " +
              "include their file path, which can show your Windows user name.");
@@ -280,17 +306,20 @@ internal sealed partial class ConfigWindow
             ImGui.PushID($"fx{i}");
 
             if (ImGui.Checkbox("##on", ref e.Enabled)) Changed();
+            Tip("Layer on or off. Off layers aren't drawn.");
             ImGui.SameLine();
             var open = ImGui.TreeNode($"{i + 1}. {KindLabels[(int)e.Kind]}###node");
 
             ImGui.SameLine();
             if (i == 0) ImGui.BeginDisabled();
             if (ImGui.ArrowButton("##up", ImGuiDir.Up)) up = i;
+            Tip("Move up: drawn earlier, under the layers below it.");
             if (i == 0) ImGui.EndDisabled();
 
             ImGui.SameLine();
             if (i == stack.Count - 1) ImGui.BeginDisabled();
             if (ImGui.ArrowButton("##down", ImGuiDir.Down)) down = i;
+            Tip("Move down: drawn later, over the layers above it.");
             if (i == stack.Count - 1) ImGui.EndDisabled();
 
             ImGui.SameLine();
@@ -317,6 +346,10 @@ internal sealed partial class ConfigWindow
             stack.Add(CensorEffect.Create((EffectKind)addKind));
             Changed();
         }
+
+        ImGui.SameLine();
+        Help("Adds a layer of the kind picked on the left at the end of the list, so it's drawn " +
+             "over the others.");
 
         if (stack.Count == 0 || !stack.Exists(e => e.Enabled))
             ImGui.TextDisabled("No layers on: regions fall back to a plain blur, so nothing is left uncovered.");

@@ -95,12 +95,24 @@ internal sealed partial class ConfigWindow
 
     private void DrawEffect(CensorEffect e)
     {
-        var kind = (int)e.Kind;
-        if (ImGui.Combo("Kind", ref kind, KindNames))
+        if (ImGui.BeginCombo("Kind", KindLabels[(int)e.Kind]))
         {
-            e.Kind = (EffectKind)kind;
-            Changed();
+            for (var k = 0; k < KindLabels.Length; k++)
+            {
+                if (ImGui.Selectable(KindLabels[k], k == (int)e.Kind))
+                {
+                    e.Kind = (EffectKind)k;
+                    Changed();
+                }
+
+                Tip(KindAbout[k]);
+            }
+
+            ImGui.EndCombo();
         }
+
+        ImGui.SameLine();
+        Help(KindAbout[(int)e.Kind] + "\n\nSwitching kind keeps this layer's other settings.");
 
         if (e.Kind is not (EffectKind.Sticker or EffectKind.Text) || e is { Kind: EffectKind.Text, Wall: true })
         {
@@ -110,6 +122,9 @@ internal sealed partial class ConfigWindow
                 e.Shape = (LayerShape)shape;
                 Changed();
             }
+
+            ImGui.SameLine();
+            Help("\"Same as the region\" uses the rule's Shape. The others give just this layer its own outline.");
 
             if (ImGui.SliderFloat("Layer size", ref e.Size, 0.25f, 2.5f, "%.2fx")) Changed();
             ImGui.SameLine();
@@ -126,7 +141,12 @@ internal sealed partial class ConfigWindow
         {
             case EffectKind.Blur:
                 if (ImGui.SliderFloat("Strength", ref e.BlurStrength, 0.5f, 16f)) Changed();
+                ImGui.SameLine();
+                Help("How blurry. Dalamud's own default is 1.5.");
                 if (ImGui.ColorEdit4("Tint", ref e.Tint)) Changed();
+                ImGui.SameLine();
+                Help("Colour laid over the blur; its alpha sets how strong. A blur can't be faded " +
+                     "out, so this is how to make it lighter or darker.");
                 if (ImGui.SliderFloat("Grain", ref e.Grain, 0f, 1f)) Changed();
                 ImGui.SameLine();
                 Help("Dalamud's built-in grain over the blur, hides banding. Its default is 0.17.");
@@ -134,15 +154,23 @@ internal sealed partial class ConfigWindow
 
             case EffectKind.Mosaic:
                 if (ImGui.SliderFloat("Blur strength", ref e.BlurStrength, 4f, 16f)) Changed();
+                ImGui.SameLine();
+                Help("How blurry the image under the grid is.");
                 if (ImGui.ColorEdit4("Tint", ref e.Tint)) Changed();
+                ImGui.SameLine();
+                Help("Colour laid over the blur; its alpha sets how strong.");
                 if (ImGui.SliderFloat("Cell (px)", ref e.CellSize, 3f, 48f)) Changed();
+                ImGui.SameLine();
+                Help("Size of the grid's cells, in screen pixels.");
                 if (ImGui.SliderFloat("Grid alpha", ref e.GridAlpha, 0f, 1f)) Changed();
                 ImGui.SameLine();
-                Help("A blur with a pixel grid over it. For real blocks of the image underneath, use Pixelate.");
+                Help("How visible the grid lines are. 0 = none.");
                 break;
 
             case EffectKind.Pixelate:
                 if (ImGui.SliderFloat("Cell (px)", ref e.CellSize, 2f, 48f)) Changed();
+                ImGui.SameLine();
+                Help("Size of each block, in screen pixels. Big regions get bigger cells than asked for.");
                 if (ImGui.Checkbox("Smooth", ref e.Smooth)) Changed();
                 ImGui.SameLine();
                 Help("Averages four points of each cell instead of taking one, so hair, lace and other " +
@@ -152,23 +180,20 @@ internal sealed partial class ConfigWindow
                 Help("The cells move and turn with the character instead of staying put on the screen, " +
                      "where they slide over a moving body.");
                 Opacity(e);
-                ImGui.SameLine();
-                Help("Real pixelation of the game image: each cell is one colour taken from the frame. " +
-                     "Big regions get bigger cells than asked for. Plugin windows aren't captured, so " +
-                     "layers under this one don't show through it. Shows a blur until the first frame is captured.");
                 break;
 
             case EffectKind.Box:
-                if (ImGui.ColorEdit4("Colour", ref e.Color)) Changed();
+                Colour(e, "Fill colour");
                 Opacity(e);
-                if (ImGui.SliderFloat("Outline (px)", ref e.OutlineWidth, 0f, 12f)) Changed();
-                if (e.OutlineWidth > 0f && ImGui.ColorEdit4("Outline colour", ref e.OutlineColor)) Changed();
+                Outline(e, 12f);
                 break;
 
             case EffectKind.Bars:
-                if (ImGui.ColorEdit4("Colour", ref e.Color)) Changed();
+                Colour(e, "Colour of the bars");
                 Opacity(e);
                 if (ImGui.SliderInt("Bars", ref e.Count, 1, 12)) Changed();
+                ImGui.SameLine();
+                Help("How many stripes cross the region.");
                 if (ImGui.SliderFloat("Thickness", ref e.Fill, 0.05f, 1f)) Changed();
                 ImGui.SameLine();
                 Help("Share of each bar's slot that is filled. 1 = solid.");
@@ -181,8 +206,10 @@ internal sealed partial class ConfigWindow
                 Help("A PNG, JPG or GIF (animated ones play), or a folder of them: each character then " +
                      "gets one picked from it. When nothing loads, the region is filled with the colour below.");
                 if (ImGui.Button("Pick image...")) PickSticker(e, folder: false);
+                Tip("Choose one PNG, JPG or GIF.");
                 ImGui.SameLine();
                 if (ImGui.Button("Pick folder...")) PickSticker(e, folder: true);
+                Tip("Choose a folder of images; Choose below decides which one shows.");
                 ImGui.SameLine();
                 using (ImRaii.Disabled(importTask != null))
                     if (ImGui.Button("Import .pstp...")) PickPack(e);
@@ -194,9 +221,17 @@ internal sealed partial class ConfigWindow
                 if (e.Path.Length > 0 && !System.IO.File.Exists(e.Path) && !System.IO.Directory.Exists(e.Path))
                     ImGui.TextDisabled("Not found - falls back to the fill colour.");
                 if (ImGui.ColorEdit4("Fill if missing", ref e.Color)) Changed();
+                ImGui.SameLine();
+                Help("Fills the region, fully opaque, whenever there's no image to show: the file is " +
+                     "missing, can't be read, or is still loading. So the region is never left bare.");
                 Opacity(e);
                 if (ImGui.SliderFloat("Size", ref e.Scale, 0.2f, 2f)) Changed();
+                ImGui.SameLine();
+                Help("The sticker's width as a share of the region's width. Above 1 it reaches past " +
+                     "the region.");
                 if (ImGui.Checkbox("Keep proportions", ref e.KeepAspect)) Changed();
+                ImGui.SameLine();
+                Help("Keeps the image's own shape. Off: it's stretched to a square.");
                 Angle(e);
                 if (System.IO.Directory.Exists(e.Path)) Cycle(e, "images in the folder");
                 Sync(e);
@@ -204,12 +239,19 @@ internal sealed partial class ConfigWindow
 
             case EffectKind.Noise:
                 if (ImGui.ColorEdit4("Tint", ref e.Color)) Changed();
+                ImGui.SameLine();
+                Help("Colour the grain is multiplied by. White keeps it as it is.");
                 Opacity(e);
                 if (ImGui.SliderFloat("Grain (px)", ref e.GrainSize, 1f, 12f)) Changed();
+                ImGui.SameLine();
+                Help("Size of each grain dot, in screen pixels. Large regions get coarser grain than " +
+                     "asked for.");
                 if (ImGui.Checkbox("Monochrome", ref e.Monochrome)) Changed();
+                ImGui.SameLine();
+                Help("Grey grain. Off: coloured grain.");
                 if (ImGui.SliderFloat("Updates / s", ref e.Speed, 0f, 60f)) Changed();
                 ImGui.SameLine();
-                Help("0 = still. Large regions get coarser grain than asked for.");
+                Help("How often the grain changes. 0 = still.");
                 Sync(e);
                 break;
 
@@ -229,10 +271,9 @@ internal sealed partial class ConfigWindow
 
                 Cycle(e, e.Wall && !e.WallSameLine ? "line the rows start from" : "lines");
                 Sync(e);
-                if (ImGui.ColorEdit4("Colour", ref e.Color)) Changed();
+                Colour(e, "Colour of the text");
                 Opacity(e);
-                if (ImGui.SliderFloat("Outline (px)", ref e.OutlineWidth, 0f, 6f)) Changed();
-                if (e.OutlineWidth > 0f && ImGui.ColorEdit4("Outline colour", ref e.OutlineColor)) Changed();
+                Outline(e, 6f);
 
                 if (e.Wall)
                 {
@@ -244,11 +285,20 @@ internal sealed partial class ConfigWindow
                     Help("Rows slide sideways, every other row the opposite way. In region widths " +
                          "per second; 0 = still.");
                 }
-                else if (ImGui.SliderFloat("Width", ref e.Scale, 0.2f, 2f)) Changed();
+                else
+                {
+                    if (ImGui.SliderFloat("Width", ref e.Scale, 0.2f, 2f)) Changed();
+                    ImGui.SameLine();
+                    Help("The text's width as a share of the region's width; it's sized to fit. It " +
+                         "never gets taller than most of the region's height, so short lines can " +
+                         "come out narrower.");
+                }
 
                 Angle(e);
 
                 if (ImGui.Checkbox("Shadow", ref e.Shadow)) Changed();
+                ImGui.SameLine();
+                Help("A drop shadow behind the text, to keep it readable on any background.");
                 if (e.Shadow)
                 {
                     if (ImGui.ColorEdit4("Shadow colour", ref e.ShadowColor)) Changed();
@@ -257,17 +307,22 @@ internal sealed partial class ConfigWindow
                     Help("Right and down, as a share of the text's height. It keeps falling the same " +
                          "way on screen when the text turns.");
                     if (ImGui.SliderFloat("Shadow softness", ref e.ShadowSoftness, 0f, 1f, "%.2f")) Changed();
+                    ImGui.SameLine();
+                    Help("0 = a crisp copy of the text, 1 = widely spread.");
                 }
                 break;
 
             case EffectKind.Glitch:
                 Opacity(e);
                 if (ImGui.SliderInt("Bands", ref e.Count, 1, 24)) Changed();
+                ImGui.SameLine();
+                Help("How many bands are drawn at a time.");
                 if (ImGui.SliderFloat("Shift", ref e.Intensity, 0f, 1f)) Changed();
+                ImGui.SameLine();
+                Help("How far the bands can shift sideways. 1 = as far as the region's radius.");
                 if (ImGui.SliderFloat("Updates / s", ref e.Speed, 0f, 60f)) Changed();
                 ImGui.SameLine();
-                Help("Colour-split bands that jump around. They don't move the real image, so put a " +
-                     "blur under this layer.");
+                Help("How often the bands jump to new places. 0 = still.");
                 Sync(e);
                 break;
         }
@@ -288,8 +343,11 @@ internal sealed partial class ConfigWindow
         Help($"How the {what} are chosen. \"Shown\" means the region comes back into view: after being " +
              "hidden behind something, off screen, or out of range.");
 
-        if (e.Cycle is CycleMode.InOrder or CycleMode.Random &&
-            ImGui.SliderFloat("Every", ref e.CycleSeconds, 0.2f, 30f, "%.1f s")) Changed();
+        if (e.Cycle is not (CycleMode.InOrder or CycleMode.Random)) return;
+
+        if (ImGui.SliderFloat("Every", ref e.CycleSeconds, 0.2f, 30f, "%.1f s")) Changed();
+        ImGui.SameLine();
+        Help("How long each pick stays before the next.");
     }
 
     private void Sync(CensorEffect e)
@@ -304,11 +362,30 @@ internal sealed partial class ConfigWindow
     private void Opacity(CensorEffect e)
     {
         if (ImGui.SliderFloat("Opacity", ref e.Opacity, 0f, 1f)) Changed();
+        ImGui.SameLine();
+        Help("Fades the whole layer: 0 = invisible, 1 = solid. Faded layers let what's under them show.");
+    }
+
+    private void Colour(CensorEffect e, string what)
+    {
+        if (ImGui.ColorEdit4("Colour", ref e.Color)) Changed();
+        ImGui.SameLine();
+        Help($"{what}. Its alpha and Opacity both fade it.");
+    }
+
+    private void Outline(CensorEffect e, float max)
+    {
+        if (ImGui.SliderFloat("Outline (px)", ref e.OutlineWidth, 0f, max)) Changed();
+        ImGui.SameLine();
+        Help("A line around the edge, in pixels. 0 = none.");
+        if (e.OutlineWidth > 0f && ImGui.ColorEdit4("Outline colour", ref e.OutlineColor)) Changed();
     }
 
     private void Angle(CensorEffect e)
     {
         if (ImGui.SliderFloat("Angle", ref e.Angle, -180f, 180f, "%.0f deg")) Changed();
+        ImGui.SameLine();
+        Help("Turns the layer, in degrees clockwise.");
         if (ImGui.Checkbox("Follow the body", ref e.FollowBody)) Changed();
         ImGui.SameLine();
         Help("Measure the angle from the character's left-right axis instead of the screen, so it " +

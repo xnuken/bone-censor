@@ -23,6 +23,10 @@ internal sealed partial class ConfigWindow
             Changed();
         }
 
+        ImGui.SameLine();
+        Help("Adds a region, starting on the left chest bone (j_mune_l). Each rule is one region " +
+             "drawn on every character that's censored.");
+
         if (deletedRule is { } dr)
         {
             ImGui.SameLine();
@@ -46,16 +50,26 @@ internal sealed partial class ConfigWindow
             if (ImGui.CollapsingHeader($"{rule.Name}###hdr{ri}"))
             {
                 if (ImGui.Checkbox("Enabled", ref rule.Enabled)) Changed();
+                Tip("Off: this region isn't drawn on anyone.");
                 ImGui.SameLine();
                 if (ImGui.Button("Delete")) deleteAt = ri;
+                Tip("Removes the rule. An Undo button appears at the top of the tab.");
 
                 if (ImGui.InputText("Name", ref rule.Name, 64)) Changed();
+                ImGui.SameLine();
+                Help("Only a label, for this list and the Coverage tab.");
 
                 // ---- placement ----
                 ImGui.Separator();
 
                 if (ImGui.InputText("Bone A", ref rule.BoneA, 64)) Changed();
+                ImGui.SameLine();
+                Help("The skeleton bone the region follows, such as j_mune_l. The Bones tab lists " +
+                     "your target's bones; click one there to copy its name.");
                 if (ImGui.InputText("Bone B (optional, makes a capsule)", ref rule.BoneB, 64)) Changed();
+                ImGui.SameLine();
+                Help("With a second bone, the region stretches from Bone A to it, like a thigh " +
+                     "between hip and knee. Ignored while the rule has a surface anchor.");
 
                 var sp = (int)rule.Space;
                 if (ImGui.Combo("Offset space", ref sp, "World\0Body frame\0Bone local\0"))
@@ -64,8 +78,18 @@ internal sealed partial class ConfigWindow
                     Changed();
                 }
 
+                ImGui.SameLine();
+                Help("World: metres along the world's axes. Body frame: right, up and forward of the " +
+                 "character's torso, in shares of the torso's length, so it scales with their height. " +
+                 "Bone local: metres along the bone's own axes, so it turns with the bone.");
+
                 if (ImGui.DragFloat3("Offset", ref rule.Offset, 0.005f)) Changed();
+                ImGui.SameLine();
+                Help("Moves the region away from Bone A, as X, Y and Z in the offset space above. " +
+                     "Drag a number, or ctrl+click it to type.");
                 if (ImGui.DragFloat("Radius", ref rule.Radius, 0.002f, 0.01f, 1f)) Changed();
+                ImGui.SameLine();
+                Help("How big the region is, in metres.");
 
                 if (Svc.Targets.Target is ICharacter pTgt && PlayerKey.For(pTgt) is { } pk &&
                     rule.Players.ContainsKey(pk))
@@ -77,10 +101,14 @@ internal sealed partial class ConfigWindow
                 Help("Follows the bone's live scale, which already includes Customize+.");
 
                 if (ImGui.Checkbox("Mirror X on _r bones", ref rule.MirrorRight)) Changed();
+                ImGui.SameLine();
+                Help("Flips the offset's X when the bone is a right-side one (its name ends in _r). " +
+                     "Leave it off when left and right are separate rules.");
 
                 if (ImGui.SliderFloat("Bust sensitivity", ref rule.BustSensitivity, 0f, 1f)) Changed();
                 ImGui.SameLine();
-                Help("Scales the offset by the vanilla bust slider. ~0.4 on chest rules, 0 elsewhere.");
+                Help("Grows the offset and radius with the vanilla bust slider above its middle, and " +
+                     "shrinks them below it. ~0.4 on chest rules, 0 elsewhere.");
 
                 ImGui.TextDisabled(rule.Space == OffsetSpace.World
                     ? "World space: Offset is in metres along the world axes, from the bone."
@@ -95,6 +123,10 @@ internal sealed partial class ConfigWindow
                     rule.Shape = (RegionShape)shape;
                     Changed();
                 }
+
+                ImGui.SameLine();
+                Help("The region's outline on screen. Layers are drawn inside it, unless a layer sets " +
+                     "its own shape.");
 
                 DrawRuleStyle(rule);
 
@@ -124,8 +156,8 @@ internal sealed partial class ConfigWindow
                          "space. Stand in a neutral pose. First press parses every equipped model.\n\n" +
                          "If the target has a player override, that is refitted instead; " +
                          "otherwise their race override if there is one. " +
-                         "Switching a rule to bone-local space clears its overrides, since they " +
-                         "were saved in the old space.");
+                         "Switching a rule to bone-local space clears its race overrides, since " +
+                         "they were saved in the old space. Player overrides keep their own space.");
 
                     if (fitRule == rule.Id)
                     {
@@ -157,6 +189,11 @@ internal sealed partial class ConfigWindow
                             Changed();
                         }
 
+                        ImGui.SameLine();
+                        Help("Saves the current Offset as a race override: every character of your " +
+                             "target's race and body type uses it, everyone else keeps the rule's " +
+                             "offset. Set the Offset first, then save.");
+
                         if (rule.Overrides.ContainsKey(t.Key))
                         {
                             ImGui.SameLine();
@@ -165,6 +202,8 @@ internal sealed partial class ConfigWindow
                                 rule.Overrides.Remove(t.Key);
                                 Changed();
                             }
+
+                            Tip("This race and body type go back to the rule's own offset.");
                         }
                     }
                     else
@@ -372,6 +411,8 @@ internal sealed partial class ConfigWindow
 
             ImGui.Indent();
             if (ImGui.Checkbox("Censor this region on them", ref po.Enabled)) Changed();
+            ImGui.SameLine();
+            Help("Off: this region is skipped on this player only.");
 
             var sp = (int)po.Space;
             if (ImGui.Combo("Offset space", ref sp, "World\0Body frame\0Bone local\0"))
@@ -379,6 +420,11 @@ internal sealed partial class ConfigWindow
                 po.Space = (OffsetSpace)sp;
                 Changed();
             }
+
+            ImGui.SameLine();
+            Help("World: metres along the world's axes. Body frame: right, up and forward of the " +
+                 "character's torso, in shares of the torso's length, so it scales with their height. " +
+                 "Bone local: metres along the bone's own axes, so it turns with the bone.");
 
             if (ImGui.DragFloat3("Offset", ref po.Offset, 0.005f)) Changed();
             if (ImGui.DragFloat("Radius", ref po.Radius, 0.002f, 0.01f, 1f)) Changed();

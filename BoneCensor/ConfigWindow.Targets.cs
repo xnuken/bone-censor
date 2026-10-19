@@ -27,7 +27,9 @@ internal sealed partial class ConfigWindow
         }
 
         ImGui.SameLine();
-        Help("Everyone and Blacklist include you; Whitelist includes you if your name is listed.");
+        Help("Everyone: every character in range, you included. Everyone but me: the same without " +
+             "you. Whitelist: only the names listed below. Blacklist: everyone except the names " +
+             "listed below, you included unless your name is listed.");
 
         if (ImGui.Checkbox("Players only (skip NPCs)", ref cfg.PlayersOnly)) Changed();
         ImGui.SameLine();
@@ -40,6 +42,9 @@ internal sealed partial class ConfigWindow
         ImGui.Separator();
 
         if (ImGui.SliderFloat("Max distance (m)", ref cfg.MaxDistance, 2f, 60f)) Changed();
+        ImGui.SameLine();
+        Help("Characters further than this from you aren't censored. Lower it to save frame time " +
+             "in crowds.");
         if (ImGui.SliderInt("Max regions per frame", ref cfg.MaxRegionsPerFrame, 4, 256)) Changed();
         ImGui.SameLine();
         Help("Hard cap on the pieces drawn per frame, so crowds can't stall the game. The Debug tab " +
@@ -55,8 +60,15 @@ internal sealed partial class ConfigWindow
 
         if (ImGui.Checkbox("Cover whole body if the skeleton can't be read", ref cfg.FailSafeFullBody))
             Changed();
+        ImGui.SameLine();
+        Help("While a character's skeleton can't be read, for example as they load in, their whole " +
+             "body is covered with the default style. Off: they're left uncensored until it can be read.");
         if (ImGui.Checkbox("Disable during cutscenes", ref cfg.DisableInCutscene)) Changed();
+        ImGui.SameLine();
+        Help("Nothing is censored while a cutscene plays.");
         if (ImGui.Checkbox("Disable in group pose", ref cfg.DisableInGpose)) Changed();
+        ImGui.SameLine();
+        Help("Nothing is censored while you're in group pose (/gpose).");
 
         ImGui.Separator();
 
@@ -71,6 +83,8 @@ internal sealed partial class ConfigWindow
     {
         ImGui.Separator();
         ImGui.TextDisabled($"{cfg.NameList.Count} name(s) - matching is case sensitive");
+        ImGui.SameLine();
+        Help("Character names exactly as the game shows them, without the home world.");
 
         if (Svc.Targets.Target is ICharacter tgt)
         {
@@ -122,6 +136,10 @@ internal sealed partial class ConfigWindow
 
     private void DrawBodies()
     {
+        ImGui.TextUnformatted("Races to censor");
+        ImGui.SameLine();
+        Help("Characters of an unticked race aren't censored.");
+
         foreach (RaceMask r in Enum.GetValues<RaceMask>())
         {
             if (r is RaceMask.None or RaceMask.All) continue;
@@ -142,6 +160,9 @@ internal sealed partial class ConfigWindow
             Changed();
         }
 
+        ImGui.SameLine();
+        Help("Censor only characters with this body type, as set in their appearance.");
+
         var mb = (int)cfg.MinBust;
         if (ImGui.SliderInt("Minimum bust slider", ref mb, 0, 100))
         {
@@ -149,7 +170,14 @@ internal sealed partial class ConfigWindow
             Changed();
         }
 
+        ImGui.SameLine();
+        Help("Characters whose bust size (the appearance slider, 0 to 100) is below this aren't " +
+             "censored. 0 = everyone.");
+
         if (ImGui.Checkbox("Skip characters whose appearance can't be read", ref cfg.SkipUnknownRace))
             Changed();
+        ImGui.SameLine();
+        Help("Without their appearance, the race, body type and bust filters can't be checked. " +
+             "Off (safer): such characters are censored anyway. On: they're skipped.");
     }
 }
