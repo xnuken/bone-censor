@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Game.ClientState.Objects.Types;
+using Dalamud.Interface.ImGuiFileDialog;
 using Dalamud.Interface.Windowing;
 using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
@@ -21,6 +22,7 @@ internal sealed partial class ConfigWindow : Window
     private readonly Dictionary<string, BoneXf> browse = new(256, StringComparer.Ordinal);
     private string boneFilter = string.Empty;
     private string nameInput = string.Empty;
+    private readonly FileDialogManager fileDialog = new();
 
     // Auto-fit runs in the background; the result is applied to whichever rule
     // has fitRule's Id once it lands.
@@ -79,11 +81,14 @@ internal sealed partial class ConfigWindow : Window
         // Sliders and drags report a change every frame while held; write the
         // file once the user lets go instead of ~60 times a second.
         if (dirty && !ImGui.IsAnyItemActive()) Flush();
+
+        fileDialog.Draw();
     }
 
     public override void OnClose()
     {
         pickRule = null;
+        fileDialog.Reset();
         Flush();
     }
 

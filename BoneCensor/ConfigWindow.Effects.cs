@@ -9,6 +9,28 @@ internal sealed partial class ConfigWindow
 {
     // ================= one layer =================
 
+    /// Opens the file dialog on the folder the sticker path is in, or names,
+    /// and writes the choice back into the path.
+    private void PickSticker(CensorEffect e, bool folder)
+    {
+        var start = System.IO.Directory.Exists(e.Path) ? e.Path : System.IO.Path.GetDirectoryName(e.Path);
+        if (string.IsNullOrEmpty(start) || !System.IO.Directory.Exists(start)) start = null;
+
+        void Done(bool ok, string path)
+        {
+            if (!ok || string.IsNullOrEmpty(path)) return;
+            e.Path = path;
+            Changed();
+        }
+
+        if (folder)
+            fileDialog.OpenFolderDialog("Sticker folder", Done, start, true);
+        else
+            fileDialog.OpenFileDialog("Sticker image", "Images{.png,.jpg,.jpeg,.gif}",
+                                      (ok, paths) => Done(ok, paths.Count > 0 ? paths[0] : string.Empty),
+                                      1, start, true);
+    }
+
     private void DrawEffect(CensorEffect e)
     {
         var kind = (int)e.Kind;
@@ -96,6 +118,9 @@ internal sealed partial class ConfigWindow
                 ImGui.SameLine();
                 Help("A PNG, JPG or GIF (animated ones play), or a folder of them: each character then " +
                      "gets one picked from it. When nothing loads, the region is filled with the colour below.");
+                if (ImGui.Button("Pick image...")) PickSticker(e, folder: false);
+                ImGui.SameLine();
+                if (ImGui.Button("Pick folder...")) PickSticker(e, folder: true);
                 if (e.Path.Length > 0 && !System.IO.File.Exists(e.Path) && !System.IO.Directory.Exists(e.Path))
                     ImGui.TextDisabled("Not found - falls back to the fill colour.");
                 if (ImGui.ColorEdit4("Fill if missing", ref e.Color)) Changed();
