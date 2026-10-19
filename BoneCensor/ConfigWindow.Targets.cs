@@ -4,13 +4,17 @@ using Dalamud.Bindings.ImGui;
 
 namespace BoneCensor;
 
-/// Targets and Bodies tabs: who gets censored.
+/// Who tab: who gets censored, when, and which bodies.
 internal sealed partial class ConfigWindow
 {
     // ================= targets =================
 
     private void DrawTargets()
     {
+        ImGui.TextUnformatted("Who to censor");
+        ImGui.Separator();
+        ImGui.Spacing();
+
         var idx = Array.FindIndex(FilterOptions, o => o.Value == cfg.Filter);
         if (idx < 0) idx = 0;
 
@@ -41,24 +45,29 @@ internal sealed partial class ConfigWindow
         if (cfg.Filter is TargetFilter.Whitelist or TargetFilter.Blacklist)
             DrawNameList();
 
-        ImGui.Separator();
+        Heading("Range");
 
         if (ImGui.SliderFloat("Max distance (m)", ref cfg.MaxDistance, 2f, 60f)) Changed();
         ImGui.SameLine();
         Help("Characters further than this from you aren't censored. Lower it to save frame time " +
              "in crowds.");
-        if (ImGui.SliderInt("Max regions per frame", ref cfg.MaxRegionsPerFrame, 4, 256)) Changed();
-        ImGui.SameLine();
-        Help("Hard cap on the pieces drawn per frame, so crowds can't stall the game. The Debug tab " +
-             "shows how often it's reached.");
 
-        if (ImGui.Checkbox("Cover characters past the cap", ref cfg.CoverPastCap)) Changed();
-        ImGui.SameLine();
-        Help("When the cap is reached, characters it left out (or only partly drew) get one plain " +
-             "blur over their whole body instead of their regions. It doesn't count against the cap " +
-             "and costs one blur per character. Off: they're left uncensored until there's room.");
+        if (Advanced)
+        {
+            if (ImGui.SliderInt("Max regions per frame", ref cfg.MaxRegionsPerFrame, 4, 256)) Changed();
+            ImGui.SameLine();
+            Help("Hard cap on the pieces drawn per frame, so crowds can't stall the game. Tools > Debug " +
+                 "shows how often it's reached.");
 
-        ImGui.Separator();
+            if (ImGui.Checkbox("Cover characters past the cap", ref cfg.CoverPastCap)) Changed();
+            ImGui.SameLine();
+            Help("When the cap is reached, characters it left out (or only partly drew) get one plain " +
+                 "blur over their whole body instead of their regions. It doesn't count against the cap " +
+                 "and costs one blur per character. Off: they're left uncensored until there's room.");
+        }
+
+        MoreInAdvanced();
+        Heading("When");
 
         if (ImGui.Checkbox("Cover whole body if the skeleton can't be read", ref cfg.FailSafeFullBody))
             Changed();
@@ -72,7 +81,7 @@ internal sealed partial class ConfigWindow
         ImGui.SameLine();
         Help("Nothing is censored while you're in group pose (/gpose).");
 
-        ImGui.Separator();
+        Heading("Server info bar");
 
         if (ImGui.Checkbox("Show on/off in the server info bar", ref cfg.ShowInStatusBar)) Changed();
         ImGui.SameLine();
@@ -83,7 +92,7 @@ internal sealed partial class ConfigWindow
 
     private void DrawNameList()
     {
-        ImGui.Separator();
+        ImGui.Spacing();
         ImGui.TextDisabled($"{cfg.NameList.Count} name(s) - matching is case sensitive");
         ImGui.SameLine();
         Help("Character names exactly as the game shows them, without the home world.");
@@ -142,16 +151,26 @@ internal sealed partial class ConfigWindow
         ImGui.SameLine();
         Help("Characters of an unticked race aren't censored.");
 
-        foreach (RaceMask r in Enum.GetValues<RaceMask>())
+        // Four to a row, lined up in columns.
+        if (ImGui.BeginTable("##races", 4, ImGuiTableFlags.SizingStretchSame))
         {
-            if (r is RaceMask.None or RaceMask.All) continue;
+            foreach (RaceMask r in Enum.GetValues<RaceMask>())
+            {
+                if (r is RaceMask.None or RaceMask.All) continue;
 
-            var on = (cfg.Races & r) != 0;
-            if (!ImGui.Checkbox(r.ToString(), ref on)) continue;
+                ImGui.TableNextColumn();
+                var on = (cfg.Races & r) != 0;
+                if (!ImGui.Checkbox(r == RaceMask.AuRa ? "Au Ra" : r == RaceMask.Miqote ? "Miqo'te" : r.ToString(), ref on))
+                    continue;
 
-            cfg.Races = on ? cfg.Races | r : cfg.Races & ~r;
-            Changed();
+                cfg.Races = on ? cfg.Races | r : cfg.Races & ~r;
+                Changed();
+            }
+
+            ImGui.EndTable();
         }
+
+        ImGui.Spacing();
 
         ImGui.Separator();
 

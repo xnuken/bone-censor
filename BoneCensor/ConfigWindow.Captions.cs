@@ -138,7 +138,7 @@ internal sealed partial class ConfigWindow
 
             ImGui.SameLine(0f, style.ItemInnerSpacing.X);
             if (ImGui.Button("x")) remove = i;
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Delete");
+            Tip("Delete");
 
             if (!on) ImGui.PopStyleColor(4);
             ImGui.PopID();

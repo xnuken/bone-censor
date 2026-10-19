@@ -6,7 +6,7 @@ using Dalamud.Bindings.ImGui;
 
 namespace BoneCensor;
 
-/// Rules tab: placement, surface anchors, overrides and auto-fit.
+/// Regions tab: the rule list and editor, your-target actions, setup sharing.
 internal sealed partial class ConfigWindow
 {
     // ================= rules =================
@@ -19,253 +19,449 @@ internal sealed partial class ConfigWindow
     private (List<CensorRule> Rules, List<CensorStyle> Styles)? beforeSetup;
     private string setupNote = string.Empty;
 
+    // The rule open in the editor.
+    private Guid selectedRule;
+    private CensorRule? deleteRule;
+
+    /// Width of the list beside the Regions and Looks editors: enough for its
+    /// longest entry, as drawn with the current font, but at most 40% of the
+    /// window so the editor keeps its room. `lead` is anything drawn before
+    /// each label, like a checkbox.
+    private static float ListWidth(IEnumerable<string> labels, float lead = 0f)
+    {
+        var style = ImGui.GetStyle();
+        var widest = ImGui.CalcTextSize("Sticker packs").X;
+        foreach (var l in labels) widest = MathF.Max(widest, ImGui.CalcTextSize(l).X);
+
+        var wanted = lead + widest + style.WindowPadding.X * 2f + style.ItemSpacing.X + style.ScrollbarSize;
+        return MathF.Min(wanted, MathF.Max(ImGui.GetContentRegionAvail().X * 0.4f, ImGui.GetFrameHeight() * 6f));
+    }
+
+    /// The full label on hover, for one the list is too narrow for.
+    private static void TipIfCut(string label)
+    {
+        if (ImGui.CalcTextSize(label).X > ImGui.GetItemRectSize().X) Tip(label);
+    }
+
+    private static string RuleLabel(CensorRule r) => r.Name.Length > 0 ? r.Name : "(no name)";
+
     private void DrawRules()
     {
         if (ImGui.Button("Add rule"))
         {
-            cfg.Rules.Add(new CensorRule());
+            var added = new CensorRule();
+            cfg.Rules.Add(added);
+            selectedRule = added.Id;
             Changed();
         }
 
-        ImGui.SameLine();
-        Help("Adds a region, starting on the left chest bone (j_mune_l). Each rule is one region " +
-             "drawn on every character that's censored.");
+        Tip("Adds a region, starting on the left chest bone (j_mune_l). Each rule is one region drawn " +
+            "on every character that's censored.");
 
+        ImGui.SameLine();
         DrawSetupSharing();
+
+        ImGui.SameLine();
+        if (ImGui.Checkbox("Show markers", ref cfg.DebugMarkers)) Changed();
+        Tip("Draws each region's bone and offset point on screen while you place it. The Debug tab " +
+            "under Tools explains the colours.");
 
         if (deletedRule is { } dr)
         {
-            ImGui.SameLine();
             if (ImGui.Button($"Undo delete: {dr.Rule.Name}###undo-rule"))
             {
                 cfg.Rules.Insert(Math.Min(dr.At, cfg.Rules.Count), dr.Rule);
+                selectedRule = dr.Rule.Id;
                 deletedRule = null;
                 Changed();
             }
         }
 
+        if (setupNote.Length > 0) ImGui.TextWrapped(setupNote);
         ImGui.Separator();
 
-        int? deleteAt = null;
-
-        for (var ri = 0; ri < cfg.Rules.Count; ri++)
+        if (cfg.Rules.Count == 0)
         {
-            var rule = cfg.Rules[ri];
-            ImGui.PushID(ri);
+            ImGui.TextDisabled("No rules yet. Add one above, or import a setup someone shared with you.");
+            return;
+        }
 
-            if (ImGui.CollapsingHeader($"{rule.Name}###hdr{ri}"))
-            {
-                if (ImGui.Checkbox("Enabled", ref rule.Enabled)) Changed();
-                Tip("Off: this region isn't drawn on anyone.");
-                ImGui.SameLine();
-                if (ImGui.Button("Delete")) deleteAt = ri;
-                Tip("Removes the rule. An Undo button appears at the top of the tab.");
+        var rule = cfg.Rules.Find(r => r.Id == selectedRule) ?? cfg.Rules[0];
+        selectedRule = rule.Id;
 
-                if (ImGui.InputText("Name", ref rule.Name, 64)) Changed();
-                ImGui.SameLine();
-                Help("Only a label, for this list and the Coverage tab.");
-
-                // ---- placement ----
-                ImGui.Separator();
-
-                if (ImGui.InputText("Bone A", ref rule.BoneA, 64)) Changed();
-                ImGui.SameLine();
-                Help("The skeleton bone the region follows, such as j_mune_l. The Bones tab lists " +
-                     "your target's bones; click one there to copy its name.");
-                if (ImGui.InputText("Bone B (optional, makes a capsule)", ref rule.BoneB, 64)) Changed();
-                ImGui.SameLine();
-                Help("With a second bone, the region stretches from Bone A to it, like a thigh " +
-                     "between hip and knee. Ignored while the rule has a surface anchor.");
-
-                var sp = (int)rule.Space;
-                if (ImGui.Combo("Offset space", ref sp, "World\0Body frame\0Bone local\0"))
-                {
-                    rule.Space = (OffsetSpace)sp;
-                    Changed();
-                }
-
-                ImGui.SameLine();
-                Help("World: metres along the world's axes. Body frame: right, up and forward of the " +
-                 "character's torso, in shares of the torso's length, so it scales with their height. " +
-                 "Bone local: metres along the bone's own axes, so it turns with the bone.");
-
-                if (ImGui.DragFloat3("Offset", ref rule.Offset, 0.005f)) Changed();
-                ImGui.SameLine();
-                Help("Moves the region away from Bone A, as X, Y and Z in the offset space above. " +
-                     "Drag a number, or ctrl+click it to type.");
-                if (ImGui.DragFloat("Radius", ref rule.Radius, 0.002f, 0.01f, 1f)) Changed();
-                ImGui.SameLine();
-                Help("How big the region is, in metres.");
-
-                if (Svc.Targets.Target is ICharacter pTgt && PlayerKey.For(pTgt) is { } pk &&
-                    rule.Players.ContainsKey(pk))
-                    ImGui.TextColored(new Vector4(1f, 0.8f, 0.3f, 1f),
-                                      $"Your target ({pk}) uses a player override - edit it below.");
-
-                if (ImGui.Checkbox("Scale with bone", ref rule.ScaleWithBone)) Changed();
-                ImGui.SameLine();
-                Help("Follows the bone's live scale, which already includes Customize+.");
-
-                if (ImGui.Checkbox("Mirror X on _r bones", ref rule.MirrorRight)) Changed();
-                ImGui.SameLine();
-                Help("Flips the offset's X when the bone is a right-side one (its name ends in _r). " +
-                     "Leave it off when left and right are separate rules.");
-
-                if (ImGui.SliderFloat("Bust sensitivity", ref rule.BustSensitivity, 0f, 1f)) Changed();
-                ImGui.SameLine();
-                Help("Grows the offset and radius with the vanilla bust slider above its middle, and " +
-                     "shrinks them below it. ~0.4 on chest rules, 0 elsewhere.");
-
-                ImGui.TextDisabled(rule.Space == OffsetSpace.World
-                    ? "World space: Offset is in metres along the world axes, from the bone."
-                    : "Occlusion needs a non-zero offset to derive a surface normal.");
-
-                // ---- appearance ----
-                ImGui.Separator();
-
-                var shape = (int)rule.Shape;
-                if (ImGui.Combo("Shape", ref shape, ShapeNames))
-                {
-                    rule.Shape = (RegionShape)shape;
-                    Changed();
-                }
-
-                ImGui.SameLine();
-                Help("The region's outline on screen. Layers are drawn inside it, unless a layer sets " +
-                     "its own shape.");
-
-                var part = (int)rule.Part;
-                if (ImGui.Combo("Body part", ref part, BodyPartMap.RulePartNames))
-                {
-                    rule.Part = (RulePart)part;
-                    Changed();
-                }
-
-                ImGui.SameLine();
-                Help("What this region covers. Sticker folders and captions that say which body part " +
-                     "they're for (imported .pstp packs and caption files do) then only use the ones " +
-                     "meant for it, falling back to all of them when none are. Face, chest and genitals " +
-                     "follow the character's body type. With mesh cover on, bare skin prefers ones meant " +
-                     "for the exposed part and cloth ones meant for it covered. Any = no preference.");
-
-                DrawRuleStyle(rule);
-
-                ImGui.Separator();
-
-                // ---- auto-fit from the character's mesh ----
-                ImGui.Separator();
-
-                if (Svc.Targets.Target is ICharacter fitTgt)
-                {
-                    var busy = fitTask != null;
-                    if (busy) ImGui.BeginDisabled();
-                    if (ImGui.Button(busy && fitRule == rule.Id ? "Fitting..." : "Auto-fit from model"))
-                    {
-                        var t = CharacterTraits.Read(fitTgt);
-                        fitRule = rule.Id;
-                        fitKey = t.Valid ? t.Key : string.Empty;
-                        fitPlayer = PlayerKey.For(fitTgt);
-                        fitNote = fitDetail = string.Empty;
-                        fitTask = MeshExtents.FitAsync(fitTgt, rule, cfg);
-                    }
-                    if (busy) ImGui.EndDisabled();
-
-                    ImGui.SameLine();
-                    Help("Measures how far the model surface sits from this bone along the " +
-                         "current offset direction, then rewrites Offset and Radius in bone-local " +
-                         "space. Stand in a neutral pose. First press parses every equipped model.\n\n" +
-                         "If the target has a player override, that is refitted instead; " +
-                         "otherwise their race override if there is one. " +
-                         "Switching a rule to bone-local space clears its race overrides, since " +
-                         "they were saved in the old space. Player overrides keep their own space.");
-
-                    if (fitRule == rule.Id)
-                    {
-                        if (fitNote.Length > 0) ImGui.TextWrapped(fitNote);
-                        if (fitDetail.Length > 0) ImGui.TextDisabled(fitDetail);
-                    }
-                }
-                else
-                {
-                    ImGui.TextDisabled("Target a character to auto-fit from their mesh.");
-                }
-
-
-                // ---- surface anchor ----
-                ImGui.Separator();
-                DrawAnchor(rule);
-
-                // ---- per-race offset overrides ----
-                ImGui.Separator();
-
-                if (Svc.Targets.Target is ICharacter tgt)
-                {
-                    var t = CharacterTraits.Read(tgt);
-                    if (t.Valid)
-                    {
-                        if (ImGui.Button($"Save offset for {t.Mask} ({t.Key})"))
-                        {
-                            rule.Overrides[t.Key] = rule.Offset;
-                            Changed();
-                        }
-
-                        ImGui.SameLine();
-                        Help("Saves the current Offset as a race override: every character of your " +
-                             "target's race and body type uses it, everyone else keeps the rule's " +
-                             "offset. Set the Offset first, then save.");
-
-                        if (rule.Overrides.ContainsKey(t.Key))
-                        {
-                            ImGui.SameLine();
-                            if (ImGui.Button("Clear override"))
-                            {
-                                rule.Overrides.Remove(t.Key);
-                                Changed();
-                            }
-
-                            Tip("This race and body type go back to the rule's own offset.");
-                        }
-                    }
-                    else
-                    {
-                        ImGui.TextDisabled("Target's appearance can't be read.");
-                    }
-                }
-                else
-                {
-                    ImGui.TextDisabled("Target a character to save a race-specific offset.");
-                }
-
-                if (rule.Overrides.Count > 0 &&
-                    ImGui.TreeNode($"Overrides ({rule.Overrides.Count})##ov{ri}"))
-                {
-                    string? removeKey = null;
-                    foreach (var (k, v) in rule.Overrides)
-                    {
-                        ImGui.TextUnformatted($"{k}  ->  ({v.X:F3}, {v.Y:F3}, {v.Z:F3})");
-                        ImGui.SameLine();
-                        if (ImGui.SmallButton($"x##{ri}{k}")) removeKey = k;
-                    }
-
-                    if (removeKey != null)
-                    {
-                        rule.Overrides.Remove(removeKey);
-                        Changed();
-                    }
-
-                    ImGui.TreePop();
-                }
-
-                DrawPlayerOverrides(rule);
-            }
-
+        DrawRuleList();
+        ImGui.SameLine();
+        if (ImGui.BeginChild("##ruleedit", Vector2.Zero, false))
+        {
+            ImGui.PushID(rule.Id.ToString());
+            Pane(() => DrawRuleEditor(rule));
             ImGui.PopID();
         }
 
-        if (deleteAt is { } d)
+        ImGui.EndChild();
+
+        if (deleteRule is { } gone)
         {
-            deletedRule = (cfg.Rules[d], d);
-            cfg.Rules.RemoveAt(d);
+            var at = cfg.Rules.IndexOf(gone);
+            if (at >= 0)
+            {
+                deletedRule = (gone, at);
+                cfg.Rules.RemoveAt(at);
+                Changed();
+            }
+
+            deleteRule = null;
+        }
+    }
+
+    private void DrawRuleList()
+    {
+        var lead = ImGui.GetFrameHeight() + ImGui.GetStyle().ItemSpacing.X;
+        if (ImGui.BeginChild("##rulelist", new Vector2(ListWidth(cfg.Rules.ConvertAll(RuleLabel), lead), 0f), true))
+        {
+            foreach (var r in cfg.Rules)
+            {
+                ImGui.PushID(r.Id.ToString());
+                if (ImGui.Checkbox("##on", ref r.Enabled)) Changed();
+                Tip(r.Enabled ? "On - click to turn this region off" : "Off - click to turn it on");
+                ImGui.SameLine();
+
+                if (!r.Enabled) ImGui.PushStyleColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]);
+                if (ImGui.Selectable($"{RuleLabel(r)}###sel", r.Id == selectedRule)) selectedRule = r.Id;
+                TipIfCut(RuleLabel(r));
+                if (!r.Enabled) ImGui.PopStyleColor();
+                ImGui.PopID();
+            }
+        }
+
+        ImGui.EndChild();
+    }
+
+    private void DrawRuleEditor(CensorRule rule)
+    {
+        if (ImGui.InputText("Name", ref rule.Name, 64)) Changed();
+        ImGui.SameLine();
+        if (ImGui.Button("Delete rule")) deleteRule = rule;
+        Tip("Removes this rule. An Undo button appears at the top of the tab.");
+
+        DrawTargetPanel(rule);
+
+        if (ImGui.CollapsingHeader("Placement", ImGuiTreeNodeFlags.DefaultOpen)) DrawPlacement(rule);
+        if (ImGui.CollapsingHeader("Look", ImGuiTreeNodeFlags.DefaultOpen)) DrawLook(rule);
+
+        var overrides = rule.Overrides.Count + rule.Players.Count;
+        if (ImGui.CollapsingHeader($"Overrides ({overrides})###overrides")) DrawOverrides(rule);
+    }
+
+    /// Everything that needs your target, together: fitting, picking a spot
+    /// and saving their own offsets.
+    private void DrawTargetPanel(CensorRule rule)
+    {
+        Heading("Your target");
+
+        if (Svc.Targets.Target is not ICharacter tgt)
+        {
+            ImGui.TextDisabled("Target a character to fit this region to them, pick a spot on their body, " +
+                               "or save an offset just for their race or for them.");
+            return;
+        }
+
+        var traits = CharacterTraits.Read(tgt);
+        var key = PlayerKey.For(tgt);
+        ImGui.TextUnformatted(NameCache.Name(tgt));
+        if (traits.Valid)
+        {
+            ImGui.SameLine();
+            ImGui.TextDisabled($"{traits.Mask}, {(traits.Gender == 1 ? "feminine" : "masculine")} ({traits.Key})");
+        }
+
+        if (key != null && rule.Players.ContainsKey(key))
+            ImGui.TextColored(new Vector4(1f, 0.8f, 0.3f, 1f),
+                              "They have their own offset for this rule (a player override) - edit it under Overrides.");
+        else if (traits.Valid && rule.Overrides.ContainsKey(traits.Key))
+            ImGui.TextDisabled("Their race and body type use their own offset for this rule (a race override).");
+
+        // ---- fit and pick ----
+        var busy = fitTask != null;
+        if (busy) ImGui.BeginDisabled();
+        if (ImGui.Button(busy && fitRule == rule.Id ? "Fitting..." : "Auto-fit from model"))
+        {
+            fitRule = rule.Id;
+            fitKey = traits.Valid ? traits.Key : string.Empty;
+            fitPlayer = key;
+            fitNote = fitDetail = string.Empty;
+            fitTask = MeshExtents.FitAsync(tgt, rule, cfg);
+        }
+
+        if (busy) ImGui.EndDisabled();
+        Tip("Measures how far the model surface sits from this bone along the current offset direction, " +
+            "then rewrites Offset and Radius in bone-local space. Stand in a neutral pose. The first press " +
+            "parses every equipped model.\n\nIf the target has a player override, that is refitted " +
+            "instead; otherwise their race override if there is one. Switching a rule to bone-local space " +
+            "clears its race overrides, since they were saved in the old space. Player overrides keep " +
+            "their own space.");
+
+        ImGui.SameLine();
+        var armed = pickRule == rule.Id;
+        if (ImGui.Button(armed ? "Cancel picking" : rule.Anchor == null ? "Pick a spot on them" : "Pick the spot again"))
+        {
+            pickRule = armed ? null : rule.Id;
+            pickTarget = tgt.GameObjectId;
+            pickNoteRule = rule.Id;
+            pickNote = armed ? string.Empty : "Click the spot on your target in the game. Right-click cancels.";
+        }
+
+        Tip("Pins the region to a spot on the model's surface instead of a bone: nipples, eyes, mouth, a " +
+            "tattoo. The spot is remembered by its texture coordinate, so it is found again on other " +
+            "bodies that use the same textures, and it follows the mesh as it moves. Bone A and Offset " +
+            "are rewritten to the picked spot and stay as the fallback for bodies the spot can't be found " +
+            "on. Race overrides are cleared, since they were relative to the old bone.");
+
+        if (fitRule == rule.Id)
+        {
+            if (fitNote.Length > 0) ImGui.TextWrapped(fitNote);
+            if (fitDetail.Length > 0) ImGui.TextDisabled(fitDetail);
+        }
+
+        if (pickNoteRule == rule.Id && pickNote.Length > 0) ImGui.TextWrapped(pickNote);
+
+        // ---- their own offsets ----
+        if (traits.Valid)
+        {
+            if (ImGui.Button($"Save offset for {traits.Mask} ({traits.Key})"))
+            {
+                rule.Overrides[traits.Key] = rule.Offset;
+                Changed();
+            }
+
+            Tip("Saves the current Offset as a race override: every character of your target's race and " +
+                "body type uses it, everyone else keeps the rule's offset. Set the Offset first, then save.");
+
+            if (rule.Overrides.ContainsKey(traits.Key))
+            {
+                ImGui.SameLine();
+                if (ImGui.Button("Clear race offset"))
+                {
+                    rule.Overrides.Remove(traits.Key);
+                    Changed();
+                }
+
+                Tip("This race and body type go back to the rule's own offset.");
+            }
+
+            ImGui.SameLine();
+        }
+
+        if (key != null && !rule.Players.ContainsKey(key))
+        {
+            if (ImGui.Button("Give them their own offset"))
+            {
+                // Start from what they get now, so nothing jumps.
+                var now = RulePlacement.Resolve(rule, traits, null);
+                rule.Players[key] = new PlayerOverride { Space = now.Space, Offset = now.Offset, Radius = now.Radius };
+                Changed();
+            }
+
+            Tip($"Adds a player override for {key}: their own offset, radius and offset space for this rule, " +
+                "matched by name and home world. It wins over race overrides. Use it for players whose " +
+                "body mods or scaling the defaults don't fit. Edit it under Overrides.");
+        }
+        else
+        {
+            ImGui.NewLine();
+        }
+    }
+
+    private void DrawPlacement(CensorRule rule)
+    {
+        if (ImGui.InputText("Bone A", ref rule.BoneA, 64)) Changed();
+        ImGui.SameLine();
+        Help("The skeleton bone the region follows, such as j_mune_l. Tools > Bones lists your target's " +
+             "bones; click one there to copy its name.");
+        if (ImGui.InputText("Bone B (optional)", ref rule.BoneB, 64)) Changed();
+        ImGui.SameLine();
+        Help("With a second bone, the region stretches from Bone A to it as a capsule, like a thigh " +
+             "between hip and knee. Ignored while the rule has a surface anchor.");
+
+        if (Advanced)
+        {
+            var sp = (int)rule.Space;
+            if (ImGui.Combo("Offset space", ref sp, "World\0Body frame\0Bone local\0"))
+            {
+                rule.Space = (OffsetSpace)sp;
+                Changed();
+            }
+
+            ImGui.SameLine();
+            Help(SpaceHelp);
+        }
+
+        if (ImGui.DragFloat3("Offset", ref rule.Offset, 0.005f)) Changed();
+        ImGui.SameLine();
+        Help("Moves the region away from Bone A, as X, Y and Z" +
+             (rule.Space switch
+             {
+                 OffsetSpace.Body      => " across, up and forward of the body, in shares of the torso's length",
+                 OffsetSpace.BoneLocal => " along the bone's own axes, in metres",
+                 _                     => " along the world's axes, in metres",
+             }) + ". Drag a number, or ctrl+click it to type.");
+        if (ImGui.DragFloat("Radius", ref rule.Radius, 0.002f, 0.01f, 1f)) Changed();
+        ImGui.SameLine();
+        Help("How big the region is, in metres.");
+
+        if (Advanced)
+        {
+            if (ImGui.Checkbox("Scale with bone", ref rule.ScaleWithBone)) Changed();
+            ImGui.SameLine();
+            Help("Follows the bone's live scale, which already includes Customize+.");
+
+            ImGui.SameLine();
+            if (ImGui.Checkbox("Mirror X on _r bones", ref rule.MirrorRight)) Changed();
+            ImGui.SameLine();
+            Help("Flips the offset's X when the bone is a right-side one (its name ends in _r). Leave it " +
+                 "off when left and right are separate rules.");
+
+            if (ImGui.SliderFloat("Bust sensitivity", ref rule.BustSensitivity, 0f, 1f)) Changed();
+            ImGui.SameLine();
+            Help("Grows the offset and radius with the vanilla bust slider above its middle, and shrinks " +
+                 "them below it. ~0.4 on chest rules, 0 elsewhere.");
+
+            if (rule.Space != OffsetSpace.World && rule.Offset == Vector3.Zero)
+                ImGui.TextDisabled("Occlusion needs a non-zero offset to tell which way the region faces.");
+        }
+
+        if (rule.Anchor is { } anchor)
+        {
+            ImGui.Spacing();
+            ImGui.TextUnformatted($"Pinned to a spot on {anchor.Shader}");
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Unpin")) { rule.Anchor = null; Changed(); }
+            Tip("Goes back to placing the region by Bone A and Offset.");
+            if (Svc.Targets.Target is ICharacter on)
+                ImGui.TextDisabled($"On your target: {meshCover.AnchorStatus(on.GameObjectId, rule)}");
+        }
+
+        MoreInAdvanced();
+    }
+
+    private const string SpaceHelp =
+        "World: metres along the world's axes. Body frame: right, up and forward of the character's " +
+        "torso, in shares of the torso's length, so it scales with their height. Bone local: metres along " +
+        "the bone's own axes, so it turns with the bone.";
+
+    private void DrawLook(CensorRule rule)
+    {
+        var shape = (int)rule.Shape;
+        if (ImGui.Combo("Shape", ref shape, ShapeNames))
+        {
+            rule.Shape = (RegionShape)shape;
+            Changed();
+        }
+
+        ImGui.SameLine();
+        Help("The region's outline on screen. Layers are drawn inside it, unless a layer sets its own shape.");
+
+        var part = (int)rule.Part;
+        if (ImGui.Combo("Body part", ref part, BodyPartMap.RulePartNames))
+        {
+            rule.Part = (RulePart)part;
+            Changed();
+        }
+
+        ImGui.SameLine();
+        Help("What this region covers. Sticker folders and captions that say which body part they're for " +
+             "(imported .pstp packs and caption files do) then only use the ones meant for it, falling back " +
+             "to all of them when none are. Face, chest and genitals follow the character's body type. With " +
+             "mesh cover on, bare skin prefers ones meant for the exposed part and cloth ones meant for it " +
+             "covered. Any = no preference.");
+
+        DrawRuleStyle(rule);
+    }
+
+    private void DrawOverrides(CensorRule rule)
+    {
+        if (rule.Overrides.Count + rule.Players.Count == 0)
+        {
+            ImGui.TextDisabled("None yet. Target a character and use the buttons under Your target to give " +
+                               "their race, or just them, their own offset.");
+            return;
+        }
+
+        if (rule.Overrides.Count > 0)
+        {
+            ImGui.TextUnformatted("By race and body type");
+            ImGui.SameLine();
+            Help("Offsets saved with \"Save offset for...\". Characters of that race and body type use them " +
+                 "instead of the rule's offset. Keys are race:body type, e.g. 3:1 = feminine Lalafell.");
+
+            string? removeKey = null;
+            foreach (var (k, v) in rule.Overrides)
+            {
+                ImGui.BulletText($"{k}  ({v.X:F3}, {v.Y:F3}, {v.Z:F3})");
+                ImGui.SameLine();
+                if (ImGui.SmallButton($"Remove##race{k}")) removeKey = k;
+            }
+
+            if (removeKey != null)
+            {
+                rule.Overrides.Remove(removeKey);
+                Changed();
+            }
+        }
+
+        if (rule.Players.Count == 0) return;
+
+        ImGui.Spacing();
+        ImGui.TextUnformatted("By player");
+        ImGui.SameLine();
+        Help("A player override replaces this rule's offset, radius and offset space for one character " +
+             "(matched by name and home world). It wins over race overrides.");
+
+        var key = Svc.Targets.Target is ICharacter tgt ? PlayerKey.For(tgt) : null;
+        string? removePlayer = null;
+        foreach (var (k, po) in rule.Players)
+        {
+            ImGui.PushID(k);
+
+            if (!ImGui.TreeNodeEx($"{k}{(k == key ? "  (your target)" : "")}###player",
+                                  k == key ? ImGuiTreeNodeFlags.DefaultOpen : ImGuiTreeNodeFlags.None))
+            {
+                ImGui.SameLine();
+                if (ImGui.SmallButton("Remove")) removePlayer = k;
+                ImGui.PopID();
+                continue;
+            }
+
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Remove")) removePlayer = k;
+
+            if (ImGui.Checkbox("Censor this region on them", ref po.Enabled)) Changed();
+            ImGui.SameLine();
+            Help("Off: this region is skipped on this player only.");
+
+            if (Advanced)
+            {
+                var sp = (int)po.Space;
+                if (ImGui.Combo("Offset space", ref sp, "World\0Body frame\0Bone local\0"))
+                {
+                    po.Space = (OffsetSpace)sp;
+                    Changed();
+                }
+
+                ImGui.SameLine();
+                Help(SpaceHelp);
+            }
+
+            if (ImGui.DragFloat3("Offset", ref po.Offset, 0.005f)) Changed();
+            if (ImGui.DragFloat("Radius", ref po.Radius, 0.002f, 0.01f, 1f)) Changed();
+
+            ImGui.TreePop();
+            ImGui.PopID();
+        }
+
+        if (removePlayer != null)
+        {
+            rule.Players.Remove(removePlayer);
             Changed();
         }
     }
@@ -326,53 +522,6 @@ internal sealed partial class ConfigWindow
 
             Tip("Puts every rule and style back as they were before the import.");
         }
-
-        if (setupNote.Length > 0) ImGui.TextWrapped(setupNote);
-    }
-
-    private void DrawAnchor(CensorRule rule)
-    {
-        if (rule.Anchor is { } anchor)
-        {
-            ImGui.TextUnformatted($"Anchored to a spot on {anchor.Shader}, UV ({anchor.Uv.X:F4}, {anchor.Uv.Y:F4})");
-            if (Svc.Targets.Target is ICharacter on)
-                ImGui.TextDisabled($"On your target: {meshCover.AnchorStatus(on.GameObjectId, rule)}");
-
-            if (ImGui.Button("Clear anchor"))
-            {
-                rule.Anchor = null;
-                Changed();
-            }
-
-            ImGui.SameLine();
-        }
-
-        if (Svc.Targets.Target is ICharacter tgt)
-        {
-            var armed = pickRule == rule.Id;
-            var label = armed ? "Cancel picking" : rule.Anchor == null ? "Pick spot on target" : "Re-pick spot";
-            if (ImGui.Button(label))
-            {
-                pickRule = armed ? null : rule.Id;
-                pickTarget = tgt.GameObjectId;
-                pickNoteRule = rule.Id;
-                pickNote = armed ? string.Empty : "Click the spot on your target in the game. Right-click cancels.";
-            }
-
-            ImGui.SameLine();
-            Help("Pins the region to a spot on the model's surface instead of a bone: nipples, eyes, " +
-                 "mouth, a tattoo. The spot is remembered by its texture coordinate, so it is found " +
-                 "again on other bodies that use the same textures, and it follows the mesh as it " +
-                 "moves. Bone A and Offset are rewritten to the picked spot and stay as the fallback " +
-                 "for bodies the spot can't be found on. Race overrides are cleared, since they were " +
-                 "relative to the old bone.");
-        }
-        else
-        {
-            ImGui.TextDisabled("Target a character to pick a spot on their mesh.");
-        }
-
-        if (pickNoteRule == rule.Id && pickNote.Length > 0) ImGui.TextWrapped(pickNote);
     }
 
     private void PollPick()
@@ -447,79 +596,6 @@ internal sealed partial class ConfigWindow
         rule.Offset = RulePlacement.Mirror(rule, res.Bone, local);
         rule.Anchor = res.Anchor;
         Changed();
-    }
-
-    /// Per-player versions of one rule, for bodies the defaults don't fit.
-    private void DrawPlayerOverrides(CensorRule rule)
-    {
-        ImGui.Separator();
-
-        var key = Svc.Targets.Target is ICharacter tgt ? PlayerKey.For(tgt) : null;
-        if (key == null)
-        {
-            ImGui.TextDisabled("Target a character to give them their own offset and radius.");
-        }
-        else if (!rule.Players.ContainsKey(key))
-        {
-            if (ImGui.Button($"Add player override for {key}"))
-            {
-                // Start from what they get now, so nothing jumps.
-                var now = RulePlacement.Resolve(rule, CharacterTraits.Read((ICharacter)Svc.Targets.Target!), null);
-                rule.Players[key] = new PlayerOverride { Space = now.Space, Offset = now.Offset, Radius = now.Radius };
-                Changed();
-            }
-
-            ImGui.SameLine();
-            Help("A player override replaces this rule's offset, radius and offset space for one " +
-                 "character (matched by name and home world). It wins over race overrides. " +
-                 "Use it for players whose body mods or scaling the defaults don't fit.");
-        }
-
-        if (rule.Players.Count == 0) return;
-        if (!ImGui.TreeNode($"Player overrides ({rule.Players.Count})###pov")) return;
-
-        string? removeKey = null;
-        foreach (var (k, po) in rule.Players)
-        {
-            ImGui.PushID(k);
-
-            var isTarget = k == key;
-            if (isTarget) ImGui.TextColored(new Vector4(1f, 0.8f, 0.3f, 1f), $"{k}  (target)");
-            else ImGui.TextUnformatted(k);
-            ImGui.SameLine();
-            if (ImGui.SmallButton("Remove")) removeKey = k;
-
-            ImGui.Indent();
-            if (ImGui.Checkbox("Censor this region on them", ref po.Enabled)) Changed();
-            ImGui.SameLine();
-            Help("Off: this region is skipped on this player only.");
-
-            var sp = (int)po.Space;
-            if (ImGui.Combo("Offset space", ref sp, "World\0Body frame\0Bone local\0"))
-            {
-                po.Space = (OffsetSpace)sp;
-                Changed();
-            }
-
-            ImGui.SameLine();
-            Help("World: metres along the world's axes. Body frame: right, up and forward of the " +
-                 "character's torso, in shares of the torso's length, so it scales with their height. " +
-                 "Bone local: metres along the bone's own axes, so it turns with the bone.");
-
-            if (ImGui.DragFloat3("Offset", ref po.Offset, 0.005f)) Changed();
-            if (ImGui.DragFloat("Radius", ref po.Radius, 0.002f, 0.01f, 1f)) Changed();
-            ImGui.Unindent();
-
-            ImGui.PopID();
-        }
-
-        if (removeKey != null)
-        {
-            rule.Players.Remove(removeKey);
-            Changed();
-        }
-
-        ImGui.TreePop();
     }
 
     // ================= auto-fit =================

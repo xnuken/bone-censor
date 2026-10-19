@@ -32,7 +32,7 @@ public sealed class Plugin : IDalamudPlugin
         painter   = new EffectPainter(cost);
         renderer  = new CensorRenderer(cfg, occlusion, meshCover, painter, cost);
 
-        window = new ConfigWindow(cfg, occlusion, meshCover, painter, cost);
+        window = new ConfigWindow(cfg, occlusion, meshCover, painter, cost, renderer);
         windows.AddWindow(window);
         status = new StatusEntry(cfg, renderer, cost, OpenUi);
 

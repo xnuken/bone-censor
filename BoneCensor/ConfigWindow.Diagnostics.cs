@@ -7,7 +7,7 @@ using Dalamud.Bindings.ImGui;
 
 namespace BoneCensor;
 
-/// Coverage, Occlusion, Debug and Bones tabs.
+/// Accuracy (mesh cover, occlusion) and Tools (bones, debug) tabs.
 internal sealed partial class ConfigWindow
 {
     // ================= coverage =================
@@ -31,16 +31,19 @@ internal sealed partial class ConfigWindow
         Help("Mesh + sphere draws both. Mesh only drops the sphere once the mesh cover is ready, " +
              "and falls back to it whenever the mesh can't be used.");
 
-        if (ImGui.SliderFloat("Skin search radius (x rule radius)", ref cfg.MeshSelectScale, 0.8f, 3f)) Changed();
-        ImGui.SameLine();
-        Help("How far from the region centre skin still counts as part of the region. " +
-             "Raise it if edges of the area show; lower it if the cover spreads too far.");
+        if (Advanced)
+        {
+            if (ImGui.SliderFloat("Skin search radius (x rule radius)", ref cfg.MeshSelectScale, 0.8f, 3f)) Changed();
+            ImGui.SameLine();
+            Help("How far from the region centre skin still counts as part of the region. " +
+                 "Raise it if edges of the area show; lower it if the cover spreads too far.");
 
-        if (ImGui.SliderFloat("Cover padding (m)", ref cfg.MeshCoverPadding, 0f, 0.06f)) Changed();
-        ImGui.SameLine();
-        Help("Extra margin around the skin the cover finds, in metres.");
+            if (ImGui.SliderFloat("Cover padding (m)", ref cfg.MeshCoverPadding, 0f, 0.06f)) Changed();
+            ImGui.SameLine();
+            Help("Extra margin around the skin the cover finds, in metres.");
+        }
 
-        ImGui.Separator();
+        Heading("Clothing");
 
         if (ImGui.Checkbox("Skip regions covered by clothing", ref cfg.SkipClothedRegions)) Changed();
         ImGui.SameLine();
@@ -49,7 +52,7 @@ internal sealed partial class ConfigWindow
              "at least 80% of rays hit visible opaque cloth, and almost none hit skin. Glass and " +
              "stocking shaders count as see-through. Anything uncertain is still censored.");
 
-        if (cfg.SkipClothedRegions)
+        if (cfg.SkipClothedRegions && Advanced)
         {
             if (ImGui.SliderInt("Skin rays tolerated (of 25)", ref cfg.ClothedSkinTolerance, 0, 6)) Changed();
             ImGui.SameLine();
@@ -63,7 +66,8 @@ internal sealed partial class ConfigWindow
                               "Lace or alpha-cut textures on ordinary cloth shaders look opaque to this " +
                               "check. Leave it off if you need certainty.");
 
-        ImGui.Separator();
+        MoreInAdvanced();
+        Heading("On your target");
 
         if (Svc.Targets.Target is not ICharacter tgt)
         {
@@ -111,30 +115,30 @@ internal sealed partial class ConfigWindow
              "camera. Walls: regions behind world geometry. Characters: regions behind other " +
              "characters (never you). Off draws every region.");
 
-        ImGui.Separator();
+        Heading("Camera");
 
         // ---- camera health, the single most useful readout here ----
         var ok = CameraInfo.Calibrated;
         ImGui.TextColored(ok ? new Vector4(0.4f, 1f, 0.4f, 1f) : new Vector4(1f, 0.4f, 0.4f, 1f),
                           ok ? $"Camera OK  ({CameraInfo.Mode})" : "Camera NOT calibrated");
 
-        ImGui.TextDisabled($"status: {CameraInfo.Status}");
+        if (!ok || Advanced) ImGui.TextDisabled($"status: {CameraInfo.Status}");
 
-        if (ok)
+        if (ok && Advanced)
         {
             var p = CameraInfo.Last;
             var me = Svc.Objects.LocalPlayer;
             var dist = me == null ? float.NaN : Vector3.Distance(p, me.Position);
             ImGui.TextDisabled($"pos ({p.X:F2}, {p.Y:F2}, {p.Z:F2})   {dist:F2} m from you");
         }
-        else
+        else if (!ok)
         {
             ImGui.TextWrapped("While the camera is unavailable, every region is censored " +
                               "unconditionally. That is the safe fallback, but it means no " +
                               "occlusion test runs at all.");
         }
 
-        ImGui.TextDisabled($"attempts {CameraInfo.Attempts}, successes {CameraInfo.Successes}");
+        if (Advanced) ImGui.TextDisabled($"attempts {CameraInfo.Attempts}, successes {CameraInfo.Successes}");
 
         if (ImGui.Button("Recalibrate camera")) CameraInfo.Recalibrate();
         Tip("Looks for the game camera again. Try it if the camera shows as not calibrated.");
@@ -142,12 +146,21 @@ internal sealed partial class ConfigWindow
         if (ImGui.Button("Log full diagnostics")) occlusion.Diagnose();
         Tip("Writes the camera and occlusion state to the Dalamud log (/xllog).");
 
-        ImGui.Separator();
+        if (Advanced) DrawOcclusionTuning();
+        MoreInAdvanced();
 
+        ImGui.Spacing();
+        ImGui.TextWrapped("Occlusion is best-effort, not a guarantee. It cannot see clothing, " +
+                          "hair, or the character's own limbs. Every uncertain case falls back " +
+                          "to censoring. Use 'Off' if you need maximum reliability.");
+    }
+
+    private void DrawOcclusionTuning()
+    {
         // ---- live per-frame counters ----
         var s = occlusion.Frame.Tested > 0 ? occlusion.Frame : occlusion.Prev;
 
-        ImGui.TextUnformatted("This frame");
+        Heading("This frame");
         if (ImGui.BeginTable("##occstats", 2, ImGuiTableFlags.SizingFixedFit))
         {
             Row("regions tested", s.Tested);
@@ -164,7 +177,7 @@ internal sealed partial class ConfigWindow
             ImGui.EndTable();
         }
 
-        ImGui.Separator();
+        Heading("Tuning");
 
         if (ImGui.SliderFloat("Backface slack", ref cfg.BackfaceSlack, 0f, 0.5f)) Changed();
         ImGui.SameLine();
@@ -189,11 +202,6 @@ internal sealed partial class ConfigWindow
             ImGui.SameLine();
             Help("Try 2147483647 if walls are not blocking.");
         }
-
-        ImGui.Separator();
-        ImGui.TextWrapped("Occlusion is best-effort, not a guarantee. It cannot see clothing, " +
-                          "hair, or the character's own limbs. Every uncertain case falls back " +
-                          "to censoring. Use 'Off' if you need maximum reliability.");
     }
 
     // ================= debug =================
@@ -201,8 +209,8 @@ internal sealed partial class ConfigWindow
     private void DrawDebug()
     {
         DrawCost();
-        ImGui.Separator();
 
+        Heading("Markers");
         if (ImGui.Checkbox("On-screen markers", ref cfg.DebugMarkers)) Changed();
         ImGui.SameLine();
         Help("Yellow = raw bone, green = offset point, blue line = body forward. " +
@@ -214,7 +222,39 @@ internal sealed partial class ConfigWindow
         Help("Writes why each region was drawn or hidden next to its marker. The legend below " +
              "explains the words.");
 
-        ImGui.Separator();
+        if (ImGui.TreeNode("Marker legend"))
+        {
+            ImGui.BulletText("ok        - visible, censor drawn");
+            ImGui.BulletText("off       - occlusion disabled");
+            ImGui.BulletText("no-cam    - camera unreadable, censoring unconditionally");
+            ImGui.BulletText("backface  - region faces away from the camera");
+            ImGui.BulletText("wall      - world geometry between camera and region");
+            ImGui.BulletText("actor     - another character in the way");
+            ImGui.BulletText("budget    - ran out of rays this frame, censoring to be safe");
+            ImGui.BulletText("<x> n/m   - occluded, waiting out the hide delay");
+            ImGui.BulletText("clothed   - only cloth under the region, skipped");
+            ImGui.BulletText("[...]     - mesh cover's verdict on what is under the region");
+            ImGui.BulletText("magenta   - mesh cover outline and its posed skin points");
+            ImGui.TreePop();
+        }
+
+        Heading("Log");
+        if (ImGui.Button("Log full diagnostics now")) occlusion.Diagnose();
+        Tip("Writes the camera and occlusion state to the Dalamud log.");
+        ImGui.SameLine();
+        if (ImGui.Button("Camera only")) CameraInfo.Diagnose();
+        Tip("Writes just the camera's state to the Dalamud log.");
+        ImGui.SameLine();
+        if (ImGui.Button("Recalibrate camera")) CameraInfo.Recalibrate();
+        Tip("Looks for the game camera again.");
+        ImGui.TextDisabled("Output goes to the Dalamud log: /xllog, or " +
+                           "%AppData%\\XIVLauncher\\dalamud.log. Filter on 'BoneCensor'.");
+
+        if (!Advanced)
+        {
+            MoreInAdvanced();
+            return;
+        }
 
         if (ImGui.Checkbox("Periodic summary in the log", ref cfg.DebugLogging)) Changed();
         ImGui.SameLine();
@@ -230,35 +270,7 @@ internal sealed partial class ConfigWindow
         ImGui.SameLine();
         Help("Capped at 8 lines per frame. Still very noisy - turn it off when done.");
 
-        ImGui.Separator();
-
-        if (ImGui.Button("Log full diagnostics now")) occlusion.Diagnose();
-        Tip("Writes the camera and occlusion state to the Dalamud log.");
-        ImGui.SameLine();
-        if (ImGui.Button("Camera only")) CameraInfo.Diagnose();
-        Tip("Writes just the camera's state to the Dalamud log.");
-        ImGui.SameLine();
-        if (ImGui.Button("Recalibrate camera")) CameraInfo.Recalibrate();
-        Tip("Looks for the game camera again.");
-
-        ImGui.Separator();
-        ImGui.TextWrapped("Output goes to the Dalamud log: /xllog, or " +
-                          "%AppData%\\XIVLauncher\\dalamud.log. Filter on 'BoneCensor'.");
-
-        ImGui.Separator();
-        ImGui.TextUnformatted("Marker legend");
-        ImGui.BulletText("ok        - visible, censor drawn");
-        ImGui.BulletText("off       - occlusion disabled");
-        ImGui.BulletText("no-cam    - camera unreadable, censoring unconditionally");
-        ImGui.BulletText("backface  - region faces away from the camera");
-        ImGui.BulletText("wall      - world geometry between camera and region");
-        ImGui.BulletText("actor     - another character in the way");
-        ImGui.BulletText("budget    - ran out of rays this frame, censoring to be safe");
-        ImGui.BulletText("<x> n/m   - occluded, waiting out the hide delay");
-        ImGui.BulletText("clothed   - only cloth under the region, skipped");
-        ImGui.BulletText("[...]     - mesh cover's verdict on what is under the region");
-        ImGui.BulletText("magenta   - mesh cover outline and its posed skin points");
-        ImGui.Separator();
+        Heading("Model cache");
         ImGui.TextUnformatted($"Model geometry cache: {MeshExtents.CacheCount} entries");
         if (ImGui.Button("Clear geometry cache")) MeshExtents.ClearCache();
         ImGui.SameLine();
@@ -277,10 +289,8 @@ internal sealed partial class ConfigWindow
             ImGui.TreePop();
         }
 
-        ImGui.Separator();
-        ImGui.TextUnformatted("Auto-fit tuning");
-        ImGui.SameLine();
-        Help("How \"Auto-fit from model\" on the Rules tab measures. The defaults suit most bodies.");
+        Heading("Auto-fit tuning");
+        ImGui.TextDisabled("How \"Auto-fit from model\" in the Regions tab measures. The defaults suit most bodies.");
 
         var fs = (int)cfg.FitSource;
         if (ImGui.Combo("Fit source", ref fs, "Auto\0Bone bounding box\0Mesh vertices\0"))
@@ -413,6 +423,6 @@ internal sealed partial class ConfigWindow
                               (cfg.CoverPastCap
                                   ? "Characters past it got a full-body blur instead of their regions. "
                                   : "Regions past it weren't drawn at all. ") +
-                              "Raise it in the Targets tab, or lower Max distance.");
+                              "Raise it in the Who tab (with Advanced settings on), or lower Max distance.");
     }
 }

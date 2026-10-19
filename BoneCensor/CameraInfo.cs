@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Numerics;
 using CtrlCameraManager = FFXIVClientStructs.FFXIV.Client.Game.Control.CameraManager;
 
@@ -12,7 +12,7 @@ internal static unsafe class CameraInfo
     private static bool calibrated;
     private static long lastFailLog;
 
-    // ---- public state, surfaced in the Occlusion tab --------------------
+    // ---- public state, surfaced in Accuracy > Occlusion --------------------
 
     public static bool Calibrated => calibrated;
     public static Strategy Mode => strategy;

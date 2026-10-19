@@ -184,9 +184,11 @@ internal sealed partial class ConfigWindow
         {
             ImGui.BeginTooltip();
             if (tex is { Width: > 0, Height: > 0 }) ImGui.Image(tex.Handle, Fit(tex.Width, tex.Height, ImageCache.ThumbSide));
+            ImGui.PushTextWrapPos(ImGui.GetFontSize() * 35f);
             ImGui.TextUnformatted(name);
             ImGui.TextDisabled($"{(off ? "Off - click to turn on" : "On - click to turn off")}\n" +
                                $"Chance {chance:0.###}, for {BodyPartMap.Describe(fit)}. Right-click to change.");
+            ImGui.PopTextWrapPos();
             ImGui.EndTooltip();
         }
 

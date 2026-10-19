@@ -10,8 +10,8 @@ This plugin is **not** on the official Dalamud repository and isn't intended to 
 - **Surface anchors.** Pick a spot on a character's mesh (nipple, eye, mouth, a tattoo) and the rule sits on that spot instead of a bone. The spot is remembered by its texture coordinate, so it is found again on other bodies that use the same textures, and it follows the mesh as it moves. On a body whose texture layout differs, it takes the nearest matching point, then the skin nearest where it was picked, before falling back to the bone; the rule shows which it used. Face bones (eyelids, lips, jaw) are also available to ordinary rules.
 - **Effect stacks.** Each region is painted with layers drawn bottom to top: blur, mosaic, box, bars, sticker (a PNG, JPG or animated GIF, or one picked per character from a folder; .pstp sticker packs can be imported into one), noise, text (once, or as a wall of repeated rows, with optional drop shadow), glitch and pixelate. Most layers can be feathered so their edge fades out. Bars, text and stickers can turn with the body. Regions can be circles, rounded squares or squares. Pixelate breaks the real game image into blocks, using a live capture of the frame that only runs while a pixelate layer is on screen; it can average several samples per block so fine detail doesn't flicker, and its grid can stay put on the screen or move with the body. Mosaic (a blur with a grid) and glitch are drawn over the image rather than moving real pixels.
 - **Styles.** Named effect stacks that any number of rules link to; editing a style restyles all of them. Any rule can instead have its own custom stack. Styles can be copied to the clipboard as text and imported back, to share them or keep a backup, and there are ready-made styles to start from. Each layer can have its own shape and size, text layers take a list of captions, each one turned on or off with a click (or import them from a caption collection .json) and stickers a folder of images, chosen once, in order or at random on a timer, or each time the region comes back into view, optionally the same on every region at once.
-- **Sharing a setup.** The Rules tab's **Copy setup** puts every rule, with the styles they use, on the clipboard as text; **Import setup** adds one. Importing never overwrites what you've tuned: a rule you already have (the same rule, or the same name and Bone A) keeps your bones, offsets, radius, anchor, style and overrides, and only gains race overrides for races you hadn't set. Styles you have stay as they are, and a shared style that differs from yours comes in as a copy. Player overrides are never shared, and the import can be undone.
-- **Body parts, chances and packs.** Each rule can say which body part it covers. Sticker folders and captions that say what they're meant for (imported .pstp packs and caption files do) then only use the ones for that part, with face, chest and genitals following the character's body type. With mesh cover on, a region whose skin shows prefers stickers and captions meant for the bare part, and one with only cloth over it those meant for the covered part. Each sticker and caption also keeps its chance, which weighs the random picks. A sticker folder's images show as thumbnails that turn on or off with a click, and stickers and captions both have a right-click menu for their chance and parts. Importing a pack that's already there offers to update it in place. Imported packs are listed in the Style tab, where they can be opened or deleted, and are stored relative to the plugin's folder so shared styles that use them work for anyone who imported the same pack.
+- **Sharing a setup.** The Regions tab's **Copy setup** puts every rule, with the styles they use, on the clipboard as text; **Import setup** adds one. Importing never overwrites what you've tuned: a rule you already have (the same rule, or the same name and Bone A) keeps your bones, offsets, radius, anchor, style and overrides, and only gains race overrides for races you hadn't set. Styles you have stay as they are, and a shared style that differs from yours comes in as a copy. Player overrides are never shared, and the import can be undone.
+- **Body parts, chances and packs.** Each rule can say which body part it covers. Sticker folders and captions that say what they're meant for (imported .pstp packs and caption files do) then only use the ones for that part, with face, chest and genitals following the character's body type. With mesh cover on, a region whose skin shows prefers stickers and captions meant for the bare part, and one with only cloth over it those meant for the covered part. Each sticker and caption also keeps its chance, which weighs the random picks. A sticker folder's images show as thumbnails that turn on or off with a click, and stickers and captions both have a right-click menu for their chance and parts. Importing a pack that's already there offers to update it in place. Imported packs are listed under **Sticker packs** in the Looks tab, where they can be opened or deleted, and are stored relative to the plugin's folder so shared styles that use them work for anyone who imported the same pack.
 - **Offset spaces.** Body frame (fractions of torso length, follows the body's facing), bone local (follows the bone's rotation), or world (metres along the world axes).
 - **Scaling.** Regions follow the bone's live scale, so Customize+ and the height slider are taken into account. Chest rules can also follow the vanilla bust slider.
 - **Per-race offsets.** Target a character and save an offset just for their race and gender.
@@ -83,29 +83,26 @@ You can also do it by hand: bump the version, commit, tag the commit `build-<sho
 | `/censor toggle` | Turn censoring on or off |
 | `/censor recal` | Recalibrate the camera (if occlusion misbehaves) |
 
-The settings window has these tabs:
+The top of the settings window turns censoring on or off and says what it's doing right now (how many characters and regions, or why it's paused). **Advanced settings**, at the top right, shows the settings most setups never need; while it's off they're hidden but still apply. The tabs:
 
-- **Targets** – who gets censored, max distance, the per-frame region cap, and cutscene and gpose behaviour.
-- **Rules** – add, edit and delete regions, run auto-fit, and save per-race offsets.
-- **Coverage** – mesh cover, clothing detection, and a readout of what they find on your target.
-- **Style** – the default effect stack and named styles, each with a live preview, plus import from the clipboard and ready-made styles. A rule's **Style** picker links it to one, or gives it a custom stack of its own.
-- **Occlusion** – occlusion mode, camera status, and live counters.
-- **Bodies** – race, body type and bust filters.
-- **Bones** – lists the targeted character's bones. Click a name to copy it.
-- **Debug** – what censoring costs per frame (CPU time, regions, blur passes, pixelate quads), on-screen markers, logging, the model cache, and auto-fit tuning.
+- **Who** – who gets censored (everyone, everyone but you, a whitelist or blacklist, players only), max distance, cutscene and gpose behaviour, and the race, body type and bust filters.
+- **Regions** – your rules in a list, with the selected one's settings beside it: a **Your target** box (auto-fit, picking a spot, saving an offset for their race or just for them), **Placement**, **Look** (shape, body part and style) and **Overrides**. Also copying and importing whole setups.
+- **Looks** – the default effect stack and named styles in a list, each with a live preview, plus import from the clipboard, ready-made styles, and your imported sticker packs. A rule's **Style** picker links it to one, or gives it a custom stack of its own.
+- **Accuracy** – **Mesh cover** (mesh cover, clothing detection, and what they find on your target) and **Occlusion** (occlusion mode and camera status).
+- **Tools** – **Bones** (the targeted character's bones; click a name to copy it) and **Debug** (what censoring costs per frame, on-screen markers and their legend, and logging; with Advanced settings on, also the model cache and auto-fit tuning).
 
 Three default rules (left chest, right chest, groin) are created on first run.
 
 ### Tips
 
-- **Placing a rule:** turn on **Debug markers**. Yellow is the raw bone, green is the offset point, and the red line is the body's forward direction.
+- **Placing a rule:** tick **Show markers** in the Regions tab. Yellow is the raw bone, green is the offset point, and the blue line is the body's forward direction.
 - **Auto-fit:** target a character standing in a neutral pose, set the rule's offset roughly in the right direction, then press **Auto-fit from model**. The first fit on a character parses all their equipped models, which takes a moment.
-- **Censoring a spot with no bone:** target a character, open the rule, press **Pick spot on target**, and click the spot in the game. Bone A and Offset are rewritten to the spot as a fallback for bodies where it can't be found. Right-click cancels.
-- **Someone's body doesn't fit the defaults:** target them, open the rule, and press **Add player override**. It starts from what they get now. Adjust it, or press **Auto-fit from model** to refit just their override.
-- **Edges still show at some angles:** make sure **Mesh cover** is on (Coverage tab), and raise **Skin search radius** or **Cover padding**. Turn on **Debug markers** to see the mesh cover outline and its skin points in magenta.
-- **Bone names:** use the **Bones** tab. Modded bodies (e.g. IVCS) add extra bones.
-- **Stuttering in crowds:** check the cost readout at the top of the **Debug** tab first. Many blur passes point at feathered blurs; many pixelate quads at Smooth pixelation or small cells. Otherwise lower **Max distance**, or set occlusion to **Off** or **Facing only**. The Debug tab also shows how often **Max regions per frame** is reached; past it, characters get a plain full-body blur (**Cover characters past the cap**, on by default) or nothing.
-- **Occlusion hides a censor that should be visible:** raise **Backface slack** or **Hide after N frames**, or set occlusion to **Off** for maximum reliability.
+- **Censoring a spot with no bone:** target a character, select the rule, press **Pick a spot on them** under Your target, and click the spot in the game. Bone A and Offset are rewritten to the spot as a fallback for bodies where it can't be found. Right-click cancels.
+- **Someone's body doesn't fit the defaults:** target them, select the rule, and press **Give them their own offset** under Your target. It starts from what they get now. Adjust it, or press **Auto-fit from model** to refit just their override.
+- **Edges still show at some angles:** make sure **Mesh cover** is on (Accuracy > Mesh cover), and with Advanced settings on, raise **Skin search radius** or **Cover padding**. Turn on **Show markers** to see the mesh cover outline and its skin points in magenta.
+- **Bone names:** use **Tools > Bones**. Modded bodies (e.g. IVCS) add extra bones.
+- **Stuttering in crowds:** check the cost readout at the top of **Tools > Debug** first. Many blur passes point at feathered blurs; many pixelate quads at Smooth pixelation or small cells. Otherwise lower **Max distance**, or set occlusion to **Off** or **Facing only**. It also shows how often **Max regions per frame** (an advanced setting in the Who tab) is reached; past it, characters get a plain full-body blur (**Cover characters past the cap**, on by default) or nothing.
+- **Occlusion hides a censor that should be visible:** with Advanced settings on, raise **Backface slack** or **Hide after N frames** (Accuracy > Occlusion), or set occlusion to **Off** for maximum reliability.
 
 ### How clothing detection works, and its limits
 
@@ -117,14 +114,14 @@ It can't see through texture tricks. Lace, mesh, or alpha-cut cloth on an ordina
 
 ## Troubleshooting
 
-Logs go to the Dalamud log. Open it with `/xllog` and filter on `BoneCensor`. The **Debug** tab has buttons that dump camera and occlusion diagnostics there.
+Logs go to the Dalamud log. Open it with `/xllog` and filter on `BoneCensor`. **Tools > Debug** has buttons that dump camera and occlusion diagnostics there.
 
 - **"Camera NOT calibrated"** – occlusion stays off and everything is censored. Try `/censor recal` or change zones.
-- **Walls don't block** – in the Occlusion tab, try a **Layer mask** of `2147483647`.
-- **Coverage tab says a body slot failed to decode** – that character's region falls back to the sphere and is never treated as clothed. The model's error is in `/xllog`.
-- **Auto-fit says no usable vertices** – set **Fit source** to *Auto* or *Bone bounding box* in the Debug tab.
+- **Walls don't block** – in Accuracy > Occlusion, with Advanced settings on, try a **Layer mask** of `2147483647`.
+- **Accuracy > Mesh cover says a body slot failed to decode** – that character's region falls back to the sphere and is never treated as clothed. The model's error is in `/xllog`.
+- **Auto-fit says no usable vertices** – set **Fit source** to *Auto* or *Bone bounding box* in Tools > Debug, with Advanced settings on.
 - **Settings look wrong after an update** – when an update converts your settings, the old file is kept first as `settings-v<N>.backup.json` in the plugin's config folder (`pluginConfigs/BoneCensor` in Dalamud's config directory). To go back, unload the plugin, copy it over `pluginConfigs/BoneCensor.json`, and load the previous build.
-- **Deleted a rule or style by mistake** – the Rules and Style tabs show an **Undo delete** button for the last one deleted, until you delete another or reload the plugin.
+- **Deleted a rule or style by mistake** – the Regions and Looks tabs show an **Undo delete** button for the last one deleted, until you delete another or reload the plugin.
 
 ## License
 

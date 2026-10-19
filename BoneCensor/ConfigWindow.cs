@@ -16,6 +16,7 @@ internal sealed partial class ConfigWindow : Window
     private readonly Occlusion occlusion;
     private readonly MeshCover meshCover;
     private readonly EffectPainter painter;
+    private readonly CensorRenderer renderer;
     private readonly FrameCost cost;
     private readonly List<Blob> previewBlobs = new(1);
     private int addKind;
@@ -67,7 +68,7 @@ internal sealed partial class ConfigWindow : Window
     };
 
     public ConfigWindow(Configuration cfg, Occlusion occlusion, MeshCover meshCover, EffectPainter painter,
-                        FrameCost cost)
+                        FrameCost cost, CensorRenderer renderer)
         : base("BoneCensor###bonecensor")
     {
         this.cfg = cfg;
@@ -75,8 +76,10 @@ internal sealed partial class ConfigWindow : Window
         this.meshCover = meshCover;
         this.painter = painter;
         this.cost = cost;
-        Size = new Vector2(600, 660);
+        this.renderer = renderer;
+        Size = new Vector2(860, 720);
         SizeCondition = ImGuiCond.FirstUseEver;
+        SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(560, 420), MaximumSize = new Vector2(float.MaxValue) };
     }
 
     public override void Draw()
@@ -85,14 +88,7 @@ internal sealed partial class ConfigWindow : Window
         PollPick();
         PollImport();
 
-        if (ImGui.Checkbox("Enabled", ref cfg.Enabled)) Changed();
-        ImGui.SameLine();
-        Help("Turns all censoring on or off. The server info bar entry does the same.");
-        ImGui.SameLine();
-        if (ImGui.Checkbox("Debug markers", ref cfg.DebugMarkers)) Changed();
-        ImGui.SameLine();
-        Help("Draws each region's bone and offset point on screen, to help place rules. The Debug " +
-             "tab explains the colours.");
+        DrawTopBar();
 
         if (ImGui.BeginTabBar("##tabs"))
         {
@@ -127,16 +123,110 @@ internal sealed partial class ConfigWindow : Window
         cfg.Save();
     }
 
+    /// On/off, what censoring is doing right now, and the Advanced switch.
+    private void DrawTopBar()
+    {
+        if (ImGui.Checkbox("Enabled", ref cfg.Enabled)) Changed();
+        Tip("Turns all censoring on or off. The server info bar entry does the same.");
+
+        ImGui.SameLine();
+        var (status, colour) = Status();
+        ImGui.TextColored(colour, status);
+
+        // The Advanced switch sits at the right edge.
+        const string Label = "Advanced settings";
+        var style = ImGui.GetStyle();
+        var width = ImGui.GetFrameHeight() + style.ItemInnerSpacing.X + ImGui.CalcTextSize(Label).X;
+        var right = ImGui.GetWindowContentRegionMax().X - width;
+        if (right > ImGui.GetCursorPosX() + style.ItemSpacing.X) ImGui.SameLine(right);
+        if (ImGui.Checkbox(Label, ref cfg.ShowAdvanced)) Changed();
+        Tip("Shows the settings most setups never need: offset spaces and mirroring, mesh cover and " +
+            "occlusion tuning, auto-fit tuning and logging. Hidden settings keep working as set.");
+
+        ImGui.Spacing();
+    }
+
+    private (string Text, Vector4 Colour) Status()
+    {
+        var grey = ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled];
+        if (!cfg.Enabled) return ("Off", grey);
+
+        var paused = renderer.Paused;
+        if (paused.Length > 0) return ($"Paused: {paused}", new Vector4(1f, 0.8f, 0.35f, 1f));
+        if (!cfg.Rules.Exists(r => r.Enabled)) return ("No regions are turned on", new Vector4(1f, 0.8f, 0.35f, 1f));
+
+        var s = cost.Last;
+        if (s.Frames == 0) return ("Waiting for the game...", grey);
+
+        var chars = (int)Math.Round(s.Characters);
+        var regions = (int)Math.Round(s.Regions);
+        return (chars == 0
+                    ? "On - nobody in range right now"
+                    : $"On - {chars} {(chars == 1 ? "character" : "characters")}, {regions} {(regions == 1 ? "region" : "regions")}",
+                new Vector4(0.45f, 0.9f, 0.5f, 1f));
+    }
+
     private void DrawTabs()
     {
-        if (ImGui.BeginTabItem("Targets"))   { DrawTargets();     ImGui.EndTabItem(); }
-        if (ImGui.BeginTabItem("Rules"))     { DrawRules();       ImGui.EndTabItem(); }
-        if (ImGui.BeginTabItem("Style"))     { DrawStyle();       ImGui.EndTabItem(); }
-        if (ImGui.BeginTabItem("Coverage"))  { DrawCoverage();    ImGui.EndTabItem(); }
-        if (ImGui.BeginTabItem("Occlusion")) { DrawOcclusion();   ImGui.EndTabItem(); }
-        if (ImGui.BeginTabItem("Bodies"))    { DrawBodies();      ImGui.EndTabItem(); }
-        if (ImGui.BeginTabItem("Bones"))     { DrawBoneBrowser(); ImGui.EndTabItem(); }
-        if (ImGui.BeginTabItem("Debug"))     { DrawDebug();       ImGui.EndTabItem(); }
+        Tab("Who", () =>
+        {
+            DrawTargets();
+            Heading("Bodies");
+            DrawBodies();
+        });
+        Tab("Regions", DrawRules);
+        Tab("Looks", DrawStyle);
+        Tab("Accuracy", () => SubTabs("##accuracy", ("Mesh cover", DrawCoverage), ("Occlusion", DrawOcclusion)));
+        Tab("Tools", () => SubTabs("##tools", ("Bones", DrawBoneBrowser), ("Debug", DrawDebug)));
+    }
+
+    private void Tab(string name, Action draw)
+    {
+        if (!ImGui.BeginTabItem(name)) return;
+        Pane(draw);
+        ImGui.EndTabItem();
+    }
+
+    private void SubTabs(string id, params (string Name, Action Draw)[] tabs)
+    {
+        if (!ImGui.BeginTabBar(id)) return;
+        foreach (var (name, draw) in tabs)
+        {
+            if (!ImGui.BeginTabItem(name)) continue;
+            ImGui.Spacing();
+            draw();
+            ImGui.EndTabItem();
+        }
+
+        ImGui.EndTabBar();
+    }
+
+    /// Draws `draw` with the window's usual control width: most of the space,
+    /// leaving room for labels, but never sprawling across a wide window.
+    /// Each child window needs its own, since widths don't carry into them.
+    private static void Pane(Action draw)
+    {
+        ImGui.PushItemWidth(MathF.Min(ImGui.GetContentRegionAvail().X * 0.55f, 340f));
+        try { draw(); }
+        finally { ImGui.PopItemWidth(); }
+    }
+
+    /// A section title with a rule under it.
+    private static void Heading(string title)
+    {
+        ImGui.Spacing();
+        ImGui.Spacing();
+        ImGui.TextUnformatted(title);
+        ImGui.Separator();
+        ImGui.Spacing();
+    }
+
+    private bool Advanced => cfg.ShowAdvanced;
+
+    /// Says that a section has more settings behind the Advanced switch.
+    private void MoreInAdvanced()
+    {
+        if (!Advanced) ImGui.TextDisabled("More settings here with \"Advanced settings\" on (top right).");
     }
 
     private static void Help(string text)
@@ -148,7 +238,18 @@ internal sealed partial class ConfigWindow : Window
     /// Tooltip on the item just drawn, for controls too small for a (?).
     private static void Tip(string text)
     {
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip(text);
+        if (ImGui.IsItemHovered()) WrappedTooltip(text);
+    }
+
+    /// A tooltip that wraps at about 35 characters' width of the current
+    /// font, instead of one line as long as its text.
+    private static void WrappedTooltip(string text)
+    {
+        ImGui.BeginTooltip();
+        ImGui.PushTextWrapPos(ImGui.GetFontSize() * 35f);
+        ImGui.TextUnformatted(text);
+        ImGui.PopTextWrapPos();
+        ImGui.EndTooltip();
     }
 
     private static void Row(string label, int value) => Row(label, value.ToString());

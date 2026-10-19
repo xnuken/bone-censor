@@ -5,7 +5,7 @@ using Dalamud.Bindings.ImGui;
 
 namespace BoneCensor;
 
-/// Style tab and each rule's style: stacks, previews, sharing.
+/// Looks tab and each rule's style: stacks, previews, sharing.
 internal sealed partial class ConfigWindow
 {
     // ================= style =================
@@ -34,87 +34,141 @@ internal sealed partial class ConfigWindow
 
     // Result of the last copy, paste or import, shown under the buttons.
     private string shareNote = string.Empty;
-    private Guid? shareNoteRule;    // null = the Style tab's
+    private Guid? shareNoteRule;    // null = the Looks tab's
     private int presetPick;
 
     // The last style deleted and where it was, for Undo. Rules keep the
     // deleted style's Id, so they link back to it when it returns.
     private (CensorStyle Style, int At)? deletedStyle;
 
+    // What the Looks editor shows: a style by Id, the default stack
+    // (Guid.Empty), or the sticker packs.
+    private Guid selectedStyle;
+    private bool showPacks;
+
     private void DrawStyle()
     {
-        ImGui.TextWrapped("Styles are effect stacks that rules link to: change a style and every rule " +
-                          "using it changes with it. A rule can also have its own stack instead. " +
-                          "Layers are drawn top of the list first, each one over the last.");
-        ImGui.Separator();
+        if (ImGui.Button("New style"))
+        {
+            var st = CopyStyle(cfg.DefaultEffects, $"Style {cfg.Styles.Count + 1}");
+            cfg.Styles.Add(st);
+            Select(st.Id);
+            Changed();
+        }
 
+        Tip("Adds a style, starting as a copy of the default one. Styles are effect stacks that rules " +
+            "link to: change a style and every rule using it changes with it.");
+
+        ImGui.SameLine();
         DrawStyleSources();
-        ImGui.Separator();
 
         if (deletedStyle is { } ds)
         {
             if (ImGui.Button($"Undo delete: {ds.Style.Name}###undo-style"))
             {
                 cfg.Styles.Insert(Math.Min(ds.At, cfg.Styles.Count), ds.Style);
+                Select(ds.Style.Id);
                 deletedStyle = null;
                 Changed();
             }
 
-            ImGui.SameLine();
-            Help("Brings the style back, and every rule that used it goes back to using it.");
+            Tip("Brings the style back, and every rule that used it goes back to using it.");
         }
 
-        if (ImGui.CollapsingHeader($"Default ({Uses(Guid.Empty)} rules)###style-default"))
-        {
-            ImGui.PushID("style-default");
-            ImGui.TextDisabled("Used by rules with no style of their own, and when a style is deleted.");
-            CopyButton("Default", cfg.DefaultEffects);
-            DrawEffectStack(cfg.DefaultEffects, RegionShape.Circle);
-            ImGui.PopID();
-        }
+        if (shareNoteRule == null && shareNote.Length > 0) ImGui.TextWrapped(shareNote);
+        ImGui.Separator();
 
-        CensorStyle? delete = null, duplicate = null;
-        foreach (var st in cfg.Styles)
-        {
-            ImGui.PushID(st.Id.ToString());
-            if (ImGui.CollapsingHeader($"{st.Name} ({Uses(st.Id)} rules)###style"))
+        if (selectedStyle != Guid.Empty && cfg.StyleById(selectedStyle) == null) selectedStyle = Guid.Empty;
+
+        DrawStyleList();
+        ImGui.SameLine();
+        if (ImGui.BeginChild("##styleedit", Vector2.Zero, false))
+            Pane(() =>
             {
-                if (ImGui.InputText("Name", ref st.Name, 64)) Changed();
-                if (ImGui.Button("Duplicate")) duplicate = st;
-                Tip("Adds a copy of this style. Rules stay linked to this one.");
-                ImGui.SameLine();
-                if (ImGui.Button("Delete")) delete = st;
-                ImGui.SameLine();
-                Help("Rules using a deleted style go back to the default. An Undo button appears " +
-                     "at the top.");
-                ImGui.SameLine();
-                CopyButton(st.Name, st.Effects);
-                DrawEffectStack(st.Effects, RegionShape.Circle);
+                if (showPacks) DrawPacks();
+                else if (cfg.StyleById(selectedStyle) is { } st) DrawStyleEditor(st);
+                else DrawDefaultStyle();
+            });
+
+        ImGui.EndChild();
+    }
+
+    private void Select(Guid style)
+    {
+        selectedStyle = style;
+        showPacks = false;
+    }
+
+    private void DrawStyleList()
+    {
+        var labels = cfg.Styles.ConvertAll(st => $"{st.Name}  ({Uses(st.Id)})");
+        if (ImGui.BeginChild("##stylelist", new Vector2(ListWidth(labels), 0f), true))
+        {
+            if (ImGui.Selectable($"Default  ({Uses(Guid.Empty)})###default", !showPacks && selectedStyle == Guid.Empty))
+                Select(Guid.Empty);
+            Tip("Used by rules with no style of their own. The number is how many rules use it.");
+
+            for (var i = 0; i < cfg.Styles.Count; i++)
+            {
+                var st = cfg.Styles[i];
+                ImGui.PushID(st.Id.ToString());
+                if (ImGui.Selectable($"{labels[i]}###style", !showPacks && selectedStyle == st.Id)) Select(st.Id);
+                if (ImGui.CalcTextSize(labels[i]).X > ImGui.GetItemRectSize().X)
+                    Tip($"{st.Name} - used by {Uses(st.Id)} {(Uses(st.Id) == 1 ? "rule" : "rules")}");
+                ImGui.PopID();
             }
 
-            ImGui.PopID();
+            ImGui.Spacing();
+            ImGui.Separator();
+            ImGui.Spacing();
+            if (ImGui.Selectable("Sticker packs###packs", showPacks)) showPacks = true;
+            Tip("The .pstp packs you've imported: open or delete them.");
         }
 
-        if (delete != null)
+        ImGui.EndChild();
+    }
+
+    private void DrawDefaultStyle()
+    {
+        ImGui.PushID("style-default");
+        ImGui.TextUnformatted("Default");
+        ImGui.TextDisabled("Used by rules with no style of their own, and when a style is deleted.");
+        CopyButton("Default", cfg.DefaultEffects);
+        Heading("Layers");
+        DrawEffectStack(cfg.DefaultEffects, RegionShape.Circle);
+        ImGui.PopID();
+    }
+
+    private void DrawStyleEditor(CensorStyle st)
+    {
+        ImGui.PushID(st.Id.ToString());
+        if (ImGui.InputText("Name", ref st.Name, 64)) Changed();
+
+        if (ImGui.Button("Duplicate"))
         {
-            deletedStyle = (delete, cfg.Styles.IndexOf(delete));
-            cfg.Styles.Remove(delete);
+            var copy = CopyStyle(st.Effects, $"{st.Name} copy");
+            cfg.Styles.Add(copy);
+            Select(copy.Id);
             Changed();
         }
-        if (duplicate != null) { cfg.Styles.Add(CopyStyle(duplicate.Effects, $"{duplicate.Name} copy")); Changed(); }
 
-        ImGui.Separator();
-        if (ImGui.Button("New style"))
-        {
-            cfg.Styles.Add(CopyStyle(cfg.DefaultEffects, $"Style {cfg.Styles.Count + 1}"));
-            Changed();
-        }
-
+        Tip("Adds a copy of this style. Rules stay linked to this one.");
         ImGui.SameLine();
-        Help("Starts as a copy of the default stack.");
+        if (ImGui.Button("Delete"))
+        {
+            deletedStyle = (st, cfg.Styles.IndexOf(st));
+            cfg.Styles.Remove(st);
+            Select(Guid.Empty);
+            Changed();
+        }
 
-        ImGui.Separator();
-        DrawPacks();
+        Tip("Rules using a deleted style go back to the default. An Undo button appears at the top.");
+        ImGui.SameLine();
+        CopyButton(st.Name, st.Effects);
+
+        Heading("Layers");
+        DrawEffectStack(st.Effects, RegionShape.Circle);
+        ImGui.PopID();
     }
 
     // Imported packs on disk, re-listed every couple of seconds while shown.
@@ -124,8 +178,7 @@ internal sealed partial class ConfigWindow
 
     private void DrawPacks()
     {
-        if (!ImGui.CollapsingHeader("Imported sticker packs###packs")) return;
-
+        ImGui.TextUnformatted("Sticker packs");
         var root = StickerPaths.PacksRoot;
         var now = Environment.TickCount64;
         if (now - packsListedAt > 2000)
@@ -157,7 +210,7 @@ internal sealed partial class ConfigWindow
             if (ImGui.SmallButton("Delete")) delete = pack.Folder;
             if (!ctrl) ImGui.EndDisabled();
             if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                ImGui.SetTooltip("Hold Ctrl and click to delete this pack's folder for good. Layers using " +
+                WrappedTooltip("Hold Ctrl and click to delete this pack's folder for good. Layers using " +
                                  "it fall back to their fill colour.");
             ImGui.PopID();
         }
@@ -223,6 +276,7 @@ internal sealed partial class ConfigWindow
             if (StyleShare.TryImport(ImGui.GetClipboardText(), out var st, out var error))
             {
                 cfg.Styles.Add(st);
+                Select(st.Id);
                 Note($"Imported \"{st.Name}\" ({st.Effects.Count} layers).");
                 Changed();
             }
@@ -232,19 +286,20 @@ internal sealed partial class ConfigWindow
             }
         }
 
-        ImGui.SameLine();
-        Help("Adds a style someone copied with \"Copy to clipboard\". Sticker images aren't part of " +
-             "it: a sticker layer keeps the file path it had, which only works if you have the same file.");
+        Tip("Adds a style someone copied with \"Copy to clipboard\". Sticker images aren't part of " +
+            "it: a sticker layer keeps the file path it had, which only works if you have the same file " +
+            "or imported the same pack.");
 
+        ImGui.SameLine();
         var presets = StylePresets.All;
         presetPick = Math.Clamp(presetPick, 0, presets.Length - 1);
-        ImGui.SetNextItemWidth(200f);
+        ImGui.SetNextItemWidth(180f);
         if (ImGui.BeginCombo("##preset", presets[presetPick].Name))
         {
             for (var i = 0; i < presets.Length; i++)
             {
                 if (ImGui.Selectable(presets[i].Name, i == presetPick)) presetPick = i;
-                if (ImGui.IsItemHovered()) ImGui.SetTooltip(presets[i].About);
+                Tip(presets[i].About);
             }
 
             ImGui.EndCombo();
@@ -254,16 +309,15 @@ internal sealed partial class ConfigWindow
         if (ImGui.Button("Add ready-made style"))
         {
             var preset = presets[presetPick];
-            cfg.Styles.Add(new CensorStyle { Name = preset.Name, Effects = preset.Make() });
-            Note($"Added \"{preset.Name}\". Link rules to it from the Rules tab.");
+            var added = new CensorStyle { Name = preset.Name, Effects = preset.Make() };
+            cfg.Styles.Add(added);
+            Select(added.Id);
+            Note($"Added \"{preset.Name}\". Link rules to it from the Regions tab, under Look.");
             Changed();
         }
 
-        ImGui.SameLine();
-        Help("Adds the style picked on the left to your styles. No rule changes until you link it " +
-             "to the style. Hover a style in the list for what it does.");
-
-        if (shareNoteRule == null && shareNote.Length > 0) ImGui.TextWrapped(shareNote);
+        Tip("Adds the ready-made style picked on the left to your styles. No rule changes until you " +
+            "link it to the style. Hover a style in the drop-down for what it does.");
     }
 
     private void Note(string note, Guid? rule = null)
@@ -342,7 +396,7 @@ internal sealed partial class ConfigWindow
 
         ImGui.SameLine();
         Help("Link the rule to a style so it changes with every other rule on that style, or pick " +
-             "Custom to give this rule layers of its own. Styles are edited in the Style tab.");
+             "Custom to give this rule layers of its own. Styles are edited in the Looks tab.");
 
         if (rule.Effects.Count > 0)
         {
@@ -381,7 +435,7 @@ internal sealed partial class ConfigWindow
             }
 
             ImGui.SameLine();
-            Help("Copy and paste work with the same text as the Style tab's copy and import, so a " +
+            Help("Copy and paste work with the same text as the Looks tab's copy and import, so a " +
                  "style can become one rule's own layers and back.");
             if (shareNoteRule == rule.Id && shareNote.Length > 0) ImGui.TextWrapped(shareNote);
 
@@ -389,7 +443,7 @@ internal sealed partial class ConfigWindow
         }
         else
         {
-            ImGui.TextDisabled("Edit this style in the Style tab. Preview with this rule's shape:");
+            ImGui.TextDisabled("Edit this style in the Looks tab. Preview with this rule's shape:");
             DrawPreview(cfg.EffectsFor(rule), rule.Shape);
         }
     }

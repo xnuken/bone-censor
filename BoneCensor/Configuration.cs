@@ -73,6 +73,10 @@ public class Configuration : IPluginConfiguration
     /// On/off entry in the server info bar; click to toggle.
     public bool ShowInStatusBar = true;
 
+    /// Settings window: show the settings most setups never need. Only
+    /// changes what's shown; hidden settings still apply.
+    public bool ShowAdvanced = false;
+
 
     // ================= debug / logging =================
 
