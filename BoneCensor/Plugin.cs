@@ -1,4 +1,5 @@
 ﻿using System;
+using System.IO;
 using Dalamud.Game.Command;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin;
@@ -20,6 +21,7 @@ public sealed class Plugin : IDalamudPlugin
         pi.Create<Svc>();
 
         cfg = pi.GetPluginConfig() as Configuration ?? Configuration.Default();
+        if (cfg.Version < Configuration.CurrentVersion) BackUpConfig(pi, cfg.Version);
         if (cfg.Migrate()) cfg.Save();
 
         occlusion = new Occlusion(cfg);
@@ -41,6 +43,29 @@ public sealed class Plugin : IDalamudPlugin
             HelpMessage = "/censor - open settings. /censor toggle - enable or disable. " +
                           "/censor recal - recalibrate the camera matrix.",
         });
+    }
+
+    /// Keeps the settings file as it was before Migrate rewrites it, once
+    /// per old version, so a bad update can be undone by hand. Updating goes
+    /// ahead even if this fails.
+    private static void BackUpConfig(IDalamudPluginInterface pi, int version)
+    {
+        try
+        {
+            var file = pi.ConfigFile;
+            if (!file.Exists) return;
+
+            pi.ConfigDirectory.Create();
+            var backup = Path.Combine(pi.ConfigDirectory.FullName, $"settings-v{version}.backup.json");
+            if (File.Exists(backup)) return;
+
+            file.CopyTo(backup);
+            Svc.Log.Information($"[BoneCensor] Backed up version {version} settings to {backup} before updating them");
+        }
+        catch (Exception ex)
+        {
+            Svc.Log.Warning(ex, "[BoneCensor] Couldn't back up the settings before updating them");
+        }
     }
 
     private void OpenUi() => window.IsOpen = true;

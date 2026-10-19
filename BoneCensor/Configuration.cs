@@ -53,7 +53,10 @@ public enum FitSource
 [Serializable]
 public class Configuration : IPluginConfiguration
 {
-    public int Version { get; set; } = 3;
+    /// What Migrate brings older configs up to.
+    public const int CurrentVersion = 3;
+
+    public int Version { get; set; } = CurrentVersion;
 
     // ================= master =================
 
@@ -226,7 +229,7 @@ public class Configuration : IPluginConfiguration
     /// changed anything, so the caller saves.
     public bool Migrate()
     {
-        if (Version >= 3) return false;
+        if (Version >= CurrentVersion) return false;
 
         if (Version < 2)
         {
@@ -246,7 +249,7 @@ public class Configuration : IPluginConfiguration
             if (rule.Mode != CensorMode.Blur) rule.Effects.Add(LegacyEffect(rule.Mode, rule.StickerPath));
         }
 
-        Version = 3;
+        Version = CurrentVersion;
         return true;
     }
 

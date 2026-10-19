@@ -11,12 +11,27 @@ internal sealed partial class ConfigWindow
 {
     // ================= rules =================
 
+    // The last rule deleted and where it was, for Undo. Its Id comes back
+    // with it, so per-character state still matches it.
+    private (CensorRule Rule, int At)? deletedRule;
+
     private void DrawRules()
     {
         if (ImGui.Button("Add rule"))
         {
             cfg.Rules.Add(new CensorRule());
             Changed();
+        }
+
+        if (deletedRule is { } dr)
+        {
+            ImGui.SameLine();
+            if (ImGui.Button($"Undo delete: {dr.Rule.Name}###undo-rule"))
+            {
+                cfg.Rules.Insert(Math.Min(dr.At, cfg.Rules.Count), dr.Rule);
+                deletedRule = null;
+                Changed();
+            }
         }
 
         ImGui.Separator();
@@ -190,6 +205,7 @@ internal sealed partial class ConfigWindow
 
         if (deleteAt is { } d)
         {
+            deletedRule = (cfg.Rules[d], d);
             cfg.Rules.RemoveAt(d);
             Changed();
         }

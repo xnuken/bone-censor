@@ -106,6 +106,8 @@ Logs go to the Dalamud log. Open it with `/xllog` and filter on `BoneCensor`. Th
 - **Walls don't block** – in the Occlusion tab, try a **Layer mask** of `2147483647`.
 - **Coverage tab says a body slot failed to decode** – that character's region falls back to the sphere and is never treated as clothed. The model's error is in `/xllog`.
 - **Auto-fit says no usable vertices** – set **Fit source** to *Auto* or *Bone bounding box* in the Debug tab.
+- **Settings look wrong after an update** – when an update converts your settings, the old file is kept first as `settings-v<N>.backup.json` in the plugin's config folder (`pluginConfigs/BoneCensor` in Dalamud's config directory). To go back, unload the plugin, copy it over `pluginConfigs/BoneCensor.json`, and load the previous build.
+- **Deleted a rule or style by mistake** – the Rules and Style tabs show an **Undo delete** button for the last one deleted, until you delete another or reload the plugin.
 
 ## License
 

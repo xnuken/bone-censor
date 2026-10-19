@@ -1,15 +1,16 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>0.0.0.1</Version>
+    <Version>0.2.0.0</Version>
     <!-- Manifest fields (see https://github.com/goatcorp/DalamudPackager/blob/827d88dc/DalamudPackager/DalamudPackager.cs#L420) -->
     <Author>xnuken</Author>
     <Name>BoneCensor</Name>
-    <Punchline>Blurs, pixelates or covers body regions, anchored to character bones.</Punchline>
-    <Description>Draws censor regions (blur, mosaic, solid colour or a sticker) that follow skeleton bones on nearby characters.
-Rules are configurable per bone, with per-race offsets, auto-fitting from the character's model, and optional occlusion so regions hidden from view aren't drawn.</Description>
+    <Punchline>Censors body regions on characters with layered blur, pixelation, bars, stickers, text and more.</Punchline>
+    <Description>Draws censor regions that follow nearby characters' skeletons, or spots picked on their mesh such as nipples, eyes or mouth.
+Each region is painted with a stack of effects: blur, real pixelation, mosaic, box, bars, stickers (including animated GIFs), noise, text or a wall of text, and glitch, with feathered edges. Named styles let many rules share a look, and can be shared as text.
+Rules support per-race and per-player offsets, auto-fitting from the character's model, mesh cover that follows the real skin, optional clothing detection, and optional occlusion so hidden regions aren't drawn.</Description>
     <RepoUrl>https://github.com/xnuken/bone-censor</RepoUrl>
-    <Tags>censor;blur;overlay</Tags>
+    <Tags>censor;blur;pixelate;overlay</Tags>
   </PropertyGroup>
 
   <ItemGroup>

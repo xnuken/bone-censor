@@ -19,6 +19,10 @@ internal sealed partial class ConfigWindow
     private Guid? shareNoteRule;    // null = the Style tab's
     private int presetPick;
 
+    // The last style deleted and where it was, for Undo. Rules keep the
+    // deleted style's Id, so they link back to it when it returns.
+    private (CensorStyle Style, int At)? deletedStyle;
+
     private void DrawStyle()
     {
         ImGui.TextWrapped("Styles are effect stacks that rules link to: change a style and every rule " +
@@ -28,6 +32,19 @@ internal sealed partial class ConfigWindow
 
         DrawStyleSources();
         ImGui.Separator();
+
+        if (deletedStyle is { } ds)
+        {
+            if (ImGui.Button($"Undo delete: {ds.Style.Name}###undo-style"))
+            {
+                cfg.Styles.Insert(Math.Min(ds.At, cfg.Styles.Count), ds.Style);
+                deletedStyle = null;
+                Changed();
+            }
+
+            ImGui.SameLine();
+            Help("Brings the style back, and every rule that used it goes back to using it.");
+        }
 
         if (ImGui.CollapsingHeader($"Default ({Uses(Guid.Empty)} rules)###style-default"))
         {
@@ -58,7 +75,12 @@ internal sealed partial class ConfigWindow
             ImGui.PopID();
         }
 
-        if (delete != null) { cfg.Styles.Remove(delete); Changed(); }
+        if (delete != null)
+        {
+            deletedStyle = (delete, cfg.Styles.IndexOf(delete));
+            cfg.Styles.Remove(delete);
+            Changed();
+        }
         if (duplicate != null) { cfg.Styles.Add(CopyStyle(duplicate.Effects, $"{duplicate.Name} copy")); Changed(); }
 
         ImGui.Separator();
