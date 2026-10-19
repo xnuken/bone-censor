@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Numerics;
 using Dalamud.Interface.Utility;
 using FFXIVClientStructs.FFXIV.Client.Game.Control;
@@ -15,22 +15,38 @@ internal static unsafe class Projection
     /// Closer than this to the camera plane, screen positions are meaningless.
     public const float MinDepth = 0.05f;
 
+    // The camera as of BeginFrame. Every projection in a frame used to read
+    // it again; the camera doesn't move during our drawing.
+    private static bool valid;
+    private static Matrix4x4 viewProj;
+    private static Vector2 size;
+    private static Vector2 viewportPos;
+
+    /// Once per frame, before anything projects.
+    public static void BeginFrame()
+    {
+        var control = Control.Instance();
+        var device = Device.Instance();
+        valid = control != null && device != null;
+        if (!valid) return;
+
+        viewProj = control->ViewProjectionMatrix;
+        size = new Vector2(device->Width, device->Height);
+        viewportPos = ImGuiHelpers.MainViewport.Pos;
+    }
+
     public static bool WorldToScreen(Vector3 world, out Vector2 screen, out float depth)
     {
         screen = default;
         depth = 0f;
+        if (!valid) return false;
 
-        var control = Control.Instance();
-        var device = Device.Instance();
-        if (control == null || device == null) return false;
-
-        var p = Vector4.Transform(new Vector4(world, 1f), control->ViewProjectionMatrix);
+        var p = Vector4.Transform(new Vector4(world, 1f), viewProj);
         depth = p.W;
         if (p.W < MinDepth) return false;
 
-        var vp = ImGuiHelpers.MainViewport.Pos;
-        screen = new Vector2(vp.X + 0.5f * device->Width * (p.X / p.W + 1f),
-                             vp.Y + 0.5f * device->Height * (1f - p.Y / p.W));
+        screen = new Vector2(viewportPos.X + 0.5f * size.X * (p.X / p.W + 1f),
+                             viewportPos.Y + 0.5f * size.Y * (1f - p.Y / p.W));
         return float.IsFinite(screen.X) && float.IsFinite(screen.Y);
     }
 
@@ -38,17 +54,13 @@ internal static unsafe class Projection
     public static bool TryScreenRay(Vector2 screen, out Vector3 origin, out Vector3 dir)
     {
         origin = dir = default;
+        if (!valid) return false;
 
-        var control = Control.Instance();
-        var device = Device.Instance();
-        if (control == null || device == null) return false;
-
-        var vp = control->ViewProjectionMatrix;
+        var vp = viewProj;
         if (!Matrix4x4.Invert(vp, out var inv)) return false;
 
-        var at = ImGuiHelpers.MainViewport.Pos;
-        var x = (screen.X - at.X) / (0.5f * device->Width) - 1f;
-        var y = 1f - (screen.Y - at.Y) / (0.5f * device->Height);
+        var x = (screen.X - viewportPos.X) / (0.5f * size.X) - 1f;
+        var y = 1f - (screen.Y - viewportPos.Y) / (0.5f * size.Y);
 
         // Two depths inside the frustum. Which one is nearer depends on
         // whether the projection uses reversed Z, so ask the matrix.

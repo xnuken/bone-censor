@@ -1,6 +1,9 @@
-using System;
+﻿using System;
+using System.Collections.Generic;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.ClientState.Objects.Types;
+
+using CSGameObject = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
 
 namespace BoneCensor;
 
@@ -26,6 +29,54 @@ internal static class PlayerKey
 
         var world = chr is IPlayerCharacter pc ? pc.HomeWorld.ValueNullable?.Name.ExtractText() : null;
         return string.IsNullOrEmpty(world) ? name : $"{name}@{world}";
+    }
+}
+
+/// A character's name and PlayerKey, decoded once and kept while the name
+/// bytes in game memory and the home world still match. Both used to be
+/// decoded for every character every frame. Draw thread only.
+internal static unsafe class NameCache
+{
+    private sealed class Entry
+    {
+        public byte[] Raw = Array.Empty<byte>();
+        public uint World;
+        public string Name = string.Empty;
+        public string? Key;
+        public bool KeyRead;
+    }
+
+    private static readonly Dictionary<nint, Entry> Entries = new();
+
+    public static string Name(ICharacter chr) => Get(chr).Name;
+
+    /// PlayerKey.For, cached.
+    public static string? Key(ICharacter chr)
+    {
+        var e = Get(chr);
+        if (!e.KeyRead)
+        {
+            e.Key = PlayerKey.For(chr);
+            e.KeyRead = true;
+        }
+
+        return e.Key;
+    }
+
+    private static Entry Get(ICharacter chr)
+    {
+        var go = (CSGameObject*)chr.Address;
+        ReadOnlySpan<byte> raw = go->Name;
+        var end = raw.IndexOf((byte)0);
+        if (end >= 0) raw = raw[..end];
+
+        var world = chr is IPlayerCharacter pc ? pc.HomeWorld.RowId : 0;
+        if (Entries.TryGetValue(chr.Address, out var e) && e.World == world && raw.SequenceEqual(e.Raw)) return e;
+
+        // Characters come and go; start over rather than track which left.
+        if (Entries.Count > 2048) Entries.Clear();
+        Entries[chr.Address] = e = new Entry { Raw = raw.ToArray(), World = world, Name = chr.Name.TextValue };
+        return e;
     }
 }
 

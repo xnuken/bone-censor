@@ -62,7 +62,7 @@ internal sealed class CensorRenderer
         var me = Svc.Objects.LocalPlayer;
         if (me == null) return;
 
-        // Building "Name@World" allocates, so only do it when someone has one.
+        // Only look up "Name@World" when someone has a player override.
         var anyPlayerOverrides = false;
         var anyAnchors = false;
         foreach (var r in cfg.Rules)
@@ -115,7 +115,7 @@ internal sealed class CensorRenderer
             cost.Characters++;
             var yawFwd = new Vector3(MathF.Sin(chr.Rotation), 0f, MathF.Cos(chr.Rotation));
             var frame  = BodyFrame.Build(bones, yawFwd);
-            var who    = anyPlayerOverrides ? PlayerKey.For(chr) : null;
+            var who    = anyPlayerOverrides ? NameCache.Key(chr) : null;
             var actor  = useMesh ? meshCover.Actor(chr) : null;
             cutShort = false;
 
@@ -243,8 +243,8 @@ internal sealed class CensorRenderer
         {
             TargetFilter.Everyone      => true,
             TargetFilter.EveryoneButMe => chr.GameObjectId != myId,
-            TargetFilter.Whitelist     => cfg.NameList.Contains(chr.Name.TextValue),
-            TargetFilter.Blacklist     => !cfg.NameList.Contains(chr.Name.TextValue),
+            TargetFilter.Whitelist     => cfg.NameList.Contains(NameCache.Name(chr)),
+            TargetFilter.Blacklist     => !cfg.NameList.Contains(NameCache.Name(chr)),
             _ => false,
         };
     }

@@ -91,6 +91,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnDraw()
     {
+        Projection.BeginFrame();
         painter.BeginFrame();
         cost.Begin();
 

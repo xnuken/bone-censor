@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Numerics;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
@@ -109,6 +109,39 @@ internal static unsafe class SkeletonReader
     // Framework thread only, like every caller.
     private static readonly List<(string Name, BoneXf Xf)> Scratch = new(256);
 
+    // Bone names per havok skeleton. Decoding a name allocates a string, and
+    // every bone of every character is read every frame, so names are kept
+    // and only re-read when the bytes in memory stop matching them.
+    private static readonly Dictionary<nint, string?[]> Names = new();
+
+    /// The name of bone `i`, from the cache when it still matches memory.
+    private static string? BoneName(hkaSkeleton* hk, int i, int count)
+    {
+        if (!Names.TryGetValue((nint)hk, out var names) || names.Length != count)
+        {
+            // Skeletons come and go with characters and zones; start over
+            // rather than track which are gone.
+            if (Names.Count > 1024) Names.Clear();
+            Names[(nint)hk] = names = new string?[count];
+        }
+
+        var raw = (byte*)((ulong)hk->Bones[i].Name.StringAndFlag & ~1UL);
+        if (raw == null) return null;
+
+        var cached = names[i];
+        if (cached != null && Matches(raw, cached)) return cached;
+        return names[i] = hk->Bones[i].Name.String;
+    }
+
+    /// Whether the NUL-terminated bytes at `raw` spell `s`. Bone names are
+    /// ASCII; anything else simply never matches and is decoded each time.
+    private static bool Matches(byte* raw, string s)
+    {
+        for (var i = 0; i < s.Length; i++)
+            if (raw[i] != s[i] || s[i] > 0x7F) return false;
+        return raw[s.Length] == 0;
+    }
+
     private static bool ReadModelPose(hkaPose* pose, Matrix4x4 m, Quaternion drawRot, Vector3 ds,
                                       List<(string Name, BoneXf Xf)> into)
     {
@@ -124,7 +157,7 @@ internal static unsafe class SkeletonReader
         {
             // Reading a member of the by-value copy is fine; taking its address
             // is not -- hence .Data[i] below rather than ModelPose[i].
-            var name = hk->Bones[i].Name.String;
+            var name = BoneName(hk, i, count);
             if (string.IsNullOrEmpty(name)) continue;
 
             var xf = &pose->ModelPose.Data[i];
@@ -179,7 +212,7 @@ internal static unsafe class SkeletonReader
                 pos[i] = lp; rot[i] = lr; scl[i] = ls;
             }
 
-            var name = hk->Bones[i].Name.String;
+            var name = BoneName(hk, i, count);
             if (!string.IsNullOrEmpty(name)) into.Add((name, new BoneXf(pos[i], rot[i], scl[i], scl[i])));
         }
 
