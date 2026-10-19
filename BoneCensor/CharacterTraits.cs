@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.ClientState.Objects.Types;
 
+using CSCharacter = FFXIVClientStructs.FFXIV.Client.Game.Character.Character;
 using CSGameObject = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
 
 namespace BoneCensor;
@@ -107,10 +108,13 @@ public readonly struct CharacterTraits
         Valid     = true;
     }
 
-    public static CharacterTraits Read(ICharacter chr)
+    /// Read in place: ICharacter.Customize copies the array on every call,
+    /// and this runs for every character every frame.
+    public static unsafe CharacterTraits Read(ICharacter chr)
     {
-        var c = chr.Customize;                 // 26-byte customize array
-        return c is { Length: > 0x17 } ? new CharacterTraits(c) : default;
+        if (chr.Address == nint.Zero) return default;
+        ReadOnlySpan<byte> c = ((CSCharacter*)chr.Address)->DrawData.CustomizeData.Data;
+        return c.Length > 0x17 ? new CharacterTraits(c) : default;
     }
 
     public bool Passes(Configuration cfg)
