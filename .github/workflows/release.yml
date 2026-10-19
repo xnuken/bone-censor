@@ -1,26 +1,83 @@
 name: Release BoneCensor
 
-# Pushing a build-<hash> tag builds that commit and publishes it as a GitHub
-# release: the plugin zip, its manifest, and a repo.json that Dalamud can use
-# as a custom plugin repository (the latest release's copy is always at
-# releases/latest/download/repo.json).
+# Publishes a build as a GitHub release: the plugin zip, its manifest, and a
+# repo.json that Dalamud can use as a custom plugin repository (the latest
+# release's copy is always at releases/latest/download/repo.json).
+#
+# Either push a build-<hash> tag yourself, or run this workflow from the
+# Actions tab: it bumps <Version>, commits that to master, tags the commit
+# and releases it in one go.
 
 on:
   push:
     tags: [ 'build-*' ]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to raise
+        type: choice
+        options: [ minor, patch, major ]
+        default: minor
 
 permissions:
   contents: write
 
 jobs:
 
-  release:
-    runs-on: windows-2022
+  # Only for a manual run. A tag pushed with the workflow's own token doesn't
+  # start workflows, so the release job below runs in the same run instead.
+  bump:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
 
     steps:
     - name: Checkout
       uses: actions/checkout@v5
       with:
+        ref: master
+
+    - name: Bump version
+      id: version
+      run: |
+        csproj=BoneCensor/BoneCensor.csproj
+        old=$(sed -n 's|.*<Version>\([0-9.]*\)</Version>.*|\1|p' "$csproj")
+        IFS=. read -r major minor patch _ <<< "$old"
+        case "${{ inputs.bump }}" in
+          major) new="$((major + 1)).0.0.0" ;;
+          minor) new="$major.$((minor + 1)).0.0" ;;
+          patch) new="$major.$minor.$((patch + 1)).0" ;;
+        esac
+        sed -i "s|<Version>$old</Version>|<Version>$new</Version>|" "$csproj"
+        grep -q "<Version>$new</Version>" "$csproj"
+        echo "Version $old -> $new"
+        echo "version=$new" >> "$GITHUB_OUTPUT"
+
+    - name: Commit, tag and push
+      id: tag
+      run: |
+        git config user.name 'github-actions[bot]'
+        git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+        git commit -am "Version ${{ steps.version.outputs.version }}"
+        tag="build-$(git rev-parse --short=7 HEAD)"
+        git tag -a "$tag" -m "$tag"
+        git push origin HEAD:master "refs/tags/$tag"
+        echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: bump
+    # Runs for a pushed tag (bump skipped) or after a successful bump.
+    if: always() && (needs.bump.result == 'success' || needs.bump.result == 'skipped')
+    runs-on: windows-2022
+    env:
+      TAG: ${{ needs.bump.outputs.tag || github.ref_name }}
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v5
+      with:
+        ref: ${{ env.TAG }}
         fetch-depth: 0
 
     - name: Install .NET
@@ -39,8 +96,8 @@ jobs:
     - name: Write changelog
       shell: bash
       run: |
-        prev=$(git describe --tags --abbrev=0 --match 'build-*' "$GITHUB_REF_NAME^" 2>/dev/null || true)
-        git log --no-merges --format='- %s' "${prev:+$prev..}$GITHUB_REF_NAME" \
+        prev=$(git describe --tags --abbrev=0 --match 'build-*' "$TAG^" 2>/dev/null || true)
+        git log --no-merges --format='- %s' "${prev:+$prev..}$TAG" \
           | grep -v -E '^- Version [0-9.]+$' > changelog.md || true
         [ -s changelog.md ] || echo '- Maintenance' > changelog.md
         cat changelog.md
@@ -56,7 +113,7 @@ jobs:
       shell: bash
       run: |
         out=BoneCensor/bin/x64/Release/BoneCensor
-        zip="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/latest.zip"
+        zip="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/latest.zip"
         jq --arg zip "$zip" --argjson now "$(date +%s)" \
           '[. + { DownloadLinkInstall: $zip, DownloadLinkTesting: $zip, DownloadLinkUpdate: $zip,
                   LastUpdate: $now, IsHide: false, IsTestingExclusive: false }]' \
@@ -70,5 +127,5 @@ jobs:
       run: |
         out=BoneCensor/bin/x64/Release/BoneCensor
         version=$(jq -r .AssemblyVersion "$out/BoneCensor.json")
-        gh release create "$GITHUB_REF_NAME" "$out/latest.zip" "$out/BoneCensor.json" repo.json \
-          --title "BoneCensor $version ($GITHUB_REF_NAME)" --notes-file changelog.md
+        gh release create "$TAG" "$out/latest.zip" "$out/BoneCensor.json" repo.json \
+          --title "BoneCensor $version ($TAG)" --notes-file changelog.md

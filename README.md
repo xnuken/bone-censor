@@ -70,7 +70,9 @@ You only need to add the path once. After rebuilding, reload the plugin from the
 
 ## Releasing
 
-Bump `<Version>` in `BoneCensor/BoneCensor.csproj`, commit, then tag that commit `build-<short hash>` and push the tag. The release workflow builds and tests it and publishes a GitHub release with the plugin zip and a `repo.json` for the custom repository above. The release notes and the plugin's in-game changelog list the commits since the previous `build-` tag, leaving out version bumps.
+On GitHub, open **Actions > Release BoneCensor > Run workflow**, pick which part of the version to raise (minor, patch or major) and run it. It bumps `<Version>` in `BoneCensor/BoneCensor.csproj`, commits that to `master`, tags the commit `build-<short hash>`, then builds, tests and publishes a GitHub release with the plugin zip and a `repo.json` for the custom repository above.
+
+You can also do it by hand: bump the version, commit, tag the commit `build-<short hash>` and push the tag; the same workflow releases it. Either way, the release notes and the plugin's in-game changelog list the commits since the previous `build-` tag, leaving out version bumps.
 
 ## Usage
 
