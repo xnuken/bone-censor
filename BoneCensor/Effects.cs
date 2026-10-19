@@ -16,6 +16,7 @@ public enum EffectKind
     Noise = 5,
     Text = 6,
     Glitch = 7,
+    Pixelate = 8,
 }
 
 /// Outline every layer of a region is drawn inside.
@@ -71,7 +72,7 @@ public class CensorEffect
     public EffectKind Kind = EffectKind.Blur;
     public bool Enabled = true;
 
-    /// Box, Bars, Sticker, Noise, Text, Glitch, and the Mosaic grid. Blur
+    /// Box, Bars, Sticker, Noise, Text, Glitch, Pixelate, and the Mosaic grid. Blur
     /// can't fade; use its tint instead.
     public float Opacity = 1f;
 
@@ -107,7 +108,7 @@ public class CensorEffect
     /// Blur only: Dalamud's built-in grain that hides banding. Its default is 0.17.
     public float Grain = 0.17f;
 
-    // ---- Mosaic ----
+    // ---- Mosaic, Pixelate ----
 
     /// Cell size in screen pixels.
     public float CellSize = 12f;
@@ -201,6 +202,9 @@ public class CensorEffect
                 break;
             case EffectKind.Bars:
                 e.FollowBody = true;
+                break;
+            case EffectKind.Pixelate:
+                e.CellSize = 10f;
                 break;
         }
 

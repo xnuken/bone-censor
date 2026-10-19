@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
+using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures;
 using Dalamud.Interface.Textures.TextureWraps;
@@ -28,14 +29,21 @@ internal readonly record struct Blob(Vector2 Min, Vector2 Max, float Rounding)
 /// (bars, glitch bands). Seed is stable per character and rule.
 internal readonly record struct PaintTarget(Vector2 Origin, float Extent, float BodyAngle, int Seed);
 
-/// Draws effect stacks. Everything is ImGui draw calls over the game; only
-/// blur reads what is underneath, through Dalamud's AddBlurBehind. Effects
-/// that would move real pixels (true pixelation, displacement glitches) are
-/// faked on top of a blur instead.
+/// Draws effect stacks. Everything is ImGui draw calls over the game. Blur
+/// reads what is underneath through Dalamud's AddBlurBehind; Pixelate reads
+/// a capture of the game frame. Glitches don't move real pixels and are
+/// faked on top instead.
 internal sealed class EffectPainter : IDisposable
 {
     private const int NoiseSize = 256;
     private const int ArcSegments = 8;
+
+    /// Pixelate cells per blob, beyond which cells grow instead.
+    private const int MaxCells = 4096;
+
+    /// Frames without a Pixelate layer before the screen capture is dropped;
+    /// it copies the whole frame every frame while it lives.
+    private const int ScreenIdleFrames = 120;
 
     private readonly Dictionary<string, (bool Exists, long CheckedAt)> fileExists = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (string[] Files, long CheckedAt)> folders = new(StringComparer.Ordinal);
@@ -57,6 +65,11 @@ internal sealed class EffectPainter : IDisposable
     private IDalamudTextureWrap? noiseColour;
     private bool noiseFailed;
 
+    // Live copy of the game frame (before ImGui), for Pixelate.
+    private Task<IDalamudTextureWrap>? screen;
+    private long screenUsed;
+    private bool screenFailed;
+
     // Scratch polygons. Framework thread only.
     private readonly Vector2[] shapePts = new Vector2[4 * (ArcSegments + 1)];
     private readonly Vector2[] clipA = new Vector2[4 * (ArcSegments + 1) + 8];
@@ -67,12 +80,16 @@ internal sealed class EffectPainter : IDisposable
     {
         noiseGrey?.Dispose();
         noiseColour?.Dispose();
+        DropScreen();
     }
 
     /// Once per frame, before any Paint.
     public void BeginFrame()
     {
-        if (++frame % 600 != 0) return;
+        ++frame;
+        if (screen != null && frame - screenUsed > ScreenIdleFrames) DropScreen();
+
+        if (frame % 600 != 0) return;
 
         var stale = new List<int>();
         foreach (var (k, v) in seen)
@@ -119,8 +136,11 @@ internal sealed class EffectPainter : IDisposable
         switch (e.Kind)
         {
             case EffectKind.Blur:
-                foreach (var b in blobs)
-                    ImGuiHelpers.AddBlurBehind(dl, b.Min, b.Max, e.BlurStrength, b.Rounding, e.Tint, default, e.Grain);
+                foreach (var b in blobs) Blur(dl, b, e.BlurStrength, e.Tint, e.Grain);
+                break;
+
+            case EffectKind.Pixelate:
+                foreach (var b in blobs) Pixelate(dl, b, e);
                 break;
 
             case EffectKind.Mosaic:
@@ -247,11 +267,84 @@ internal sealed class EffectPainter : IDisposable
 
     // ================= per-blob layers =================
 
+    /// AddBlurBehind ignores the draw list's clip rect, so a blur in a
+    /// scrolled-away part of a window would still show outside it. Clip it
+    /// here; a cut blob loses its rounding, which only happens mid-scroll.
+    private static void Blur(ImDrawListPtr dl, in Blob b, float strength, Vector4 tint, float grain)
+    {
+        var lo = Vector2.Max(b.Min, dl.GetClipRectMin());
+        var hi = Vector2.Min(b.Max, dl.GetClipRectMax());
+        if (hi.X - lo.X < 1f || hi.Y - lo.Y < 1f) return;
+
+        var rounding = lo == b.Min && hi == b.Max ? b.Rounding : 0f;
+        ImGuiHelpers.AddBlurBehind(dl, lo, hi, strength, rounding, tint, default, grain);
+    }
+
+    /// Real pixelation: every cell is drawn with the capture's texture at a
+    /// single UV, its centre, so the whole cell is that one colour. Cells
+    /// on the shape's edge are cut to it.
+    private void Pixelate(ImDrawListPtr dl, in Blob b, CensorEffect e)
+    {
+        var tex = ScreenTexture();
+        if (tex == null)
+        {
+            // Not captured yet, or capture unavailable: still covered.
+            Blur(dl, b, 8f, new Vector4(0f, 0f, 0f, 0.25f), 0.17f);
+            return;
+        }
+
+        var vpPos = ImGuiHelpers.MainViewport.Pos;
+        var vpSize = ImGuiHelpers.MainViewport.Size;
+        if (vpSize.X < 1f || vpSize.Y < 1f) return;
+
+        var size = b.Max - b.Min;
+        var cell = MathF.Max(MathF.Max(e.CellSize, 2f), MathF.Sqrt(size.X * size.Y / MaxCells));
+        var col = Colour(Vector4.One, e.Opacity);
+        var r = Math.Clamp(b.Rounding, 0f, MathF.Min(b.Half.X, b.Half.Y));
+        var n = Shape(b);
+
+        // Grid anchored to the screen, so neighbouring blobs share cells.
+        var x0 = vpPos.X + MathF.Floor((b.Min.X - vpPos.X) / cell) * cell;
+        var y0 = vpPos.Y + MathF.Floor((b.Min.Y - vpPos.Y) / cell) * cell;
+
+        for (var y = y0; y < b.Max.Y; y += cell)
+        for (var x = x0; x < b.Max.X; x += cell)
+        {
+            var uv = Vector2.Clamp((new Vector2(x, y) + new Vector2(cell * 0.5f) - vpPos) / vpSize,
+                                   Vector2.Zero, Vector2.One);
+            var lo = Vector2.Max(new Vector2(x, y), b.Min);
+            var hi = Vector2.Min(new Vector2(x + cell, y + cell), b.Max);
+
+            if (InsideRounded(lo, b, r) && InsideRounded(hi, b, r) &&
+                InsideRounded(new Vector2(lo.X, hi.Y), b, r) && InsideRounded(new Vector2(hi.X, lo.Y), b, r))
+            {
+                dl.AddImage(tex.Handle, lo, hi, uv, uv, col);
+                continue;
+            }
+
+            var m = ClipHalf(shapePts, n, clipA, Vector2.UnitX, lo.X);
+            m = ClipHalf(clipA, m, clipB, -Vector2.UnitX, -hi.X);
+            m = ClipHalf(clipB, m, clipA, Vector2.UnitY, lo.Y);
+            m = ClipHalf(clipA, m, clipB, -Vector2.UnitY, -hi.Y);
+
+            // Fan of triangles, each as a quad with its last corner doubled.
+            for (var i = 1; i + 1 < m; i++)
+                dl.AddImageQuad(tex.Handle, clipB[0], clipB[i], clipB[i + 1], clipB[i + 1], uv, uv, uv, uv, col);
+        }
+    }
+
+    private static bool InsideRounded(Vector2 p, in Blob b, float r)
+    {
+        var q = Vector2.Abs(p - b.Centre) - (b.Half - new Vector2(r));
+        if (q.X <= 0f || q.Y <= 0f) return q.X <= r + 1e-3f && q.Y <= r + 1e-3f;
+        return q.LengthSquared() <= r * r + 1e-3f;
+    }
+
     /// Fake pixelation: blur, then lay a hard pixel grid over it, clipped to
     /// the shape. Reads as a mosaic without needing a downsample shader.
     private void Mosaic(ImDrawListPtr dl, in Blob b, CensorEffect e)
     {
-        ImGuiHelpers.AddBlurBehind(dl, b.Min, b.Max, MathF.Max(e.BlurStrength, 4f), b.Rounding, e.Tint, default, 0f);
+        Blur(dl, b, MathF.Max(e.BlurStrength, 4f), e.Tint, 0f);
 
         var alpha = e.GridAlpha * e.Opacity;
         if (alpha <= 0.001f) return;
@@ -522,6 +615,55 @@ internal sealed class EffectPainter : IDisposable
         => ImGui.GetColorU32(c with { W = Math.Clamp(c.W * opacity, 0f, 1f) });
 
     // ================= textures =================
+
+    /// The game frame as drawn before any ImGui, kept up to date by Dalamud
+    /// while it lives. Null until the first capture lands.
+    private IDalamudTextureWrap? ScreenTexture()
+    {
+        if (screenFailed) return null;
+        screenUsed = frame;
+
+        if (screen == null)
+        {
+            try
+            {
+                screen = Svc.Textures.CreateFromImGuiViewportAsync(
+                    new ImGuiViewportTextureArgs
+                    {
+                        ViewportId = ImGui.GetMainViewport().ID,
+                        AutoUpdate = true,
+                        TakeBeforeImGuiRender = true,
+                    },
+                    "BoneCensor screen");
+            }
+            catch (Exception ex)
+            {
+                screenFailed = true;
+                Svc.Log.Warning(ex, "[BoneCensor] Could not capture the screen; Pixelate falls back to blur");
+                return null;
+            }
+        }
+
+        if (screen.IsFaulted || screen.IsCanceled)
+        {
+            screenFailed = true;
+            Svc.Log.Warning(screen.Exception, "[BoneCensor] Screen capture failed; Pixelate falls back to blur");
+            screen = null;
+            return null;
+        }
+
+        return screen.IsCompletedSuccessfully ? screen.Result : null;
+    }
+
+    private void DropScreen()
+    {
+        var task = screen;
+        screen = null;
+        task?.ContinueWith(t =>
+        {
+            if (t.IsCompletedSuccessfully) t.Result.Dispose();
+        });
+    }
 
     private IDalamudTextureWrap? NoiseTexture(bool grey)
     {

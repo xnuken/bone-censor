@@ -570,8 +570,8 @@ internal sealed class ConfigWindow : Window
     // ================= style =================
 
     private const string ShapeNames = "Circle\0Rounded square\0Square\0";
-    private const string KindNames = "Blur\0Mosaic\0Box\0Bars\0Sticker\0Noise\0Text\0Glitch\0";
-    private static readonly string[] KindLabels = { "Blur", "Mosaic", "Box", "Bars", "Sticker", "Noise", "Text", "Glitch" };
+    private const string KindNames = "Blur\0Mosaic\0Box\0Bars\0Sticker\0Noise\0Text\0Glitch\0Pixelate\0";
+    private static readonly string[] KindLabels = { "Blur", "Mosaic", "Box", "Bars", "Sticker", "Noise", "Text", "Glitch", "Pixelate" };
 
     private void DrawStyle()
     {
@@ -825,8 +825,16 @@ internal sealed class ConfigWindow : Window
                 if (ImGui.SliderFloat("Cell (px)", ref e.CellSize, 3f, 48f)) Changed();
                 if (ImGui.SliderFloat("Grid alpha", ref e.GridAlpha, 0f, 1f)) Changed();
                 ImGui.SameLine();
-                Help("A blur with a pixel grid over it. True pixelation would need the game's frame, " +
-                     "which plugins don't get.");
+                Help("A blur with a pixel grid over it. For real blocks of the image underneath, use Pixelate.");
+                break;
+
+            case EffectKind.Pixelate:
+                if (ImGui.SliderFloat("Cell (px)", ref e.CellSize, 2f, 48f)) Changed();
+                Opacity(e);
+                ImGui.SameLine();
+                Help("Real pixelation of the game image: each cell is one colour taken from the frame. " +
+                     "Big regions get bigger cells than asked for. Plugin windows aren't captured, so " +
+                     "layers under this one don't show through it. Shows a blur until the first frame is captured.");
                 break;
 
             case EffectKind.Box:
