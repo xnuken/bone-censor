@@ -2,4 +2,7 @@
   <Project Path="BoneCensor\BoneCensor.csproj">
     <Platform Project="x64" />
   </Project>
+  <Project Path="BoneCensor.Tests\BoneCensor.Tests.csproj">
+    <Platform Project="x64" />
+  </Project>
 </Solution>

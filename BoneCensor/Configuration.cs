@@ -222,10 +222,11 @@ public class Configuration : IPluginConfiguration
 
     public void Save() => Svc.Pi.SavePluginConfig(this);
 
-    /// Brings an older saved config up to the current Version.
-    public void Migrate()
+    /// Brings an older saved config up to the current Version. True when it
+    /// changed anything, so the caller saves.
+    public bool Migrate()
     {
-        if (Version >= 3) return;
+        if (Version >= 3) return false;
 
         if (Version < 2)
         {
@@ -246,7 +247,7 @@ public class Configuration : IPluginConfiguration
         }
 
         Version = 3;
-        Save();
+        return true;
     }
 
     private CensorEffect LegacyEffect(CensorMode mode, string stickerPath)

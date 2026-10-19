@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using Dalamud.Game.Command;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin;
@@ -20,7 +20,7 @@ public sealed class Plugin : IDalamudPlugin
         pi.Create<Svc>();
 
         cfg = pi.GetPluginConfig() as Configuration ?? Configuration.Default();
-        cfg.Migrate();
+        if (cfg.Migrate()) cfg.Save();
 
         occlusion = new Occlusion(cfg);
         meshCover = new MeshCover(cfg);

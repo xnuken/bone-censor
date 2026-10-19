@@ -1,15 +1,15 @@
 # BoneCensor
 
-A Dalamud plugin for FINAL FANTASY XIV that draws censor regions on characters, anchored to their skeleton bones. Each region follows its bone as the character moves, and is painted with a stack of effects: blur, mosaic, box, bars, sticker, noise, text and glitch, combined in any order.
+A Dalamud plugin for FINAL FANTASY XIV that draws censor regions on characters, anchored to their skeleton bones. Each region follows its bone as the character moves, and is painted with a stack of effects: blur, pixelate, mosaic, box, bars, sticker, noise, text and glitch, combined in any order.
 
 This plugin is **not** on the official Dalamud repository and isn't intended to be. To use it, build it yourself (see below) and load it as a dev plugin.
 
 ## Features
 
 - **Bone-anchored rules.** Each rule picks a bone (e.g. `j_mune_l`), an offset and a radius. Give it a second bone and it becomes a capsule between the two.
-- **Surface anchors.** Pick a spot on a character's mesh (nipple, eye, mouth, a tattoo) and the rule sits on that spot instead of a bone. The spot is remembered by its texture coordinate, so it is found again on other bodies that use the same textures, and it follows the mesh as it moves. Face bones (eyelids, lips, jaw) are also available to ordinary rules.
-- **Effect stacks.** Each region is painted with layers drawn bottom to top: blur, mosaic, box, bars, sticker (an image, or one picked per character from a folder), noise, text (once, or as a wall of repeated rows, with optional drop shadow), glitch and pixelate. Most layers can be feathered so their edge fades out. Bars, text and stickers can turn with the body. Regions can be circles, rounded squares or squares. Pixelate breaks the real game image into blocks, using a live capture of the frame that only runs while a pixelate layer is on screen. Mosaic (a blur with a grid) and glitch are drawn over the image rather than moving real pixels.
-- **Styles.** Named effect stacks that any number of rules link to; editing a style restyles all of them. Any rule can instead have its own custom stack. Each layer can have its own shape and size, text layers take a list of lines and stickers a folder of images, chosen once, in order or at random on a timer, or each time the region comes back into view, optionally the same on every region at once.
+- **Surface anchors.** Pick a spot on a character's mesh (nipple, eye, mouth, a tattoo) and the rule sits on that spot instead of a bone. The spot is remembered by its texture coordinate, so it is found again on other bodies that use the same textures, and it follows the mesh as it moves. On a body whose texture layout differs, it takes the nearest matching point, then the skin nearest where it was picked, before falling back to the bone; the rule shows which it used. Face bones (eyelids, lips, jaw) are also available to ordinary rules.
+- **Effect stacks.** Each region is painted with layers drawn bottom to top: blur, mosaic, box, bars, sticker (a PNG, JPG or animated GIF, or one picked per character from a folder), noise, text (once, or as a wall of repeated rows, with optional drop shadow), glitch and pixelate. Most layers can be feathered so their edge fades out. Bars, text and stickers can turn with the body. Regions can be circles, rounded squares or squares. Pixelate breaks the real game image into blocks, using a live capture of the frame that only runs while a pixelate layer is on screen; it can average several samples per block so fine detail doesn't flicker, and its grid can stay put on the screen or move with the body. Mosaic (a blur with a grid) and glitch are drawn over the image rather than moving real pixels.
+- **Styles.** Named effect stacks that any number of rules link to; editing a style restyles all of them. Any rule can instead have its own custom stack. Styles can be copied to the clipboard as text and imported back, to share them or keep a backup, and there are ready-made styles to start from. Each layer can have its own shape and size, text layers take a list of lines and stickers a folder of images, chosen once, in order or at random on a timer, or each time the region comes back into view, optionally the same on every region at once.
 - **Offset spaces.** Body frame (fractions of torso length, follows the body's facing), bone local (follows the bone's rotation), or world (metres along the world axes).
 - **Scaling.** Regions follow the bone's live scale, so Customize+ and the height slider are taken into account. Chest rules can also follow the vanilla bust slider.
 - **Per-race offsets.** Target a character and save an offset just for their race and gender.
@@ -43,6 +43,14 @@ The plugin ends up at `BoneCensor/bin/x64/Release/BoneCensor.dll`, and a package
 
 You can also open `BoneCensor.slnx` in Visual Studio or JetBrains Rider and build from there.
 
+### Tests
+
+```sh
+dotnet test
+```
+
+The tests cover the parts that don't need the game: the painter's maths, surface-anchor triangle maths, config migration, style import and export, the ready-made styles, and GIF decoding (against files written by Pillow; `BoneCensor.Tests/tools/make_gif_fixtures.py` regenerates them). They still need Dalamud installed, as for building.
+
 ## Installing in game
 
 1. Type `/xlsettings` in chat, open the **Experimental** tab, and add the full path to `BoneCensor.dll` under **Dev Plugin Locations**. Save.
@@ -63,7 +71,7 @@ The settings window has these tabs:
 - **Targets** – who gets censored, max distance, the per-frame region cap, and cutscene and gpose behaviour.
 - **Rules** – add, edit and delete regions, run auto-fit, and save per-race offsets.
 - **Coverage** – mesh cover, clothing detection, and a readout of what they find on your target.
-- **Style** – the default effect stack and named styles, each with a live preview. A rule's **Style** picker links it to one, or gives it a custom stack of its own.
+- **Style** – the default effect stack and named styles, each with a live preview, plus import from the clipboard and ready-made styles. A rule's **Style** picker links it to one, or gives it a custom stack of its own.
 - **Occlusion** – occlusion mode, camera status, and live counters.
 - **Bodies** – race, body type and bust filters.
 - **Bones** – lists the targeted character's bones. Click a name to copy it.

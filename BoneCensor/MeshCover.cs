@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Threading.Tasks;
@@ -9,6 +9,17 @@ using CSGameObject = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
 namespace BoneCensor;
 
 /// What is actually under a region, judged from the equipped models.
+/// How a surface anchor was found on a body.
+internal enum AnchorMatch
+{
+    /// Exactly the picked texture coordinate.
+    Uv,
+    /// The nearest texture coordinate, a hair away.
+    NearUv,
+    /// The UV layout differs; the skin nearest where it was picked.
+    Position,
+}
+
 public enum Exposure
 {
     /// Not enough information. Always treated as exposed.
@@ -76,6 +87,7 @@ internal sealed unsafe class MeshCover
         public string[] Bones = new string[3];
         public Vector3[] Local = new Vector3[3];
         public Vector3 Bary;
+        public AnchorMatch Match;
         /// Flips the triangle's winding normal so it points out of the body.
         public float Outward = 1f;
     }
@@ -285,7 +297,12 @@ internal sealed unsafe class MeshCover
          : a.Models == null ? "models loading..."
          : !a.Anchors.TryGetValue(rule.Id, out var st) || !st.Resolved ? "resolving..."
          : st.Fit == null ? "not found on this body - using the bone fallback"
-         : $"on {string.Join(", ", new HashSet<string>(st.Fit.Bones))}";
+         : $"on {string.Join(", ", new HashSet<string>(st.Fit.Bones))}" + st.Fit.Match switch
+         {
+             AnchorMatch.NearUv   => " (this body's texture layout is slightly different; matched the nearest point)",
+             AnchorMatch.Position => " (this body's texture layout is different; matched by position, may be a little off)",
+             _                    => string.Empty,
+         };
 
     public readonly record struct PickResult(bool Ok, string Note, SurfaceAnchor? Anchor, string Bone,
                                              Vector3 World, Vector3 Normal);
@@ -677,11 +694,31 @@ internal sealed unsafe class MeshCover
         cover.Local = locals.ToArray();
     }
 
-    /// Finds the triangle whose UVs contain the anchor's, among triangles drawn
-    /// with the anchor's shader. UVs can repeat (mirrored halves, several
-    /// models), so the copy nearest the picked bind position wins, with a
-    /// small preference for the slot it was picked on.
+    /// UV distance still taken as the same spot: seams and re-exported
+    /// models shift UVs a little.
+    private const float NearUv = 0.004f;
+
+    /// Bind-pose distance (metres) a by-position match may be from the
+    /// picked spot before the bone fallback is safer.
+    private const float NearPosition = 0.04f;
+
+    /// Finds the anchor's spot among the triangles drawn with its shader, in
+    /// three passes, stopping at the first that finds one:
+    /// the triangle whose UVs contain the anchor's; else the nearest UV
+    /// within NearUv; else, for bodies with a different UV layout, the
+    /// surface point nearest the picked bind position within NearPosition.
+    /// UVs can repeat (mirrored halves, several models), so among UV matches
+    /// the copy nearest the picked bind position wins, with a small
+    /// preference for the slot it was picked on.
     private static AnchorFit? ResolveAnchor(Loaded loaded, Dictionary<string, BoneXf> bind, SurfaceAnchor anchor)
+    {
+        foreach (var match in new[] { AnchorMatch.Uv, AnchorMatch.NearUv, AnchorMatch.Position })
+            if (ResolveAnchor(loaded, bind, anchor, match) is { } fit) return fit;
+        return null;
+    }
+
+    private static AnchorFit? ResolveAnchor(Loaded loaded, Dictionary<string, BoneXf> bind, SurfaceAnchor anchor,
+                                            AnchorMatch match)
     {
         const float OtherSlotPenalty = 0.05f;
         var bestScore = float.MaxValue;
@@ -699,15 +736,44 @@ internal sealed unsafe class MeshCover
                 var i0 = geo.Triangles[t * 3];
                 var i1 = geo.Triangles[t * 3 + 1];
                 var i2 = geo.Triangles[t * 3 + 2];
-                if (!UvBary(anchor.Uv, geo.Uvs[i0], geo.Uvs[i1], geo.Uvs[i2], out var bary)) continue;
+                Vector3 bary;
+                float score;
+
+                if (match == AnchorMatch.Position)
+                {
+                    bary = SurfaceMath.Closest(anchor.BindHint, geo.Positions[i0], geo.Positions[i1], geo.Positions[i2]);
+                    score = 0f;
+                }
+                else if (match == AnchorMatch.Uv)
+                {
+                    if (!SurfaceMath.UvBary(anchor.Uv, geo.Uvs[i0], geo.Uvs[i1], geo.Uvs[i2], out bary)) continue;
+                    score = 0f;
+                }
+                else
+                {
+                    var uv0 = geo.Uvs[i0];
+                    var uv1 = geo.Uvs[i1];
+                    var uv2 = geo.Uvs[i2];
+                    if (float.IsNaN(uv0.X) || float.IsNaN(uv1.X) || float.IsNaN(uv2.X)) continue;
+
+                    bary = SurfaceMath.Closest(new Vector3(anchor.Uv, 0f), new Vector3(uv0, 0f),
+                                               new Vector3(uv1, 0f), new Vector3(uv2, 0f));
+                    var off = Vector2.Distance(uv0 * bary.X + uv1 * bary.Y + uv2 * bary.Z, anchor.Uv);
+                    if (off > NearUv) continue;
+                    score = off;
+                }
 
                 var p = geo.Positions[i0] * bary.X + geo.Positions[i1] * bary.Y + geo.Positions[i2] * bary.Z;
-                var score = Vector3.Distance(p, anchor.BindHint) + (info.Slot == anchor.Slot ? 0f : OtherSlotPenalty);
+                var dist = Vector3.Distance(p, anchor.BindHint);
+                if (match == AnchorMatch.Position && dist > NearPosition) continue;
+
+                score += dist + (info.Slot == anchor.Slot ? 0f : OtherSlotPenalty);
                 if (score >= bestScore) continue;
 
                 var fit = Pin(geo, bind, i0, i1, i2, bary, p);
                 if (fit == null) continue;
 
+                fit.Match = match;
                 bestScore = score;
                 best = fit;
             }
@@ -743,24 +809,6 @@ internal sealed unsafe class MeshCover
         var heaviest = bary.X >= bary.Y && bary.X >= bary.Z ? 0 : bary.Y >= bary.Z ? 1 : 2;
         fit.Outward = Vector3.Dot(n, point - bind[fit.Bones[heaviest]].Pos) >= 0f ? 1f : -1f;
         return fit;
-    }
-
-    private static bool UvBary(Vector2 p, Vector2 a, Vector2 b, Vector2 c, out Vector3 bary)
-    {
-        bary = default;
-        var v0 = b - a;
-        var v1 = c - a;
-        var v2 = p - a;
-        var den = v0.X * v1.Y - v1.X * v0.Y;
-        if (!float.IsFinite(den) || MathF.Abs(den) < 1e-12f) return false;
-
-        var u = (v2.X * v1.Y - v1.X * v2.Y) / den;
-        var v = (v0.X * v2.Y - v2.X * v0.Y) / den;
-        const float Eps = -1e-4f;
-        if (u < Eps || v < Eps || u + v > 1f - Eps) return false;
-
-        bary = new Vector3(1f - u - v, u, v);
-        return true;
     }
 
     private static Loaded LoadModels(List<ModelInfo> infos)

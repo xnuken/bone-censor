@@ -1,0 +1,135 @@
+﻿using System;
+using Dalamud.Game.ClientState.Objects.Types;
+using Dalamud.Bindings.ImGui;
+
+namespace BoneCensor;
+
+/// Targets and Bodies tabs: who gets censored.
+internal sealed partial class ConfigWindow
+{
+    // ================= targets =================
+
+    private void DrawTargets()
+    {
+        var idx = Array.FindIndex(FilterOptions, o => o.Value == cfg.Filter);
+        if (idx < 0) idx = 0;
+
+        if (ImGui.BeginCombo("Who to censor", FilterOptions[idx].Label))
+        {
+            for (var i = 0; i < FilterOptions.Length; i++)
+            {
+                if (!ImGui.Selectable(FilterOptions[i].Label, i == idx)) continue;
+                cfg.Filter = FilterOptions[i].Value;
+                Changed();
+            }
+
+            ImGui.EndCombo();
+        }
+
+        ImGui.SameLine();
+        Help("Everyone and Blacklist include you; Whitelist includes you if your name is listed.");
+
+        if (cfg.Filter is TargetFilter.Whitelist or TargetFilter.Blacklist)
+            DrawNameList();
+
+        ImGui.Separator();
+
+        if (ImGui.SliderFloat("Max distance (m)", ref cfg.MaxDistance, 2f, 60f)) Changed();
+        if (ImGui.SliderInt("Max regions per frame", ref cfg.MaxRegionsPerFrame, 4, 256)) Changed();
+        ImGui.SameLine();
+        Help("Hard cap on blobs drawn per frame. Lower this first if crowded zones stutter.");
+
+        ImGui.Separator();
+
+        if (ImGui.Checkbox("Cover whole body if the skeleton can't be read", ref cfg.FailSafeFullBody))
+            Changed();
+        if (ImGui.Checkbox("Disable during cutscenes", ref cfg.DisableInCutscene)) Changed();
+        if (ImGui.Checkbox("Disable in group pose", ref cfg.DisableInGpose)) Changed();
+    }
+
+    private void DrawNameList()
+    {
+        ImGui.Separator();
+        ImGui.TextDisabled($"{cfg.NameList.Count} name(s) - matching is case sensitive");
+
+        if (Svc.Targets.Target is ICharacter tgt)
+        {
+            var tn = tgt.Name.TextValue;
+            if (ImGui.Button($"Add target: {tn}") && !cfg.NameList.Contains(tn))
+            {
+                cfg.NameList.Add(tn);
+                Changed();
+            }
+        }
+        else
+        {
+            ImGui.TextDisabled("Target a character to add it quickly.");
+        }
+
+        ImGui.SetNextItemWidth(240f);
+        ImGui.InputText("##nameinput", ref nameInput, 64);
+        ImGui.SameLine();
+
+        if (ImGui.Button("Add") && nameInput.Trim().Length > 0)
+        {
+            var n = nameInput.Trim();
+            if (!cfg.NameList.Contains(n))
+            {
+                cfg.NameList.Add(n);
+                Changed();
+            }
+
+            nameInput = string.Empty;
+        }
+
+        string? remove = null;
+        foreach (var n in cfg.NameList)
+        {
+            ImGui.TextUnformatted(n);
+            ImGui.SameLine();
+            if (ImGui.SmallButton($"x##nm{n}")) remove = n;
+        }
+
+        // Deferred: mutating the list inside its own foreach throws.
+        if (remove != null)
+        {
+            cfg.NameList.Remove(remove);
+            Changed();
+        }
+    }
+
+    // ================= bodies =================
+
+    private void DrawBodies()
+    {
+        foreach (RaceMask r in Enum.GetValues<RaceMask>())
+        {
+            if (r is RaceMask.None or RaceMask.All) continue;
+
+            var on = (cfg.Races & r) != 0;
+            if (!ImGui.Checkbox(r.ToString(), ref on)) continue;
+
+            cfg.Races = on ? cfg.Races | r : cfg.Races & ~r;
+            Changed();
+        }
+
+        ImGui.Separator();
+
+        var g = (int)cfg.Gender;
+        if (ImGui.Combo("Body type", ref g, "Any\0Masculine only\0Feminine only\0"))
+        {
+            cfg.Gender = (GenderFilter)g;
+            Changed();
+        }
+
+        var mb = (int)cfg.MinBust;
+        if (ImGui.SliderInt("Minimum bust slider", ref mb, 0, 100))
+        {
+            cfg.MinBust = (byte)mb;
+            Changed();
+        }
+
+        if (ImGui.Checkbox("Skip characters whose appearance can't be read", ref cfg.SkipUnknownRace))
+            Changed();
+    }
+}

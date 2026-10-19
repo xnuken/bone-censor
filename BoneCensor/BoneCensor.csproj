@@ -11,4 +11,8 @@ Rules are configurable per bone, with per-race offsets, auto-fitting from the ch
     <RepoUrl>https://github.com/xnuken/bone-censor</RepoUrl>
     <Tags>censor;blur;overlay</Tags>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="BoneCensor.Tests" />
+  </ItemGroup>
 </Project>

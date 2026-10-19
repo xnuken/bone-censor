@@ -1,0 +1,329 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Numerics;
+using Dalamud.Bindings.ImGui;
+
+namespace BoneCensor;
+
+/// Style tab and each rule's style: stacks, previews, sharing.
+internal sealed partial class ConfigWindow
+{
+    // ================= style =================
+
+    private const string ShapeNames = "Circle\0Rounded square\0Square\0";
+    private const string KindNames = "Blur\0Mosaic\0Box\0Bars\0Sticker\0Noise\0Text\0Glitch\0Pixelate\0";
+    private static readonly string[] KindLabels = { "Blur", "Mosaic", "Box", "Bars", "Sticker", "Noise", "Text", "Glitch", "Pixelate" };
+
+    // Result of the last copy, paste or import, shown under the buttons.
+    private string shareNote = string.Empty;
+    private Guid? shareNoteRule;    // null = the Style tab's
+    private int presetPick;
+
+    private void DrawStyle()
+    {
+        ImGui.TextWrapped("Styles are effect stacks that rules link to: change a style and every rule " +
+                          "using it changes with it. A rule can also have its own stack instead. " +
+                          "Layers are drawn top of the list first, each one over the last.");
+        ImGui.Separator();
+
+        DrawStyleSources();
+        ImGui.Separator();
+
+        if (ImGui.CollapsingHeader($"Default ({Uses(Guid.Empty)} rules)###style-default"))
+        {
+            ImGui.PushID("style-default");
+            ImGui.TextDisabled("Used by rules with no style of their own, and when a style is deleted.");
+            CopyButton("Default", cfg.DefaultEffects);
+            DrawEffectStack(cfg.DefaultEffects, RegionShape.Circle);
+            ImGui.PopID();
+        }
+
+        CensorStyle? delete = null, duplicate = null;
+        foreach (var st in cfg.Styles)
+        {
+            ImGui.PushID(st.Id.ToString());
+            if (ImGui.CollapsingHeader($"{st.Name} ({Uses(st.Id)} rules)###style"))
+            {
+                if (ImGui.InputText("Name", ref st.Name, 64)) Changed();
+                if (ImGui.Button("Duplicate")) duplicate = st;
+                ImGui.SameLine();
+                if (ImGui.Button("Delete")) delete = st;
+                ImGui.SameLine();
+                Help("Rules using a deleted style go back to the default.");
+                ImGui.SameLine();
+                CopyButton(st.Name, st.Effects);
+                DrawEffectStack(st.Effects, RegionShape.Circle);
+            }
+
+            ImGui.PopID();
+        }
+
+        if (delete != null) { cfg.Styles.Remove(delete); Changed(); }
+        if (duplicate != null) { cfg.Styles.Add(CopyStyle(duplicate.Effects, $"{duplicate.Name} copy")); Changed(); }
+
+        ImGui.Separator();
+        if (ImGui.Button("New style"))
+        {
+            cfg.Styles.Add(CopyStyle(cfg.DefaultEffects, $"Style {cfg.Styles.Count + 1}"));
+            Changed();
+        }
+
+        ImGui.SameLine();
+        Help("Starts as a copy of the default stack.");
+    }
+
+    /// Where new styles come from besides "New style": the clipboard and
+    /// the ready-made ones.
+    private void DrawStyleSources()
+    {
+        if (ImGui.Button("Import from clipboard"))
+        {
+            if (StyleShare.TryImport(ImGui.GetClipboardText(), out var st, out var error))
+            {
+                cfg.Styles.Add(st);
+                Note($"Imported \"{st.Name}\" ({st.Effects.Count} layers).");
+                Changed();
+            }
+            else
+            {
+                Note($"Couldn't import: {error}.");
+            }
+        }
+
+        ImGui.SameLine();
+        Help("Adds a style someone copied with \"Copy to clipboard\". Sticker images aren't part of " +
+             "it: a sticker layer keeps the file path it had, which only works if you have the same file.");
+
+        var presets = StylePresets.All;
+        presetPick = Math.Clamp(presetPick, 0, presets.Length - 1);
+        ImGui.SetNextItemWidth(200f);
+        if (ImGui.BeginCombo("##preset", presets[presetPick].Name))
+        {
+            for (var i = 0; i < presets.Length; i++)
+            {
+                if (ImGui.Selectable(presets[i].Name, i == presetPick)) presetPick = i;
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip(presets[i].About);
+            }
+
+            ImGui.EndCombo();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Add ready-made style"))
+        {
+            var preset = presets[presetPick];
+            cfg.Styles.Add(new CensorStyle { Name = preset.Name, Effects = preset.Make() });
+            Note($"Added \"{preset.Name}\". Link rules to it from the Rules tab.");
+            Changed();
+        }
+
+        if (shareNoteRule == null && shareNote.Length > 0) ImGui.TextWrapped(shareNote);
+    }
+
+    private void Note(string note, Guid? rule = null)
+    {
+        shareNote = note;
+        shareNoteRule = rule;
+    }
+
+    private void CopyButton(string name, List<CensorEffect> effects)
+    {
+        if (!ImGui.Button("Copy to clipboard")) return;
+        ImGui.SetClipboardText(StyleShare.Export(name, effects));
+        Note($"Copied \"{name}\". Paste it anywhere to share it or keep it as a backup. Sticker layers " +
+             "include their file path, which can show your Windows user name.");
+    }
+
+    private int Uses(Guid style)
+    {
+        var n = 0;
+        foreach (var r in cfg.Rules)
+            if (r.Effects.Count == 0 && (style == Guid.Empty ? cfg.StyleById(r.StyleId) == null : r.StyleId == style))
+                n++;
+        return n;
+    }
+
+    private static CensorStyle CopyStyle(List<CensorEffect> from, string name)
+    {
+        var st = new CensorStyle { Name = name };
+        foreach (var e in from) st.Effects.Add(e.Clone());
+        return st;
+    }
+
+    /// Default, a named style, or this rule's own stack.
+    private void DrawRuleStyle(CensorRule rule)
+    {
+        var linked = cfg.StyleById(rule.StyleId);
+        var current = rule.Effects.Count > 0 ? "Custom (this rule only)" : linked?.Name ?? "Default";
+
+        if (ImGui.BeginCombo("Style", current))
+        {
+            if (ImGui.Selectable("Default", rule.Effects.Count == 0 && linked == null))
+            {
+                rule.Effects.Clear();
+                rule.StyleId = Guid.Empty;
+                Changed();
+            }
+
+            foreach (var st in cfg.Styles)
+            {
+                ImGui.PushID(st.Id.ToString());
+                if (ImGui.Selectable(st.Name, rule.Effects.Count == 0 && linked == st))
+                {
+                    rule.Effects.Clear();
+                    rule.StyleId = st.Id;
+                    Changed();
+                }
+
+                ImGui.PopID();
+            }
+
+            if (ImGui.Selectable("Custom (this rule only)", rule.Effects.Count > 0) && rule.Effects.Count == 0)
+            {
+                // Starts from what the rule looks like now.
+                foreach (var e in cfg.EffectsFor(rule)) rule.Effects.Add(e.Clone());
+                if (rule.Effects.Count == 0) rule.Effects.Add(new CensorEffect());
+                rule.StyleId = Guid.Empty;
+                Changed();
+            }
+
+            ImGui.EndCombo();
+        }
+
+        ImGui.SameLine();
+        Help("Link the rule to a style so it changes with every other rule on that style, or pick " +
+             "Custom to give this rule layers of its own. Styles are edited in the Style tab.");
+
+        if (rule.Effects.Count > 0)
+        {
+            if (ImGui.Button("Save as a new style"))
+            {
+                var st = CopyStyle(rule.Effects, rule.Name);
+                cfg.Styles.Add(st);
+                rule.Effects.Clear();
+                rule.StyleId = st.Id;
+                Changed();
+            }
+
+            ImGui.SameLine();
+            Help("Turns these layers into a named style and links this rule to it, so other rules can use it too.");
+
+            if (ImGui.Button("Copy layers"))
+            {
+                ImGui.SetClipboardText(StyleShare.Export(rule.Name, rule.Effects));
+                Note("Copied this rule's layers.", rule.Id);
+            }
+
+            ImGui.SameLine();
+            if (ImGui.Button("Paste layers"))
+            {
+                if (StyleShare.TryImport(ImGui.GetClipboardText(), out var pasted, out var error))
+                {
+                    rule.Effects.Clear();
+                    rule.Effects.AddRange(pasted.Effects);
+                    Note($"Pasted {pasted.Effects.Count} layers.", rule.Id);
+                    Changed();
+                }
+                else
+                {
+                    Note($"Couldn't paste: {error}.", rule.Id);
+                }
+            }
+
+            ImGui.SameLine();
+            Help("Copy and paste work with the same text as the Style tab's copy and import, so a " +
+                 "style can become one rule's own layers and back.");
+            if (shareNoteRule == rule.Id && shareNote.Length > 0) ImGui.TextWrapped(shareNote);
+
+            DrawEffectStack(rule.Effects, rule.Shape);
+        }
+        else
+        {
+            ImGui.TextDisabled("Edit this style in the Style tab. Preview with this rule's shape:");
+            DrawPreview(cfg.EffectsFor(rule), rule.Shape);
+        }
+    }
+
+    /// Edits one stack in place: add, remove, reorder, toggle and tune layers,
+    /// with a live preview painted the same way the renderer paints regions.
+    private void DrawEffectStack(List<CensorEffect> stack, RegionShape shape)
+    {
+        DrawPreview(stack, shape);
+
+        int? remove = null, up = null, down = null;
+
+        for (var i = 0; i < stack.Count; i++)
+        {
+            var e = stack[i];
+            ImGui.PushID($"fx{i}");
+
+            if (ImGui.Checkbox("##on", ref e.Enabled)) Changed();
+            ImGui.SameLine();
+            var open = ImGui.TreeNode($"{i + 1}. {KindLabels[(int)e.Kind]}###node");
+
+            ImGui.SameLine();
+            if (i == 0) ImGui.BeginDisabled();
+            if (ImGui.ArrowButton("##up", ImGuiDir.Up)) up = i;
+            if (i == 0) ImGui.EndDisabled();
+
+            ImGui.SameLine();
+            if (i == stack.Count - 1) ImGui.BeginDisabled();
+            if (ImGui.ArrowButton("##down", ImGuiDir.Down)) down = i;
+            if (i == stack.Count - 1) ImGui.EndDisabled();
+
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Remove")) remove = i;
+
+            if (open)
+            {
+                DrawEffect(e);
+                ImGui.TreePop();
+            }
+
+            ImGui.PopID();
+        }
+
+        if (remove is { } r) { stack.RemoveAt(r); Changed(); }
+        if (up is { } u) { (stack[u - 1], stack[u]) = (stack[u], stack[u - 1]); Changed(); }
+        if (down is { } d) { (stack[d + 1], stack[d]) = (stack[d], stack[d + 1]); Changed(); }
+
+        ImGui.SetNextItemWidth(140f);
+        ImGui.Combo("##addkind", ref addKind, KindNames);
+        ImGui.SameLine();
+        if (ImGui.Button("Add layer"))
+        {
+            stack.Add(CensorEffect.Create((EffectKind)addKind));
+            Changed();
+        }
+
+        if (stack.Count == 0 || !stack.Exists(e => e.Enabled))
+            ImGui.TextDisabled("No layers on: regions fall back to a plain blur, so nothing is left uncovered.");
+    }
+
+    private void DrawPreview(List<CensorEffect> stack, RegionShape shape)
+    {
+        const float Size = 110f;
+        var at = ImGui.GetCursorScreenPos();
+        ImGui.Dummy(new Vector2(Size * 2f + 16f, Size));
+
+        // A checker behind the right swatch shows what the layers let through.
+        var dl = ImGui.GetWindowDrawList();
+        var right = at + new Vector2(Size + 16f, 0f);
+        const float Check = 11f;
+        for (var y = 0; y < (int)(Size / Check); y++)
+        for (var x = 0; x < (int)(Size / Check); x++)
+        {
+            var col = ((x + y) & 1) == 0 ? 0xFFD0D0D0u : 0xFF404040u;
+            var p = right + new Vector2(x * Check, y * Check);
+            dl.AddRectFilled(p, p + new Vector2(Check), col);
+        }
+
+        foreach (var origin in new[] { at, right })
+        {
+            var c = origin + new Vector2(Size * 0.5f);
+            previewBlobs.Clear();
+            previewBlobs.Add(Blob.Of(c, Size * 0.5f - 2f, shape));
+            painter.Paint(dl, previewBlobs, new PaintTarget(c, Size * 0.5f - 2f, 0f, 7), stack);
+        }
+    }
+}

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Numerics;
 
@@ -117,6 +117,16 @@ public class CensorEffect
 
     /// Cell size in screen pixels.
     public float CellSize = 12f;
+
+    // ---- Pixelate ----
+
+    /// Average four samples per cell instead of one, so fine detail doesn't
+    /// flicker as the camera moves.
+    public bool Smooth = true;
+
+    /// The grid moves and turns with the region instead of staying put on
+    /// the screen.
+    public bool PinGrid;
 
     /// Alpha of the grid lines between cells. 0 = none.
     public float GridAlpha = 0.25f;
