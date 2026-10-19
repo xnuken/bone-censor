@@ -5,15 +5,23 @@
     <!-- Manifest fields (see https://github.com/goatcorp/DalamudPackager/blob/827d88dc/DalamudPackager/DalamudPackager.cs#L420) -->
     <Author>xnuken</Author>
     <Name>BoneCensor</Name>
-    <Punchline>Censors body regions on characters with layered blur, pixelation, bars, stickers, text and more.</Punchline>
+    <Punchline>Censors body regions on characters with layered blur, pixelation, bars, stickers, captions and more.</Punchline>
     <Description>Draws censor regions that follow nearby characters' skeletons, or spots picked on their mesh such as nipples, eyes or mouth.
-Each region is painted with a stack of effects: blur, real pixelation, mosaic, box, bars, stickers (including animated GIFs), noise, text or a wall of text, and glitch, with feathered edges. Named styles let many rules share a look, and can be shared as text.
-Rules support per-race and per-player offsets, auto-fitting from the character's model, mesh cover that follows the real skin, optional clothing detection, and optional occlusion so hidden regions aren't drawn.</Description>
+Each region is painted with a stack of effects: blur, real pixelation, mosaic, box, bars, stickers (including animated GIFs), noise, captions or a wall of text, and glitch, with feathered edges. Named styles let many rules share a look, and styles or a whole setup can be shared as text.
+Sticker packs (.pstp) and caption collections import with their chances and body parts: a region set to a body part uses the stickers and captions meant for it, bare or clothed. Sticker folders show as a grid to switch images on and off.
+Rules support per-race and per-player offsets, auto-fitting from the character's model, mesh cover that follows the real skin, optional clothing detection, and optional occlusion so hidden regions aren't drawn. Can censor only other players, including in cutscenes.</Description>
     <RepoUrl>https://github.com/xnuken/bone-censor</RepoUrl>
+    <IconUrl>https://raw.githubusercontent.com/xnuken/bone-censor/master/BoneCensor/images/icon.png</IconUrl>
     <Tags>censor;blur;pixelate;overlay</Tags>
   </PropertyGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="BoneCensor.Tests" />
+  </ItemGroup>
+
+  <!-- Dalamud shows images/icon.png from the plugin's folder; the repository
+       listing uses IconUrl above. -->
+  <ItemGroup>
+    <Content Include="images\icon.png" CopyToOutputDirectory="PreserveNewest" Link="images\icon.png" />
   </ItemGroup>
 </Project>
