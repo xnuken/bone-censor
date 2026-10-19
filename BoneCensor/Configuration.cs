@@ -70,6 +70,9 @@ public class Configuration : IPluginConfiguration
     /// Cover the whole character when the skeleton can't be read.
     public bool FailSafeFullBody = true;
 
+    /// On/off entry in the server info bar; click to toggle.
+    public bool ShowInStatusBar = true;
+
 
     // ================= debug / logging =================
 

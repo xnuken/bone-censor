@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
@@ -41,7 +41,7 @@ internal sealed partial class EffectPainter
 
     /// Default font scaled to fit; rotation is applied to the glyph vertices
     /// afterwards, since ImGui has no rotated text.
-    private static unsafe void Text(ImDrawListPtr dl, in PaintTarget t, CensorEffect e, string text)
+    private unsafe void Text(ImDrawListPtr dl, in PaintTarget t, CensorEffect e, string text)
     {
         if (text.Length == 0) return;
 
@@ -179,8 +179,8 @@ internal sealed partial class EffectPainter
     /// Shadow, outline, then the text, laid out at `at` before the caller
     /// turns it by `angle`. The shadow offset is turned back first, so it
     /// keeps falling the same way on screen.
-    private static void DrawStyled(ImDrawListPtr dl, ImFontPtr font, float size, Vector2 at, string text,
-                                   CensorEffect e, float angle)
+    private void DrawStyled(ImDrawListPtr dl, ImFontPtr font, float size, Vector2 at, string text,
+                            CensorEffect e, float angle)
     {
         if (e.Shadow)
         {
@@ -188,13 +188,16 @@ internal sealed partial class EffectPainter
             var soft = Math.Clamp(e.ShadowSoftness, 0f, 1f) * size * 0.15f;
             if (soft < 0.5f)
             {
+                cost.TextDraws++;
                 dl.AddText(font, size, at + off, Colour(e.ShadowColor, e.Opacity), text);
             }
             else
             {
                 // A faint ring of copies round a half-strength one reads as a blur.
+                cost.TextDraws++;
                 dl.AddText(font, size, at + off, Colour(e.ShadowColor, e.Opacity * 0.5f), text);
                 var ring = Colour(e.ShadowColor, e.Opacity * 0.2f);
+                cost.TextDraws += 8;
                 for (var i = 0; i < 8; i++)
                 {
                     var a = i * MathF.PI / 4f;
@@ -207,6 +210,7 @@ internal sealed partial class EffectPainter
         {
             var oc = Colour(e.OutlineColor, e.Opacity);
             var o = e.OutlineWidth;
+            cost.TextDraws += 8;
             for (var i = 0; i < 8; i++)
             {
                 var a = i * MathF.PI / 4f;
@@ -214,6 +218,7 @@ internal sealed partial class EffectPainter
             }
         }
 
+        cost.TextDraws++;
         dl.AddText(font, size, at, Colour(e.Color, e.Opacity), text);
     }
 

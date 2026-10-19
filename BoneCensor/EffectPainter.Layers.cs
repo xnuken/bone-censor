@@ -12,20 +12,21 @@ internal sealed partial class EffectPainter
     /// AddBlurBehind ignores the draw list's clip rect, so a blur in a
     /// scrolled-away part of a window would still show outside it. Clip it
     /// here; a cut blob loses its rounding, which only happens mid-scroll.
-    private static void BlurRect(ImDrawListPtr dl, in Blob b, float strength, Vector4 tint, float grain)
+    private void BlurRect(ImDrawListPtr dl, in Blob b, float strength, Vector4 tint, float grain)
     {
         var lo = Vector2.Max(b.Min, dl.GetClipRectMin());
         var hi = Vector2.Min(b.Max, dl.GetClipRectMax());
         if (hi.X - lo.X < 1f || hi.Y - lo.Y < 1f) return;
 
         var rounding = lo == b.Min && hi == b.Max ? b.Rounding : 0f;
+        cost.BlurPasses++;
         ImGuiHelpers.AddBlurBehind(dl, lo, hi, strength, rounding, tint, default, grain);
     }
 
     /// AddBlurBehind has no soft edge, so a feathered blur is nested steps,
     /// each blurring over the last. The middle ends up blurred harder than
     /// an unfeathered one, never softer; the rim gets only the weakest step.
-    private static void Blur(ImDrawListPtr dl, in Blob b, float strength, Vector4 tint, float grain, float feather)
+    private void Blur(ImDrawListPtr dl, in Blob b, float strength, Vector4 tint, float grain, float feather)
     {
         var w = Math.Clamp(feather, 0f, 1f) * MathF.Min(b.Half.X, b.Half.Y);
         if (w < 0.75f)
@@ -149,6 +150,7 @@ internal sealed partial class EffectPainter
                 var at = p0 + ax * samples[s].X + ay * samples[s].Y;
                 var uv = Vector2.Clamp((at - vpPos) / vpSize, Vector2.Zero, Vector2.One);
                 var col = Colour(Vector4.One, e.Opacity / (s + 1));
+                cost.PixelQuads++;
 
                 if (whole) dl.AddImageQuad(tex.Handle, p0, p1, p2, p3, uv, uv, uv, uv, col);
                 else if (fadeOn && quickFade) Emit(dl, clipB, m, col, uv, Vector2.Zero);

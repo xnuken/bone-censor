@@ -20,6 +20,7 @@ This plugin is **not** on the official Dalamud repository and isn't intended to 
 - **Clothing detection (optional, off by default).** Probes each region with rays against the equipped models and checks whether they hit skin or opaque cloth. A region is only skipped when it's confidently covered; anything uncertain is still censored.
 - **Occlusion (optional).** Skips regions that face away from the camera, or are behind walls or other characters. Whenever it isn't sure, it falls back to censoring.
 - **Fail-safe.** If a character's skeleton can't be read, their whole body can be covered instead.
+- **Status bar toggle.** A "Censor: on" entry in the server info bar. Left-click turns censoring on or off, right-click opens the settings, and its tooltip shows what censoring is costing.
 
 ## Building
 
@@ -75,7 +76,7 @@ The settings window has these tabs:
 - **Occlusion** – occlusion mode, camera status, and live counters.
 - **Bodies** – race, body type and bust filters.
 - **Bones** – lists the targeted character's bones. Click a name to copy it.
-- **Debug** – on-screen markers, logging, the model cache, and auto-fit tuning.
+- **Debug** – what censoring costs per frame (CPU time, regions, blur passes, pixelate quads), on-screen markers, logging, the model cache, and auto-fit tuning.
 
 Three default rules (left chest, right chest, groin) are created on first run.
 
@@ -87,7 +88,7 @@ Three default rules (left chest, right chest, groin) are created on first run.
 - **Someone's body doesn't fit the defaults:** target them, open the rule, and press **Add player override**. It starts from what they get now. Adjust it, or press **Auto-fit from model** to refit just their override.
 - **Edges still show at some angles:** make sure **Mesh cover** is on (Coverage tab), and raise **Skin search radius** or **Cover padding**. Turn on **Debug markers** to see the mesh cover outline and its skin points in magenta.
 - **Bone names:** use the **Bones** tab. Modded bodies (e.g. IVCS) add extra bones.
-- **Stuttering in crowds:** lower **Max regions per frame** or **Max distance**, or set occlusion to **Off** or **Facing only**.
+- **Stuttering in crowds:** check the cost readout at the top of the **Debug** tab first. Many blur passes point at feathered blurs; many pixelate quads at Smooth pixelation or small cells. Otherwise lower **Max distance**, or set occlusion to **Off** or **Facing only**. The Debug tab also warns when **Max regions per frame** is cutting regions off.
 - **Occlusion hides a censor that should be visible:** raise **Backface slack** or **Hide after N frames**, or set occlusion to **Off** for maximum reliability.
 
 ### How clothing detection works, and its limits

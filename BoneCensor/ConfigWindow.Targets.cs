@@ -45,6 +45,14 @@ internal sealed partial class ConfigWindow
             Changed();
         if (ImGui.Checkbox("Disable during cutscenes", ref cfg.DisableInCutscene)) Changed();
         if (ImGui.Checkbox("Disable in group pose", ref cfg.DisableInGpose)) Changed();
+
+        ImGui.Separator();
+
+        if (ImGui.Checkbox("Show on/off in the server info bar", ref cfg.ShowInStatusBar)) Changed();
+        ImGui.SameLine();
+        Help("Adds \"Censor: on\" to the bar at the top right of the screen. Left-click it to turn " +
+             "censoring on or off, right-click it for these settings. Its tooltip shows what " +
+             "censoring costs. Dalamud's own settings can also hide or move it.");
     }
 
     private void DrawNameList()

@@ -15,6 +15,7 @@ internal sealed partial class ConfigWindow : Window
     private readonly Occlusion occlusion;
     private readonly MeshCover meshCover;
     private readonly EffectPainter painter;
+    private readonly FrameCost cost;
     private readonly List<Blob> previewBlobs = new(1);
     private int addKind;
     private readonly Dictionary<string, BoneXf> browse = new(256, StringComparer.Ordinal);
@@ -47,13 +48,15 @@ internal sealed partial class ConfigWindow : Window
         ("Blacklist (everyone but names below)", TargetFilter.Blacklist),
     };
 
-    public ConfigWindow(Configuration cfg, Occlusion occlusion, MeshCover meshCover, EffectPainter painter)
+    public ConfigWindow(Configuration cfg, Occlusion occlusion, MeshCover meshCover, EffectPainter painter,
+                        FrameCost cost)
         : base("BoneCensor###bonecensor")
     {
         this.cfg = cfg;
         this.occlusion = occlusion;
         this.meshCover = meshCover;
         this.painter = painter;
+        this.cost = cost;
         Size = new Vector2(600, 660);
         SizeCondition = ImGuiCond.FirstUseEver;
     }
@@ -111,12 +114,14 @@ internal sealed partial class ConfigWindow : Window
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(text);
     }
 
-    private static void Row(string label, int value)
+    private static void Row(string label, int value) => Row(label, value.ToString());
+
+    private static void Row(string label, string value)
     {
         ImGui.TableNextRow();
         ImGui.TableNextColumn();
         ImGui.TextUnformatted(label);
         ImGui.TableNextColumn();
-        ImGui.TextUnformatted(value.ToString());
+        ImGui.TextUnformatted(value);
     }
 }

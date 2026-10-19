@@ -11,8 +11,10 @@ public sealed class Plugin : IDalamudPlugin
     private readonly Configuration cfg;
     private readonly Occlusion occlusion;
     private readonly MeshCover meshCover;
+    private readonly FrameCost cost = new();
     private readonly EffectPainter painter;
     private readonly CensorRenderer renderer;
+    private readonly StatusEntry status;
     private readonly WindowSystem windows = new("BoneCensor");
     private readonly ConfigWindow window;
 
@@ -26,11 +28,12 @@ public sealed class Plugin : IDalamudPlugin
 
         occlusion = new Occlusion(cfg);
         meshCover = new MeshCover(cfg);
-        painter   = new EffectPainter();
-        renderer  = new CensorRenderer(cfg, occlusion, meshCover, painter);
+        painter   = new EffectPainter(cost);
+        renderer  = new CensorRenderer(cfg, occlusion, meshCover, painter, cost);
 
-        window = new ConfigWindow(cfg, occlusion, meshCover, painter);
+        window = new ConfigWindow(cfg, occlusion, meshCover, painter, cost);
         windows.AddWindow(window);
+        status = new StatusEntry(cfg, renderer, cost, OpenUi);
 
         Svc.Pi.UiBuilder.Draw += OnDraw;
         Svc.Pi.UiBuilder.OpenConfigUi += OpenUi;
@@ -89,6 +92,7 @@ public sealed class Plugin : IDalamudPlugin
     private void OnDraw()
     {
         painter.BeginFrame();
+        cost.Begin();
 
         try
         {
@@ -99,6 +103,8 @@ public sealed class Plugin : IDalamudPlugin
             Svc.Log.Error(ex, "BoneCensor draw failed");
         }
 
+        cost.End();
+        status.Update();
         windows.Draw();
     }
 
@@ -132,6 +138,7 @@ public sealed class Plugin : IDalamudPlugin
         Svc.Pi.UiBuilder.OpenConfigUi -= OpenUi;
         Svc.Pi.UiBuilder.OpenMainUi   -= OpenUi;
         windows.RemoveAllWindows();
+        status.Dispose();
         painter.Dispose();
         cfg.Save();
     }

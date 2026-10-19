@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;                 // older API: using ImGuiNET;
@@ -17,24 +17,40 @@ internal sealed class CensorRenderer
     private readonly List<Vector2> coverScratch = new(32);
     private readonly List<Blob> blobs = new(16);
     private readonly Dictionary<string, BoneXf> bones = new(256, StringComparer.Ordinal);
+    private readonly FrameCost cost;
     private int budget;
 
-    public CensorRenderer(Configuration cfg, Occlusion occlusion, MeshCover meshCover, EffectPainter painter)
+    /// Why censoring is enabled but drawing nothing right now, or empty.
+    public string Paused { get; private set; } = string.Empty;
+
+    public CensorRenderer(Configuration cfg, Occlusion occlusion, MeshCover meshCover, EffectPainter painter,
+                          FrameCost cost)
     {
         this.cfg = cfg;
         this.occlusion = occlusion;
         this.meshCover = meshCover;
         this.painter = painter;
+        this.cost = cost;
     }
 
     public void Draw()
     {
+        Paused = string.Empty;
         if (!cfg.Enabled) return;
         if (!Svc.ClientState.IsLoggedIn) return;
         if (cfg.DisableInCutscene &&
             (Svc.Condition[ConditionFlag.WatchingCutscene] ||
-             Svc.Condition[ConditionFlag.WatchingCutscene78])) return;
-        if (cfg.DisableInGpose && Svc.ClientState.IsGPosing) return;
+             Svc.Condition[ConditionFlag.WatchingCutscene78]))
+        {
+            Paused = "in a cutscene";
+            return;
+        }
+
+        if (cfg.DisableInGpose && Svc.ClientState.IsGPosing)
+        {
+            Paused = "in group pose";
+            return;
+        }
 
         var me = Svc.Objects.LocalPlayer;
         if (me == null) return;
@@ -59,7 +75,12 @@ internal sealed class CensorRenderer
 
         foreach (var obj in Svc.Objects)
         {
-            if (budget <= 0) break;
+            if (budget <= 0)
+            {
+                cost.BudgetHit = true;
+                break;
+            }
+
             if (obj is not ICharacter chr) continue;
             if (chr.ObjectKind is not (ObjectKind.Pc or ObjectKind.BattleNpc
                                        or ObjectKind.EventNpc or ObjectKind.Cutscene)) continue;
@@ -77,6 +98,7 @@ internal sealed class CensorRenderer
                 continue;
             }
 
+            cost.Characters++;
             var yawFwd = new Vector3(MathF.Sin(chr.Rotation), 0f, MathF.Cos(chr.Rotation));
             var frame  = BodyFrame.Build(bones, yawFwd);
             var who    = anyPlayerOverrides ? PlayerKey.For(chr) : null;
@@ -84,7 +106,13 @@ internal sealed class CensorRenderer
 
             foreach (var rule in cfg.Rules)
             {
-                if (!rule.Enabled || budget <= 0) continue;
+                if (!rule.Enabled) continue;
+                if (budget <= 0)
+                {
+                    cost.BudgetHit = true;
+                    break;
+                }
+
                 if (!bones.TryGetValue(rule.BoneA, out var a)) continue;
 
                 var rr = RulePlacement.Resolve(rule, traits, who);
@@ -295,6 +323,8 @@ internal sealed class CensorRenderer
         var half = (max - min) * 0.5f;
         var target = new PaintTarget((min + max) * 0.5f, MathF.Max(half.X, half.Y), bodyAngle,
                                      HashCode.Combine(chr.GameObjectId, rule.Id));
+        cost.Regions++;
+        cost.Blobs += blobs.Count;
         painter.Paint(dl, blobs, target, cfg.EffectsFor(rule));
     }
 
@@ -306,6 +336,8 @@ internal sealed class CensorRenderer
 
         blobs.Clear();
         blobs.Add(new Blob(c - new Vector2(r * 0.55f, r), c + new Vector2(r * 0.55f, r), r * 0.3f));
+        cost.Regions++;
+        cost.Blobs += blobs.Count;
         painter.Paint(dl, blobs, new PaintTarget(c, r * 0.55f, 0f, (int)chr.GameObjectId), cfg.DefaultEffects);
         budget--;
     }

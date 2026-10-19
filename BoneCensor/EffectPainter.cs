@@ -76,6 +76,10 @@ internal sealed partial class EffectPainter : IDisposable
     private readonly Vector2[] fadeA = new Vector2[2 * ShapeMax + 16];
     private readonly Vector2[] fadeB = new Vector2[2 * ShapeMax + 16];
 
+    private readonly FrameCost cost;
+
+    public EffectPainter(FrameCost cost) => this.cost = cost;
+
     public void Dispose()
     {
         noiseGrey?.Dispose();
@@ -128,6 +132,7 @@ internal sealed partial class EffectPainter : IDisposable
 
     private void PaintOne(ImDrawListPtr dl, List<Blob> regionBlobs, in PaintTarget region, CensorEffect e)
     {
+        cost.Layers++;
         var blobs = BlobsFor(regionBlobs, e);
         var size = Math.Clamp(e.Size, 0.1f, 4f);
         var t = region with

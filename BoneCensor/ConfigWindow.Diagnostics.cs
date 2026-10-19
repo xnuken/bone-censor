@@ -184,6 +184,9 @@ internal sealed partial class ConfigWindow
 
     private void DrawDebug()
     {
+        DrawCost();
+        ImGui.Separator();
+
         if (ImGui.Checkbox("On-screen markers", ref cfg.DebugMarkers)) Changed();
         ImGui.SameLine();
         Help("Yellow = raw bone, green = offset point, red line = body forward. " +
@@ -315,4 +318,42 @@ internal sealed partial class ConfigWindow
         : bones.Keys.Any(b => b.StartsWith("iv_", StringComparison.Ordinal)) ? "IVCS-like"
         : bones.ContainsKey("j_mune_l") ? "vanilla-compatible"
         : "unknown";
+
+    // ================= cost =================
+
+    private void DrawCost()
+    {
+        ImGui.TextUnformatted("What censoring costs, averaged over the last second");
+        ImGui.SameLine();
+        Help("CPU time is what building the censor's drawing takes each frame, and it's the part " +
+             "measured here. The graphics card's share isn't measured; blur passes and pixelate " +
+             "quads are most of it. Smooth pixelation draws four quads per cell, and feathered blur " +
+             "two to four passes. The settings window's previews aren't counted.");
+
+        var s = cost.Last;
+        if (s.Frames == 0)
+        {
+            ImGui.TextDisabled(cfg.Enabled ? "Measuring..." : "Censoring is off.");
+            return;
+        }
+
+        if (ImGui.BeginTable("##cost", 2, ImGuiTableFlags.SizingFixedFit))
+        {
+            Row("CPU time per frame", $"{s.AvgMs:0.00} ms  (worst {s.MaxMs:0.00} ms)");
+            Row("characters censored", $"{s.Characters:0.#}");
+            Row("regions painted", $"{s.Regions:0.#}");
+            Row("pieces (blobs)", $"{s.Blobs:0.#}");
+            Row("effect layers", $"{s.Layers:0.#}");
+            Row("blur passes", $"{s.BlurPasses:0.#}");
+            Row("pixelate quads", $"{s.PixelQuads:0}");
+            Row("text draws", $"{s.TextDraws:0}");
+            ImGui.EndTable();
+        }
+
+        if (s.BudgetHitShare > 0)
+            ImGui.TextColored(new Vector4(1f, 0.6f, 0.3f, 1f),
+                              $"The \"Max regions per frame\" cap ({cfg.MaxRegionsPerFrame}) was reached in " +
+                              $"{s.BudgetHitShare:P0} of frames, and regions past it weren't drawn. " +
+                              "Raise it in the Targets tab, or lower Max distance.");
+    }
 }
