@@ -116,35 +116,24 @@ internal sealed partial class EffectPainter
             if (files.Count == 0) return null;
             file = files.Values[Pick(e, seed, files)];
         }
-        else if (!FileExists(path))
+        else if (images.Stamp(path) == 0)
         {
             return null;
         }
 
         var key = (seed, e);
-        if ((AnimatedFrame(file) ?? Svc.Textures.GetFromFile(file).GetWrapOrDefault()) is { } ready)
+        if ((AnimatedFrame(file) ?? images.Get(file)) is { } ready)
         {
             if (lastSticker.Count > 512) lastSticker.Clear();
             lastSticker[key] = file;
             return ready;
         }
 
-        return lastSticker.TryGetValue(key, out var shown) && shown != file
-            ? Svc.Textures.GetFromFile(shown).GetWrapOrDefault()
-            : null;
+        return lastSticker.TryGetValue(key, out var shown) && shown != file ? images.Get(shown) : null;
     }
 
-    /// Disk hits; painting runs per region per frame. Re-checked every couple
-    /// of seconds so newly saved images still show up.
-    private bool FileExists(string path)
-    {
-        var now = Environment.TickCount64;
-        if (fileExists.TryGetValue(path, out var e) && now - e.CheckedAt < 2000) return e.Exists;
-
-        var exists = File.Exists(path);
-        fileExists[path] = (exists, now);
-        return exists;
-    }
+    /// A small copy of a sticker image, for the settings window.
+    public IDalamudTextureWrap? Thumbnail(string file) => images.Thumb(file);
 
     /// The images of a folder with their chance and parts from its sidecar,
     /// if it has one. Null when `path` isn't a folder. The array is kept
@@ -197,7 +186,7 @@ internal sealed partial class EffectPainter
 
     private sealed record Animation(IDalamudTextureWrap[] Frames, int[] DelaysMs);
 
-    private readonly Dictionary<string, (Task<Animation?> Load, long LastUsed)> animations =
+    private readonly Dictionary<string, (Task<Animation?> Load, long LastUsed, long Stamp)> animations =
         new(StringComparer.OrdinalIgnoreCase);
 
     /// The frame of a GIF showing now; null for other files, still-images
@@ -207,10 +196,18 @@ internal sealed partial class EffectPainter
     {
         if (!file.EndsWith(".gif", StringComparison.OrdinalIgnoreCase)) return null;
 
-        if (!animations.TryGetValue(file, out var entry))
+        // A GIF changed on disk is decoded again.
+        var stamp = images.Stamp(file);
+        if (animations.TryGetValue(file, out var entry) && entry.Stamp != stamp)
+        {
+            DropAnimation(file);
+            entry = default;
+        }
+
+        if (entry.Load == null)
         {
             if (animations.Count >= MaxAnimations) DropAnimation(OldestAnimation());
-            entry = (Task.Run(() => LoadAnimation(file)), frame);
+            entry = (Task.Run(() => LoadAnimation(file)), frame, stamp);
         }
 
         animations[file] = entry with { LastUsed = frame };

@@ -161,10 +161,10 @@ internal sealed partial class ConfigWindow
 
         var colors = ImGui.GetStyle().Colors;
         var dl = ImGui.GetWindowDrawList();
-        var tex = Svc.Textures.GetFromFile(file).GetWrapOrEmpty();
+        var tex = painter.Thumbnail(file);
         dl.AddRectFilled(at, at + new Vector2(Thumb), ImGui.GetColorU32(colors[(int)ImGuiCol.FrameBg]));
 
-        if (tex.Width > 0 && tex.Height > 0)
+        if (tex is { Width: > 0, Height: > 0 })
         {
             var size = Fit(tex.Width, tex.Height, Thumb - 4f);
             var min = at + (new Vector2(Thumb) - size) * 0.5f;
@@ -183,7 +183,7 @@ internal sealed partial class ConfigWindow
         if (hovered)
         {
             ImGui.BeginTooltip();
-            if (tex.Width > 0 && tex.Height > 0) ImGui.Image(tex.Handle, Fit(tex.Width, tex.Height, 160f));
+            if (tex is { Width: > 0, Height: > 0 }) ImGui.Image(tex.Handle, Fit(tex.Width, tex.Height, ImageCache.ThumbSide));
             ImGui.TextUnformatted(name);
             ImGui.TextDisabled($"{(off ? "Off - click to turn on" : "On - click to turn off")}\n" +
                                $"Chance {chance:0.###}, for {BodyPartMap.Describe(fit)}. Right-click to change.");

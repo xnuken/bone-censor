@@ -26,7 +26,7 @@ internal sealed partial class EffectPainter : IDisposable
     /// it copies the whole frame every frame while it lives.
     private const int ScreenIdleFrames = 120;
 
-    private readonly Dictionary<string, (bool Exists, long CheckedAt)> fileExists = new(StringComparer.Ordinal);
+    private readonly ImageCache images = new();
     private readonly Dictionary<string, (Choice[]? Files, long CheckedAt)> folders = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Text, string Off, string Meta), Choice[]> lines = new();
     private readonly Dictionary<string, string> resolved = new(StringComparer.Ordinal);
@@ -90,6 +90,7 @@ internal sealed partial class EffectPainter : IDisposable
         noiseColour?.Dispose();
         DropScreen();
         DropAnimations();
+        images.Dispose();
     }
 
     /// Once per frame, before any Paint.
