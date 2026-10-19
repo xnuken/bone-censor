@@ -15,6 +15,10 @@ internal sealed partial class ConfigWindow
     // with it, so per-character state still matches it.
     private (CensorRule Rule, int At)? deletedRule;
 
+    // Rules and styles as they were before the last setup import, for Undo.
+    private (List<CensorRule> Rules, List<CensorStyle> Styles)? beforeSetup;
+    private string setupNote = string.Empty;
+
     private void DrawRules()
     {
         if (ImGui.Button("Add rule"))
@@ -26,6 +30,8 @@ internal sealed partial class ConfigWindow
         ImGui.SameLine();
         Help("Adds a region, starting on the left chest bone (j_mune_l). Each rule is one region " +
              "drawn on every character that's censored.");
+
+        DrawSetupSharing();
 
         if (deletedRule is { } dr)
         {
@@ -262,6 +268,66 @@ internal sealed partial class ConfigWindow
             cfg.Rules.RemoveAt(d);
             Changed();
         }
+    }
+
+    /// Copy or import every rule at once, with the styles they use.
+    private void DrawSetupSharing()
+    {
+        if (ImGui.Button("Copy setup"))
+        {
+            ImGui.SetClipboardText(SetupShare.Export(cfg));
+            setupNote = $"Copied {cfg.Rules.Count} rules and the styles they use. Player overrides " +
+                        "aren't included, since they name other players.";
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Import setup"))
+        {
+            if (SetupShare.TryRead(ImGui.GetClipboardText(), out var setup, out var error))
+            {
+                var before = (cfg.Rules.ConvertAll(SetupShare.Copy), cfg.Styles.ConvertAll(SetupShare.Copy));
+                var r = SetupShare.Merge(cfg, setup);
+                beforeSetup = before;
+                setupNote = $"Added {r.RulesAdded} rules and {r.StylesAdded} styles. " +
+                            (r.RulesMerged > 0
+                                ? $"{r.RulesMerged} rules you already had kept your placement" +
+                                  (r.OverridesAdded > 0 ? $" and gained {r.OverridesAdded} race overrides." : ".")
+                                : "") +
+                            (r.StylesKept > 0 ? $" {r.StylesKept} styles were already here." : "");
+                Changed();
+            }
+            else
+            {
+                setupNote = $"Couldn't import: {error}.";
+            }
+        }
+
+        ImGui.SameLine();
+        Help("Copy setup puts every rule, with the styles they use, on the clipboard as text to share " +
+             "or back up. Import setup adds one from the clipboard without overwriting yours: rules you " +
+             "already have (same rule, or same name and Bone A) keep your bones, offsets, radius, anchor, " +
+             "style and overrides, and only gain race overrides for races you hadn't set. Styles you " +
+             "have stay as they are; a shared one that differs comes in as a copy. Player overrides " +
+             "are never shared.");
+
+        if (beforeSetup is { } undo)
+        {
+            ImGui.SameLine();
+            if (ImGui.Button("Undo import"))
+            {
+                cfg.Rules.Clear();
+                cfg.Rules.AddRange(undo.Rules);
+                cfg.Styles.Clear();
+                cfg.Styles.AddRange(undo.Styles);
+                beforeSetup = null;
+                setupNote = "Import undone.";
+                Changed();
+            }
+
+            Tip("Puts every rule and style back as they were before the import.");
+        }
+
+        if (setupNote.Length > 0) ImGui.TextWrapped(setupNote);
     }
 
     private void DrawAnchor(CensorRule rule)

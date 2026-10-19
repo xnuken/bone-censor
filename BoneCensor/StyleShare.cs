@@ -27,7 +27,7 @@ internal static class StyleShare
         public List<CensorEffect> Effects = new();
     }
 
-    private static readonly JsonSerializerSettings Settings = new()
+    internal static readonly JsonSerializerSettings Settings = new()
     {
         TypeNameHandling = TypeNameHandling.None,
         MissingMemberHandling = MissingMemberHandling.Ignore,
@@ -96,7 +96,7 @@ internal static class StyleShare
         return false;
     }
 
-    private static string? ReadCapped(Stream s, int max)
+    internal static string? ReadCapped(Stream s, int max)
     {
         using var into = new MemoryStream();
         var chunk = new byte[16 * 1024];
@@ -114,21 +114,7 @@ internal static class StyleShare
     /// are left to the painter, which clamps what it draws with.
     internal static CensorEffect Sanitise(CensorEffect e)
     {
-        var fresh = new CensorEffect();
-        foreach (var f in typeof(CensorEffect).GetFields(BindingFlags.Public | BindingFlags.Instance))
-        {
-            var v = f.GetValue(e);
-            var ok = v switch
-            {
-                null      => false,
-                float x   => float.IsFinite(x),
-                Vector2 x => float.IsFinite(x.X) && float.IsFinite(x.Y),
-                Vector4 x => float.IsFinite(x.X) && float.IsFinite(x.Y) && float.IsFinite(x.Z) && float.IsFinite(x.W),
-                Enum x    => Enum.IsDefined(x.GetType(), x),
-                _         => true,
-            };
-            if (!ok) f.SetValue(e, f.GetValue(fresh));
-        }
+        SanitiseFields(e, new CensorEffect());
 
         e.Text = Clip(e.Text, MaxText);
         e.TextOff = Clip(e.TextOff, MaxText);
@@ -137,5 +123,32 @@ internal static class StyleShare
         return e;
     }
 
-    private static string Clip(string s, int max) => s.Length <= max ? s : s[..max];
+    /// Puts `fresh`'s value back in every public field of `o` that is null,
+    /// not finite, or an enum value that doesn't exist. Only BodyParts may
+    /// combine flags.
+    internal static void SanitiseFields<T>(T o, T fresh) where T : class
+    {
+        foreach (var f in typeof(T).GetFields(BindingFlags.Public | BindingFlags.Instance))
+        {
+            var v = f.GetValue(o);
+            var ok = v switch
+            {
+                null      => Nullable.GetUnderlyingType(f.FieldType) != null || !f.FieldType.IsClass && !f.FieldType.IsInterface
+                                 ? true
+                                 : f.GetValue(fresh) == null,
+                float x   => float.IsFinite(x),
+                Vector2 x => float.IsFinite(x.X) && float.IsFinite(x.Y),
+                Vector3 x => Finite(x),
+                Vector4 x => float.IsFinite(x.X) && float.IsFinite(x.Y) && float.IsFinite(x.Z) && float.IsFinite(x.W),
+                BodyParts x => ((uint)x & ~(uint)BodyPartMap.All) == 0,
+                Enum x    => Enum.IsDefined(x.GetType(), x),
+                _         => true,
+            };
+            if (!ok) f.SetValue(o, f.GetValue(fresh));
+        }
+    }
+
+    internal static bool Finite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
+
+    internal static string Clip(string s, int max) => s.Length <= max ? s : s[..max];
 }
