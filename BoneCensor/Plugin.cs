@@ -21,6 +21,7 @@ public sealed class Plugin : IDalamudPlugin
     public Plugin(IDalamudPluginInterface pi)
     {
         pi.Create<Svc>();
+        StickerPaths.Root = pi.ConfigDirectory.FullName;
 
         cfg = pi.GetPluginConfig() as Configuration ?? Configuration.Default();
         if (cfg.Version < Configuration.CurrentVersion) BackUpConfig(pi, cfg.Version);

@@ -11,7 +11,7 @@ internal sealed partial class EffectPainter
 {
     private void Sticker(ImDrawListPtr dl, List<Blob> blobs, in PaintTarget t, CensorEffect e)
     {
-        var tex = StickerFor(e, t.Seed);
+        var tex = StickerFor(e, t);
         if (tex == null)
         {
             // Fail closed: no image still means covered.
@@ -79,8 +79,8 @@ internal sealed partial class EffectPainter
     /// next line of the list, or all repeat the chosen one.
     private unsafe void TextWall(ImDrawListPtr dl, List<Blob> blobs, in PaintTarget t, CensorEffect e)
     {
-        var options = Lines(e);
-        if (options.Length == 0) return;
+        var options = Lines(e, t.Parts);
+        if (options.Count == 0) return;
 
         var font = ImGui.GetFont();
         var baseSize = ImGui.GetFontSize();
@@ -106,7 +106,7 @@ internal sealed partial class EffectPainter
         var size = lineH * 0.8f;
         var scale = size / baseSize;
         var angle = Upright(Radians(e.Angle) + (e.FollowBody ? t.BodyAngle : 0f));
-        var pick = Pick(e, t.Seed, options.Length);
+        var pick = Pick(e, t.Seed, options);
         var drift = Environment.TickCount64 / 1000.0 * e.Scroll * 2.0 * t.Extent;
 
         var pad = new Vector2(reach + 2f * lineH);
@@ -116,7 +116,7 @@ internal sealed partial class EffectPainter
         var rows = Math.Min((int)MathF.Ceiling(reach / lineH) + 1, 100);
         for (var r = -rows; r <= rows; r++)
         {
-            var (unit, unitW) = WallUnit(options[e.WallSameLine ? pick : Mod(pick + r, options.Length)]);
+            var (unit, unitW) = WallUnit(options.Values[e.WallSameLine ? pick : Mod(pick + r, options.Count)]);
             var w = unitW * scale;
             if (w < 1f) continue;
 

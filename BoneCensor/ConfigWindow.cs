@@ -33,7 +33,7 @@ internal sealed partial class ConfigWindow : Window
     // Last caption import, and the lines it replaced so it can be undone.
     private CensorEffect? captionEffect;
     private string captionNote = string.Empty;
-    private (string Text, string Off)? captionUndo;
+    private (string Text, string Off, string Meta)? captionUndo;
 
     // Caption being typed, and the text layer shown as a plain text box.
     private string captionInput = string.Empty;

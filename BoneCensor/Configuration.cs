@@ -389,6 +389,10 @@ public class CensorRule
 
     public RegionShape Shape = RegionShape.Circle;
 
+    /// What this region covers, so sticker and caption layers can prefer
+    /// the ones meant for it. Any = no preference.
+    public RulePart Part = RulePart.Any;
+
     /// Legacy (v2), only read by Migrate.
     public CensorMode Mode = CensorMode.Blur;
 

@@ -101,18 +101,20 @@ internal sealed partial class EffectPainter
         }
     }
 
-    /// A file, or one file of a folder chosen by the layer's cycle mode.
-    private IDalamudTextureWrap? StickerFor(CensorEffect e, int seed)
+    /// A file, or one file of a folder chosen by the layer's cycle mode from
+    /// those meant for the region's part.
+    private IDalamudTextureWrap? StickerFor(CensorEffect e, in PaintTarget t)
     {
-        var path = e.Path;
-        if (string.IsNullOrWhiteSpace(path)) return null;
+        if (string.IsNullOrWhiteSpace(e.Path)) return null;
+        var path = Resolved(e.Path);
+        var seed = t.Seed;
 
         var file = path;
-        var files = FolderFiles(path);
-        if (files != null)
+        if (FolderFiles(path) is { } all)
         {
-            if (files.Length == 0) return null;
-            file = files[Pick(e, seed, files.Length)];
+            var files = Narrow(all, t.Parts);
+            if (files.Count == 0) return null;
+            file = files.Values[Pick(e, seed, files)];
         }
         else if (!FileExists(path))
         {
@@ -144,35 +146,41 @@ internal sealed partial class EffectPainter
         return exists;
     }
 
-    /// Null when `path` isn't a folder.
-    private string[]? FolderFiles(string path)
+    /// The images of a folder with their chance and parts from its sidecar,
+    /// if it has one. Null when `path` isn't a folder. The array is kept
+    /// while the folder doesn't change, since picks are cached per array.
+    private Choice[]? FolderFiles(string path)
     {
         var now = Environment.TickCount64;
         if (folders.TryGetValue(path, out var e) && now - e.CheckedAt < 2000) return e.Files;
 
-        string[]? files = null;
+        Choice[]? files = null;
         try
         {
             if (Directory.Exists(path))
             {
                 var list = new List<string>();
                 foreach (var f in Directory.EnumerateFiles(path))
-                {
-                    var ext = System.IO.Path.GetExtension(f).ToLowerInvariant();
-                    if (ext is ".png" or ".jpg" or ".jpeg" or ".gif") list.Add(f);
-                }
-
+                    if (StickerPack.IsImage(f)) list.Add(f);
                 list.Sort(StringComparer.OrdinalIgnoreCase);
-                files = list.ToArray();
+
+                var meta = StickerPack.ReadSidecar(path);
+                files = new Choice[list.Count];
+                for (var i = 0; i < list.Count; i++)
+                    files[i] = meta.TryGetValue(System.IO.Path.GetFileName(list[i]), out var m)
+                        ? new Choice(list[i], m.Chance, m.Parts)
+                        : new Choice(list[i], 1f, BodyParts.None);
+
+                if (e.Files != null && e.Files.AsSpan().SequenceEqual(files)) files = e.Files;
             }
         }
         catch (Exception ex)
         {
             Svc.Log.Warning(ex, $"[BoneCensor] Can't list sticker folder {path}");
-            files = Array.Empty<string>();
+            files = Array.Empty<Choice>();
         }
 
-        folders[path] = (files!, now);
+        folders[path] = (files, now);
         return files;
     }
 

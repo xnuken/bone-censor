@@ -128,6 +128,19 @@ internal sealed partial class ConfigWindow
                 Help("The region's outline on screen. Layers are drawn inside it, unless a layer sets " +
                      "its own shape.");
 
+                var part = (int)rule.Part;
+                if (ImGui.Combo("Body part", ref part, BodyPartMap.RulePartNames))
+                {
+                    rule.Part = (RulePart)part;
+                    Changed();
+                }
+
+                ImGui.SameLine();
+                Help("What this region covers. Sticker folders and captions that say which body part " +
+                     "they're for (imported .pstp packs and caption files do) then only use the ones " +
+                     "meant for it, falling back to all of them when none are. Face, chest and genitals " +
+                     "follow the character's body type. Any = no preference.");
+
                 DrawRuleStyle(rule);
 
                 ImGui.Separator();

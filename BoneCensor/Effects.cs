@@ -179,6 +179,10 @@ public class CensorEffect
     /// is, so it can be turned back on.
     public string TextOff = string.Empty;
 
+    /// Each caption's chance and body parts, where they aren't 1 and any.
+    /// See TextLines.ReadMeta.
+    public string TextMeta = string.Empty;
+
     /// Fill the layer with rows of the text instead of writing it once.
     public bool Wall;
 

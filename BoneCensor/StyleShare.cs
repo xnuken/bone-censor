@@ -37,7 +37,15 @@ internal static class StyleShare
 
     public static string Export(string name, List<CensorEffect> effects)
     {
-        var json = JsonConvert.SerializeObject(new Shared { Name = name, Effects = effects }, Settings);
+        // Paths inside the settings folder travel relative to it, so a style
+        // using an imported pack works for anyone who imported the same pack.
+        var shared = effects.ConvertAll(e =>
+        {
+            var c = e.Clone();
+            c.Path = StickerPaths.Store(c.Path);
+            return c;
+        });
+        var json = JsonConvert.SerializeObject(new Shared { Name = name, Effects = shared }, Settings);
 
         using var buffer = new MemoryStream();
         using (var deflate = new DeflateStream(buffer, CompressionLevel.Optimal, leaveOpen: true))
@@ -124,6 +132,7 @@ internal static class StyleShare
 
         e.Text = Clip(e.Text, MaxText);
         e.TextOff = Clip(e.TextOff, MaxText);
+        e.TextMeta = Clip(e.TextMeta, MaxText * 2);
         e.Path = Clip(e.Path, 260);
         return e;
     }

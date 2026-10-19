@@ -42,8 +42,53 @@ public class StickerPackTests : IDisposable
         Assert.Equal("My: pack", r.Name);
         Assert.Equal("My_ pack", Path.GetFileName(r.Folder));
         var files = Directory.GetFiles(r.Folder).Select(Path.GetFileName).Order(StringComparer.OrdinalIgnoreCase);
-        Assert.Equal(new[] { "001 b_side.png", "002 a.gif", "003 a.png" }, files);
+        Assert.Equal(new[] { "001 b_side.png", "002 a.gif", "003 a.png", StickerPack.SidecarName }, files);
         Assert.Equal(Png, File.ReadAllBytes(Path.Combine(r.Folder, "001 b_side.png")));
+    }
+
+    [Fact]
+    public void ChanceAndPartsGoInTheSidecar()
+    {
+        var pack = WritePack("parts",
+            new { name = "face", url = Url("image/png", Png), chance = 0.25,
+                  klasses = new object?[] { new { key = "FACEFEMALE", index = 12 }, new { key = (string?)null, index = -1 }, null } },
+            new { name = "keyed", url = Url("image/png", Png),
+                  klasses = new[] { new { key = "BELLYCOVERED" } } },
+            new { name = "plain", url = Url("image/png", Png) });
+
+        var r = StickerPack.Import(pack, dir);
+        var side = StickerPack.ReadSidecar(r.Folder);
+
+        Assert.Equal(0.25f, side["001 face.png"].Chance);
+        Assert.Equal(BodyParts.FaceFeminine, side["001 face.png"].Parts);
+        Assert.Equal(BodyParts.Belly, side["002 keyed.png"].Parts);
+        Assert.Equal(1f, side["003 plain.png"].Chance);
+        Assert.Equal(BodyParts.None, side["003 plain.png"].Parts);
+    }
+
+    [Fact]
+    public void BrokenSidecarIsIgnored()
+    {
+        File.WriteAllText(Path.Combine(dir, StickerPack.SidecarName), "{ not json");
+        Assert.Empty(StickerPack.ReadSidecar(dir));
+        Assert.Empty(StickerPack.ReadSidecar(Path.Combine(dir, "missing")));
+    }
+
+    [Fact]
+    public void ListsAndDeletesPacks()
+    {
+        var root = Path.Combine(dir, "packs");
+        var pack = WritePack("one", new { name = "a", url = Url("image/png", Png) });
+        var r = StickerPack.Import(pack, root);
+
+        var listed = Assert.Single(StickerPack.List(root));
+        Assert.Equal("one", listed.Name);
+        Assert.Equal(1, listed.Images);
+
+        Assert.Throws<InvalidOperationException>(() => StickerPack.Delete(root, root));
+        Assert.Throws<InvalidOperationException>(() => StickerPack.Delete(dir, root));
+        StickerPack.Delete(r.Folder, root);
+        Assert.Empty(StickerPack.List(root));
     }
 
     [Fact]

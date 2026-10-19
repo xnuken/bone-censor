@@ -20,10 +20,15 @@ internal sealed partial class ConfigWindow
             captionEffect = e;
             try
             {
-                var lines = CaptionImport.Read(paths[0]);
-                captionUndo = (e.Text, e.TextOff);
+                var read = CaptionImport.Read(paths[0]);
+                var lines = read.ConvertAll(c => c.Value);
+                var meta = new System.Collections.Generic.Dictionary<string, (float, BodyParts)>();
+                foreach (var c in read) meta[c.Value] = (c.Chance, c.Parts);
+
+                captionUndo = (e.Text, e.TextOff, e.TextMeta);
                 e.Text = TextLines.Join(lines);
                 e.TextOff = string.Empty;
+                e.TextMeta = TextLines.WriteMeta(lines, meta);
                 captionNote = $"Imported {lines.Count} captions from {System.IO.Path.GetFileName(paths[0])}.";
                 Changed();
             }
@@ -43,7 +48,7 @@ internal sealed partial class ConfigWindow
             if (!ok || paths.Count == 0 || importTask != null) return;
 
             var pack = paths[0];
-            var root = System.IO.Path.Combine(Svc.Pi.ConfigDirectory.FullName, "stickers");
+            var root = StickerPaths.PacksRoot;
             importEffect = e;
             importNote = $"Importing {System.IO.Path.GetFileName(pack)}...";
             importTask = Task.Run(() => StickerPack.Import(pack, root));
@@ -67,7 +72,7 @@ internal sealed partial class ConfigWindow
             ? $"Imported {r.Written} stickers from \"{r.Name}\" ({r.Skipped} skipped: not PNG, JPG or GIF)."
             : $"Imported {r.Written} stickers from \"{r.Name}\".";
         if (importEffect == null) return;
-        importEffect.Path = r.Folder;
+        importEffect.Path = StickerPaths.Store(r.Folder);
         Changed();
     }
 
@@ -75,13 +80,14 @@ internal sealed partial class ConfigWindow
     /// and writes the choice back into the path.
     private void PickSticker(CensorEffect e, bool folder)
     {
-        var start = System.IO.Directory.Exists(e.Path) ? e.Path : System.IO.Path.GetDirectoryName(e.Path);
+        var full = StickerPaths.Resolve(e.Path);
+        var start = System.IO.Directory.Exists(full) ? full : System.IO.Path.GetDirectoryName(full);
         if (string.IsNullOrEmpty(start) || !System.IO.Directory.Exists(start)) start = null;
 
         void Done(bool ok, string path)
         {
             if (!ok || string.IsNullOrEmpty(path)) return;
-            e.Path = path;
+            e.Path = StickerPaths.Store(path);
             Changed();
         }
 
@@ -204,7 +210,9 @@ internal sealed partial class ConfigWindow
                 if (ImGui.InputText("Image or folder", ref e.Path, 260)) Changed();
                 ImGui.SameLine();
                 Help("A PNG, JPG or GIF (animated ones play), or a folder of them: each character then " +
-                     "gets one picked from it. When nothing loads, the region is filled with the colour below.");
+                     "gets one picked from it. When nothing loads, the region is filled with the colour below.\n\n" +
+                     "Paths inside the plugin's settings folder, like imported packs, are kept relative to it " +
+                     "(stickers/<pack>), so styles using them can be shared.");
                 if (ImGui.Button("Pick image...")) PickSticker(e, folder: false);
                 Tip("Choose one PNG, JPG or GIF.");
                 ImGui.SameLine();
@@ -215,10 +223,12 @@ internal sealed partial class ConfigWindow
                     if (ImGui.Button("Import .pstp...")) PickPack(e);
                 ImGui.SameLine();
                 Help("Unpacks a .pstp sticker pack into a folder of images in the plugin's settings " +
-                     "folder and points this layer at it. The pack's per-sticker chances and body " +
-                     "parts aren't used.");
+                     "folder and points this layer at it. Each sticker keeps its chance and the body " +
+                     "parts it's meant for; set a rule's Body part to use them. Imported packs are " +
+                     "listed at the bottom of the Style tab.");
                 if (importEffect == e && importNote.Length > 0) ImGui.TextDisabled(importNote);
-                if (e.Path.Length > 0 && !System.IO.File.Exists(e.Path) && !System.IO.Directory.Exists(e.Path))
+                var stickerPath = StickerPaths.Resolve(e.Path);
+                if (e.Path.Length > 0 && !System.IO.File.Exists(stickerPath) && !System.IO.Directory.Exists(stickerPath))
                     ImGui.TextDisabled("Not found - falls back to the fill colour.");
                 if (ImGui.ColorEdit4("Fill if missing", ref e.Color)) Changed();
                 ImGui.SameLine();
@@ -233,7 +243,7 @@ internal sealed partial class ConfigWindow
                 ImGui.SameLine();
                 Help("Keeps the image's own shape. Off: it's stretched to a square.");
                 Angle(e);
-                if (System.IO.Directory.Exists(e.Path)) Cycle(e, "images in the folder");
+                if (System.IO.Directory.Exists(stickerPath)) Cycle(e, "images in the folder");
                 Sync(e);
                 break;
 
@@ -341,7 +351,10 @@ internal sealed partial class ConfigWindow
 
         ImGui.SameLine();
         Help($"How the {what} are chosen. \"Shown\" means the region comes back into view: after being " +
-             "hidden behind something, off screen, or out of range.");
+             "hidden behind something, off screen, or out of range.\n\n" +
+             "Chances (from an imported pack, or set on a caption) make the random and one-pick modes " +
+             "favour some options; the in-order modes go through every option. When the rule has a " +
+             "body part, options meant for other parts are left out.");
 
         if (e.Cycle is not (CycleMode.InOrder or CycleMode.Random)) return;
 

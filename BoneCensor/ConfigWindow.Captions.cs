@@ -12,13 +12,14 @@ internal sealed partial class ConfigWindow
     private void DrawCaptions(CensorEffect e)
     {
         var lines = TextLines.Split(e.Text);
+        var meta = TextLines.ReadMeta(e.TextMeta);
         var off = new HashSet<string>(TextLines.Split(e.TextOff), StringComparer.Ordinal);
         var onCount = lines.FindAll(l => !off.Contains(l)).Count;
 
         ImGui.TextUnformatted($"Captions - {onCount} of {lines.Count} on");
         ImGui.SameLine();
-        Help("Click a caption to turn it on or off, x deletes it. Only captions that are on are " +
-             "drawn; Choose below picks between them.");
+        Help("Click a caption to turn it on or off, x deletes it, right-click it to set its chance " +
+             "and body parts. Only captions that are on are drawn; Choose below picks between them.");
 
         if (captionsAsText == e)
         {
@@ -29,7 +30,7 @@ internal sealed partial class ConfigWindow
         }
         else
         {
-            DrawCaptionBubbles(e, lines, off);
+            DrawCaptionBubbles(e, lines, off, meta);
             DrawCaptionInput(e, lines, off);
         }
 
@@ -55,8 +56,8 @@ internal sealed partial class ConfigWindow
         ImGui.SameLine();
         if (ImGui.SmallButton("Import captions (.json)...")) PickCaptions(e);
         ImGui.SameLine();
-        Help("Replaces the captions with those in a caption collection .json, all turned on. " +
-             "Their chances, tags and content types aren't used.");
+        Help("Replaces the captions with those in a caption collection .json, all turned on, each " +
+             "with its chance and the body parts it's for (its content types). Tags aren't used.");
 
         if (captionEffect != e || captionNote.Length == 0) return;
 
@@ -66,13 +67,14 @@ internal sealed partial class ConfigWindow
         ImGui.SameLine();
         if (!ImGui.SmallButton("Undo##captions")) return;
 
-        (e.Text, e.TextOff) = undo;
+        (e.Text, e.TextOff, e.TextMeta) = undo;
         captionUndo = null;
         captionNote = string.Empty;
         Changed();
     }
 
-    private void DrawCaptionBubbles(CensorEffect e, List<string> lines, HashSet<string> off)
+    private void DrawCaptionBubbles(CensorEffect e, List<string> lines, HashSet<string> off,
+                                    Dictionary<string, (float Chance, BodyParts Parts)> meta)
     {
         var height = Math.Clamp(lines.Count, 1, 6) * ImGui.GetFrameHeightWithSpacing() + 8f;
         if (!ImGui.BeginChild("##captions", new Vector2(-1f, height), true))
@@ -90,7 +92,9 @@ internal sealed partial class ConfigWindow
 
         for (var i = 0; i < lines.Count; i++)
         {
-            var w = ImGui.CalcTextSize(lines[i]).X + ImGui.CalcTextSize("x").X + style.FramePadding.X * 4f +
+            var (chance, parts) = meta.TryGetValue(lines[i], out var m) ? m : TextLines.Plain;
+            var label = chance == 1f ? lines[i] : $"{lines[i]}  {chance:P0}";
+            var w = ImGui.CalcTextSize(label).X + ImGui.CalcTextSize("x").X + style.FramePadding.X * 4f +
                     style.ItemInnerSpacing.X;
 
             // Wrap like words: next to the last bubble while it fits.
@@ -117,8 +121,21 @@ internal sealed partial class ConfigWindow
                 ImGui.PushStyleColor(ImGuiCol.Text, colors[(int)ImGuiCol.TextDisabled]);
             }
 
-            if (ImGui.Button(lines[i])) toggle = i;
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip(on ? "On - click to turn off" : "Off - click to turn on");
+            if (ImGui.Button($"{label}###cap")) toggle = i;
+            Tip($"{(on ? "On - click to turn off" : "Off - click to turn on")}\n" +
+                $"Chance {chance:0.###}, for {BodyPartMap.Describe(parts)}. Right-click to change.");
+            if (ImGui.BeginPopupContextItem("##capmeta"))
+            {
+                if (DrawCaptionMeta(ref chance, ref parts))
+                {
+                    meta[lines[i]] = (chance, parts);
+                    e.TextMeta = TextLines.WriteMeta(lines, meta);
+                    Changed();
+                }
+
+                ImGui.EndPopup();
+            }
+
             ImGui.SameLine(0f, style.ItemInnerSpacing.X);
             if (ImGui.Button("x")) remove = i;
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Delete");
@@ -143,8 +160,40 @@ internal sealed partial class ConfigWindow
             if (!lines.Contains(gone)) off.Remove(gone);
             e.Text = TextLines.Join(lines);
             e.TextOff = TextLines.Join(lines.FindAll(off.Contains));
+            e.TextMeta = TextLines.WriteMeta(lines, meta);
             Changed();
         }
+    }
+
+    /// One caption's chance and parts, in its right-click menu. True on a change.
+    private static bool DrawCaptionMeta(ref float chance, ref BodyParts parts)
+    {
+        var changed = false;
+        ImGui.SetNextItemWidth(160f);
+        changed |= ImGui.SliderFloat("Chance", ref chance, 0f, 1f, "%.2f");
+        ImGui.SameLine();
+        Help("How likely this caption is next to the others when picked at random. 0 = never; " +
+             "the in-order modes skip it too.");
+
+        ImGui.TextUnformatted("Meant for");
+        ImGui.SameLine();
+        Help("Rules set to one of these body parts prefer this caption. None ticked = any part.");
+        foreach (BodyParts p in Enum.GetValues<BodyParts>())
+        {
+            if (p == BodyParts.None) continue;
+            var on = (parts & p) != 0;
+            if (!ImGui.Checkbox(BodyPartMap.Label(p), ref on)) continue;
+            parts = on ? parts | p : parts & ~p;
+            changed = true;
+        }
+
+        if (ImGui.SmallButton("Reset"))
+        {
+            (chance, parts) = TextLines.Plain;
+            changed = true;
+        }
+
+        return changed;
     }
 
     private void DrawCaptionInput(CensorEffect e, List<string> lines, HashSet<string> off)

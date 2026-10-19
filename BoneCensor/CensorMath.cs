@@ -19,8 +19,10 @@ internal readonly record struct Blob(Vector2 Min, Vector2 Max, float Rounding)
 
 /// What a whole region looks like on screen, for the layers that are drawn
 /// once per region (stickers, text) or have to line up across its blobs
-/// (bars, glitch bands). Seed is stable per character and rule.
-internal readonly record struct PaintTarget(Vector2 Origin, float Extent, float BodyAngle, int Seed);
+/// (bars, glitch bands). Seed is stable per character and rule. Parts is
+/// what the region covers on this character, None when it doesn't say.
+internal readonly record struct PaintTarget(Vector2 Origin, float Extent, float BodyAngle, int Seed,
+                                            BodyParts Parts = BodyParts.None);
 
 /// The pure maths behind the painter: no ImGui, no game, so it can be tested.
 internal static class CensorMath
@@ -56,6 +58,35 @@ internal static class CensorMath
         }
 
         return cur[pos];
+    }
+
+    /// The option `u` (0..1) lands on when each takes up its weight's share.
+    internal static int Weighted(float u, ReadOnlySpan<float> weights)
+    {
+        var total = 0f;
+        foreach (var w in weights) total += MathF.Max(w, 0f);
+        if (total <= 0f) return 0;
+
+        var at = Math.Clamp(u, 0f, 1f) * total;
+        for (var i = 0; i < weights.Length; i++)
+        {
+            at -= MathF.Max(weights[i], 0f);
+            if (at < 0f) return i;
+        }
+
+        // u == 1, or rounding: the last option with any weight.
+        for (var i = weights.Length - 1; i > 0; i--)
+            if (weights[i] > 0f) return i;
+        return 0;
+    }
+
+    /// A weighted random option per step that tries not to repeat the last
+    /// step's: on a repeat it draws once more.
+    internal static int WeightedStep(int seed, long step, ReadOnlySpan<float> weights)
+    {
+        var pick = Weighted(Rand(seed, step, 997), weights);
+        if (step <= 0 || weights.Length < 2) return pick;
+        return pick == Weighted(Rand(seed, step - 1, 997), weights) ? Weighted(Rand(seed, step, 998), weights) : pick;
     }
 
     internal static void Shuffle(int seed, long round, Span<int> into)

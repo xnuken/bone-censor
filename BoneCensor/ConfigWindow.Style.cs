@@ -112,6 +112,106 @@ internal sealed partial class ConfigWindow
 
         ImGui.SameLine();
         Help("Starts as a copy of the default stack.");
+
+        ImGui.Separator();
+        DrawPacks();
+    }
+
+    // Imported packs on disk, re-listed every couple of seconds while shown.
+    private List<StickerPack.Installed> packs = new();
+    private long packsListedAt = long.MinValue;
+    private string packNote = string.Empty;
+
+    private void DrawPacks()
+    {
+        if (!ImGui.CollapsingHeader("Imported sticker packs###packs")) return;
+
+        var root = StickerPaths.PacksRoot;
+        var now = Environment.TickCount64;
+        if (now - packsListedAt > 2000)
+        {
+            try { packs = StickerPack.List(root); }
+            catch (Exception ex) { packs = new(); packNote = $"Can't list packs: {ex.Message}"; }
+            packsListedAt = now;
+        }
+
+        ImGui.TextDisabled("Packs imported with a sticker layer's \"Import .pstp...\" button.");
+        if (ImGui.SmallButton("Open packs folder")) OpenFolder(root);
+        Tip(root);
+
+        if (packs.Count == 0) ImGui.TextDisabled("No packs imported yet.");
+
+        string? delete = null;
+        foreach (var pack in packs)
+        {
+            ImGui.PushID(pack.Folder);
+            var uses = StickerUses(pack.Folder);
+            ImGui.TextUnformatted($"{pack.Name} - {pack.Images} images, {pack.Bytes / (1024f * 1024f):0.#} MB, " +
+                                  (uses == 1 ? "1 layer uses it" : $"{uses} layers use it"));
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Open")) OpenFolder(pack.Folder);
+            ImGui.SameLine();
+
+            var ctrl = ImGui.GetIO().KeyCtrl;
+            if (!ctrl) ImGui.BeginDisabled();
+            if (ImGui.SmallButton("Delete")) delete = pack.Folder;
+            if (!ctrl) ImGui.EndDisabled();
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip("Hold Ctrl and click to delete this pack's folder for good. Layers using " +
+                                 "it fall back to their fill colour.");
+            ImGui.PopID();
+        }
+
+        if (delete != null)
+        {
+            try
+            {
+                StickerPack.Delete(delete, root);
+                packNote = $"Deleted {System.IO.Path.GetFileName(delete)}.";
+            }
+            catch (Exception ex)
+            {
+                packNote = $"Couldn't delete: {ex.Message}";
+                Svc.Log.Warning(ex, "[BoneCensor] Deleting a sticker pack failed");
+            }
+
+            packsListedAt = long.MinValue;
+        }
+
+        if (packNote.Length > 0) ImGui.TextWrapped(packNote);
+    }
+
+    /// Sticker layers anywhere in the settings that show `folder`.
+    private int StickerUses(string folder)
+    {
+        var full = System.IO.Path.GetFullPath(folder);
+        var n = 0;
+        void Count(List<CensorEffect> stack)
+        {
+            foreach (var e in stack)
+                if (e.Kind == EffectKind.Sticker && e.Path.Length > 0 &&
+                    string.Equals(System.IO.Path.GetFullPath(StickerPaths.Resolve(e.Path)).TrimEnd('/', '\\'),
+                                  full.TrimEnd('/', '\\'), StringComparison.OrdinalIgnoreCase))
+                    n++;
+        }
+
+        Count(cfg.DefaultEffects);
+        foreach (var st in cfg.Styles) Count(st.Effects);
+        foreach (var r in cfg.Rules) Count(r.Effects);
+        return n;
+    }
+
+    private void OpenFolder(string folder)
+    {
+        try
+        {
+            System.IO.Directory.CreateDirectory(folder);
+            Dalamud.Utility.Util.OpenLink(folder);
+        }
+        catch (Exception ex)
+        {
+            packNote = $"Couldn't open the folder: {ex.Message}";
+        }
     }
 
     /// Where new styles come from besides "New style": the clipboard and
@@ -179,7 +279,9 @@ internal sealed partial class ConfigWindow
         if (!copy) return;
         ImGui.SetClipboardText(StyleShare.Export(name, effects));
         Note($"Copied \"{name}\". Paste it anywhere to share it or keep it as a backup. Sticker layers " +
-             "include their file path, which can show your Windows user name.");
+             "include their file path: imported packs as a path inside the plugin's folder, which works " +
+             "for anyone who imported the same pack; other files as a full path, which only works on " +
+             "your PC and can show your Windows user name.");
     }
 
     private int Uses(Guid style)

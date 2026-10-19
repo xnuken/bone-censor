@@ -27,8 +27,12 @@ internal sealed partial class EffectPainter : IDisposable
     private const int ScreenIdleFrames = 120;
 
     private readonly Dictionary<string, (bool Exists, long CheckedAt)> fileExists = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (string[] Files, long CheckedAt)> folders = new(StringComparer.Ordinal);
-    private readonly Dictionary<(string Text, string Off), string[]> lines = new();
+    private readonly Dictionary<string, (Choice[]? Files, long CheckedAt)> folders = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Text, string Off, string Meta), Choice[]> lines = new();
+    private readonly Dictionary<string, string> resolved = new(StringComparer.Ordinal);
+
+    // The options a region of one part chooses from, per option list.
+    private readonly Dictionary<(Choice[] All, BodyParts Parts), Choices> narrowed = new();
 
     // Text wall: one line plus its gap and that unit's width at the base
     // font size; and whole rows of a unit repeated.
@@ -152,7 +156,7 @@ internal sealed partial class EffectPainter : IDisposable
                 return;
 
             case EffectKind.Text:
-                Text(dl, region with { Seed = t.Seed }, e, PickLine(e, t.Seed));
+                Text(dl, region with { Seed = t.Seed }, e, PickLine(e, t));
                 return;
         }
 
@@ -200,15 +204,28 @@ internal sealed partial class EffectPainter : IDisposable
 
     // ================= choosing between options =================
 
-    /// Which of `n` options to show now under the layer's cycle mode.
-    private int Pick(CensorEffect e, int seed, int n)
+    /// Which of `choices` to show now under the layer's cycle mode. Chances
+    /// weigh the random and one-pick modes; the in-order ones go through
+    /// every option in turn.
+    private int Pick(CensorEffect e, int seed, in Choices choices)
     {
+        var n = choices.Count;
         if (n <= 1) return 0;
 
         // Per-region start offset so unsynced regions don't all agree.
         var offset = (int)(Rand(seed, 0, 991) * n);
         var interval = MathF.Max(e.CycleSeconds, 0.1f);
         var tick = (long)(Environment.TickCount64 / (interval * 1000.0));
+
+        if (choices.Weights is { } w)
+            return e.Cycle switch
+            {
+                CycleMode.InOrder      => (int)((tick + offset) % n),
+                CycleMode.Random       => WeightedStep(seed, tick, w),
+                CycleMode.NextOnShow   => (shows + offset) % n,
+                CycleMode.RandomOnShow => WeightedStep(seed, shows, w),
+                _                      => Weighted(Rand(seed, 0, 991), w),
+            };
 
         return e.Cycle switch
         {
@@ -220,20 +237,40 @@ internal sealed partial class EffectPainter : IDisposable
         };
     }
 
-    private string PickLine(CensorEffect e, int seed)
+    private string PickLine(CensorEffect e, in PaintTarget t)
     {
-        var options = Lines(e);
-        return options.Length == 0 ? string.Empty : options[Pick(e, seed, options.Length)];
+        var options = Lines(e, t.Parts);
+        return options.Count == 0 ? string.Empty : options.Values[Pick(e, t.Seed, options)];
     }
 
-    /// The lines of a text layer that are turned on, cached per text.
-    private string[] Lines(CensorEffect e)
+    /// The captions of a text layer that are turned on and suit `parts`,
+    /// cached per text.
+    private Choices Lines(CensorEffect e, BodyParts parts)
     {
-        var key = (e.Text, e.TextOff);
-        if (lines.TryGetValue(key, out var options)) return options;
+        var key = (e.Text, e.TextOff, e.TextMeta);
+        if (!lines.TryGetValue(key, out var all))
+        {
+            if (lines.Count > 256) lines.Clear();
+            lines[key] = all = TextLines.Choices(e.Text, e.TextOff, e.TextMeta);
+        }
 
-        if (lines.Count > 256) lines.Clear();
-        return lines[key] = TextLines.Enabled(e.Text, e.TextOff);
+        return Narrow(all, parts);
+    }
+
+    private Choices Narrow(Choice[] all, BodyParts parts)
+    {
+        if (narrowed.TryGetValue((all, parts), out var c)) return c;
+        if (narrowed.Count > 512) narrowed.Clear();
+        return narrowed[(all, parts)] = Choices.For(all, parts);
+    }
+
+    /// A layer's sticker path as a full path; stored paths can be relative
+    /// to the settings folder.
+    private string Resolved(string path)
+    {
+        if (resolved.TryGetValue(path, out var full)) return full;
+        if (resolved.Count > 256) resolved.Clear();
+        return resolved[path] = StickerPaths.Resolve(path);
     }
 
     // ================= helpers =================
