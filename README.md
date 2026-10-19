@@ -88,7 +88,7 @@ Three default rules (left chest, right chest, groin) are created on first run.
 - **Someone's body doesn't fit the defaults:** target them, open the rule, and press **Add player override**. It starts from what they get now. Adjust it, or press **Auto-fit from model** to refit just their override.
 - **Edges still show at some angles:** make sure **Mesh cover** is on (Coverage tab), and raise **Skin search radius** or **Cover padding**. Turn on **Debug markers** to see the mesh cover outline and its skin points in magenta.
 - **Bone names:** use the **Bones** tab. Modded bodies (e.g. IVCS) add extra bones.
-- **Stuttering in crowds:** check the cost readout at the top of the **Debug** tab first. Many blur passes point at feathered blurs; many pixelate quads at Smooth pixelation or small cells. Otherwise lower **Max distance**, or set occlusion to **Off** or **Facing only**. The Debug tab also warns when **Max regions per frame** is cutting regions off.
+- **Stuttering in crowds:** check the cost readout at the top of the **Debug** tab first. Many blur passes point at feathered blurs; many pixelate quads at Smooth pixelation or small cells. Otherwise lower **Max distance**, or set occlusion to **Off** or **Facing only**. The Debug tab also shows how often **Max regions per frame** is reached; past it, characters get a plain full-body blur (**Cover characters past the cap**, on by default) or nothing.
 - **Occlusion hides a censor that should be visible:** raise **Backface slack** or **Hide after N frames**, or set occlusion to **Off** for maximum reliability.
 
 ### How clothing detection works, and its limits

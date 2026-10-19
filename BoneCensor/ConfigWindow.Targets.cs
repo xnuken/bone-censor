@@ -37,7 +37,14 @@ internal sealed partial class ConfigWindow
         if (ImGui.SliderFloat("Max distance (m)", ref cfg.MaxDistance, 2f, 60f)) Changed();
         if (ImGui.SliderInt("Max regions per frame", ref cfg.MaxRegionsPerFrame, 4, 256)) Changed();
         ImGui.SameLine();
-        Help("Hard cap on blobs drawn per frame. Lower this first if crowded zones stutter.");
+        Help("Hard cap on the pieces drawn per frame, so crowds can't stall the game. The Debug tab " +
+             "shows how often it's reached.");
+
+        if (ImGui.Checkbox("Cover characters past the cap", ref cfg.CoverPastCap)) Changed();
+        ImGui.SameLine();
+        Help("When the cap is reached, characters it left out (or only partly drew) get one plain " +
+             "blur over their whole body instead of their regions. It doesn't count against the cap " +
+             "and costs one blur per character. Off: they're left uncensored until there's room.");
 
         ImGui.Separator();
 

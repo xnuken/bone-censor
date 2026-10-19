@@ -20,6 +20,13 @@ internal sealed class CensorRenderer
     private readonly FrameCost cost;
     private int budget;
 
+    // Set when the region cap stopped a character's regions partway.
+    private bool cutShort;
+
+    /// What characters past the region cap get: one plain blur over the
+    /// body, a single pass each, so the cap still bounds the cost.
+    private static readonly List<CensorEffect> CapCoverEffects = new() { new CensorEffect { BlurStrength = 8f } };
+
     /// Why censoring is enabled but drawing nothing right now, or empty.
     public string Paused { get; private set; } = string.Empty;
 
@@ -75,10 +82,11 @@ internal sealed class CensorRenderer
 
         foreach (var obj in Svc.Objects)
         {
-            if (budget <= 0)
+            var pastCap = budget <= 0;
+            if (pastCap)
             {
                 cost.BudgetHit = true;
-                break;
+                if (!cfg.CoverPastCap) break;
             }
 
             if (obj is not ICharacter chr) continue;
@@ -92,6 +100,12 @@ internal sealed class CensorRenderer
             if (Vector3.DistanceSquared(chr.Position, me.Position) > cfg.MaxDistance * cfg.MaxDistance)
                 continue;
 
+            if (pastCap)
+            {
+                DrawCapCover(dl, chr);
+                continue;
+            }
+
             if (!SkeletonReader.TryGetBones(chr.Address, bones))
             {
                 if (cfg.FailSafeFullBody) DrawFallback(dl, chr);
@@ -103,6 +117,7 @@ internal sealed class CensorRenderer
             var frame  = BodyFrame.Build(bones, yawFwd);
             var who    = anyPlayerOverrides ? PlayerKey.For(chr) : null;
             var actor  = useMesh ? meshCover.Actor(chr) : null;
+            cutShort = false;
 
             foreach (var rule in cfg.Rules)
             {
@@ -110,6 +125,7 @@ internal sealed class CensorRenderer
                 if (budget <= 0)
                 {
                     cost.BudgetHit = true;
+                    cutShort = true;
                     break;
                 }
 
@@ -215,6 +231,9 @@ internal sealed class CensorRenderer
                     }
                 }
             }
+
+            // Some of this character's regions didn't fit under the cap.
+            if (cutShort && cfg.CoverPastCap) DrawCapCover(dl, chr);
         }
     }
 
@@ -290,8 +309,16 @@ internal sealed class CensorRenderer
         if (!TryProject(b, rad, out var cb, out _)) { blobs.Add(Blob.Of(ca, ra, shape)); budget--; return; }
 
         var steps = Math.Clamp((int)(Vector2.Distance(ca, cb) / MathF.Max(ra * 0.9f, 4f)), 1, 8);
-        for (var i = 0; i <= steps && budget > 0; i++)
+        for (var i = 0; i <= steps; i++)
         {
+            if (budget <= 0)
+            {
+                // The rest of the capsule is left off.
+                cost.BudgetHit = true;
+                cutShort = true;
+                break;
+            }
+
             var w = Vector3.Lerp(a, b, i / (float)steps);
             if (!TryProject(w, rad, out var c, out var r)) continue;
             blobs.Add(Blob.Of(c, r, shape));
@@ -331,14 +358,29 @@ internal sealed class CensorRenderer
     private void DrawFallback(ImDrawListPtr dl, ICharacter chr)
     {
         // Skeleton unreadable -> cover a generous body-sized box.
+        if (!BodyBox(dl, chr, cfg.DefaultEffects)) return;
+        cost.Regions++;
+        budget--;
+    }
+
+    /// Covers a character the region cap left out, or left partly done.
+    /// Doesn't count against the cap, so it's drawn however full that is,
+    /// and ignores occlusion: nothing was checked for it.
+    private void DrawCapCover(ImDrawListPtr dl, ICharacter chr)
+    {
+        if (BodyBox(dl, chr, CapCoverEffects)) cost.CapCovers++;
+    }
+
+    /// A generous body-sized box over the character, from its position alone.
+    private bool BodyBox(ImDrawListPtr dl, ICharacter chr, List<CensorEffect> effects)
+    {
         var centre = chr.Position + new Vector3(0, 0.9f, 0);
-        if (!TryProject(centre, 0.9f, out var c, out var r)) return;
+        if (!TryProject(centre, 0.9f, out var c, out var r)) return false;
 
         blobs.Clear();
         blobs.Add(new Blob(c - new Vector2(r * 0.55f, r), c + new Vector2(r * 0.55f, r), r * 0.3f));
-        cost.Regions++;
         cost.Blobs += blobs.Count;
-        painter.Paint(dl, blobs, new PaintTarget(c, r * 0.55f, 0f, (int)chr.GameObjectId), cfg.DefaultEffects);
-        budget--;
+        painter.Paint(dl, blobs, new PaintTarget(c, r * 0.55f, 0f, (int)chr.GameObjectId), effects);
+        return true;
     }
 }

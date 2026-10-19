@@ -347,13 +347,17 @@ internal sealed partial class ConfigWindow
             Row("blur passes", $"{s.BlurPasses:0.#}");
             Row("pixelate quads", $"{s.PixelQuads:0}");
             Row("text draws", $"{s.TextDraws:0}");
+            Row("covers past the region cap", $"{s.CapCovers:0.#}");
             ImGui.EndTable();
         }
 
         if (s.BudgetHitShare > 0)
             ImGui.TextColored(new Vector4(1f, 0.6f, 0.3f, 1f),
                               $"The \"Max regions per frame\" cap ({cfg.MaxRegionsPerFrame}) was reached in " +
-                              $"{s.BudgetHitShare:P0} of frames, and regions past it weren't drawn. " +
+                              $"{s.BudgetHitShare:P0} of frames. " +
+                              (cfg.CoverPastCap
+                                  ? "Characters past it got a full-body blur instead of their regions. "
+                                  : "Regions past it weren't drawn at all. ") +
                               "Raise it in the Targets tab, or lower Max distance.");
     }
 }

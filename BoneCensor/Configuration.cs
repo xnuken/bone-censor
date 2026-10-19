@@ -150,6 +150,10 @@ public class Configuration : IPluginConfiguration
     public float MaxDistance = 30f;
     public int MaxRegionsPerFrame = 64;
 
+    /// Characters the region cap leaves out, or leaves partly done, get a
+    /// plain full-body blur instead of nothing.
+    public bool CoverPastCap = true;
+
     // ================= paint =================
 
     /// Layers for every rule that has none of its own, bottom first. Starts
