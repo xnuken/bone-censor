@@ -5,8 +5,9 @@ name: Release BoneCensor
 # release's copy is always at releases/latest/download/repo.json).
 #
 # Either push a build-<hash> tag yourself, or run this workflow from the
-# Actions tab: it bumps <Version>, commits that to master, tags the commit
-# and releases it in one go.
+# Actions tab: it bumps <Version>, builds and tests that, and only then
+# commits it to master, tags it and releases it. A dry run does everything
+# but those last steps and keeps the results as a workflow artifact.
 
 on:
   push:
@@ -18,28 +19,47 @@ on:
         type: choice
         options: [ minor, patch, major ]
         default: minor
+      dry_run:
+        description: Dry run (build and test only; push, tag and release nothing)
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
 
-  # Only for a manual run. A tag pushed with the workflow's own token doesn't
-  # start workflows, so the release job below runs in the same run instead.
-  bump:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.tag.outputs.tag }}
+  release:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
+    env:
+      MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
 
     steps:
     - name: Checkout
       uses: actions/checkout@v5
       with:
-        ref: master
+        ref: ${{ github.event_name == 'workflow_dispatch' && 'master' || github.ref }}
+        fetch-depth: 0
 
+    - name: Install .NET
+      uses: actions/setup-dotnet@v5
+      with:
+        dotnet-version: 10.0.x
+
+    - name: Download Dalamud
+      shell: pwsh
+      run: |
+        Invoke-WebRequest -Uri https://goatcorp.github.io/dalamud-distrib/latest.zip -OutFile latest.zip
+        Expand-Archive -Force latest.zip "$env:AppData\XIVLauncher\addon\Hooks\dev"
+
+    # A manual run commits the new version and tags it here, locally; they
+    # are pushed only after the build and tests pass.
     - name: Bump version
-      id: version
+      if: env.MANUAL == 'true'
       run: |
         csproj=BoneCensor/BoneCensor.csproj
         old=$(sed -n 's|.*<Version>\([0-9.]*\)</Version>.*|\1|p' "$csproj")
@@ -52,49 +72,22 @@ jobs:
         sed -i "s|<Version>$old</Version>|<Version>$new</Version>|" "$csproj"
         grep -q "<Version>$new</Version>" "$csproj"
         echo "Version $old -> $new"
-        echo "version=$new" >> "$GITHUB_OUTPUT"
 
-    - name: Commit, tag and push
-      id: tag
-      run: |
         git config user.name 'github-actions[bot]'
         git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-        git commit -am "Version ${{ steps.version.outputs.version }}"
+        git commit -am "Version $new"
         tag="build-$(git rev-parse --short=7 HEAD)"
         git tag -a "$tag" -m "$tag"
-        git push origin HEAD:master "refs/tags/$tag"
-        echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        echo "TAG=$tag" >> "$GITHUB_ENV"
 
-  release:
-    needs: bump
-    # Runs for a pushed tag (bump skipped) or after a successful bump.
-    if: always() && (needs.bump.result == 'success' || needs.bump.result == 'skipped')
-    runs-on: windows-2022
-    env:
-      TAG: ${{ needs.bump.outputs.tag || github.ref_name }}
-
-    steps:
-    - name: Checkout
-      uses: actions/checkout@v5
-      with:
-        ref: ${{ env.TAG }}
-        fetch-depth: 0
-
-    - name: Install .NET
-      uses: actions/setup-dotnet@v5
-      with:
-        dotnet-version: 10.0.x
-
-    - name: Download Dalamud
-      run: |
-        Invoke-WebRequest -Uri https://goatcorp.github.io/dalamud-distrib/latest.zip -OutFile latest.zip
-        Expand-Archive -Force latest.zip "$env:AppData\XIVLauncher\addon\Hooks\dev"
+    - name: Use the pushed tag
+      if: env.MANUAL != 'true'
+      run: echo "TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
 
     # Commit subjects since the previous build tag, without the version
     # bumps. MSBuild reads the Changelog environment variable as the
     # property DalamudPackager puts in the manifest.
     - name: Write changelog
-      shell: bash
       run: |
         prev=$(git describe --tags --abbrev=0 --match 'build-*' "$TAG^" 2>/dev/null || true)
         git log --no-merges --format='- %s' "${prev:+$prev..}$TAG" \
@@ -110,7 +103,6 @@ jobs:
       run: dotnet test --configuration Release --no-build
 
     - name: Write repo.json
-      shell: bash
       run: |
         out=BoneCensor/bin/x64/Release/BoneCensor
         zip="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/latest.zip"
@@ -120,8 +112,23 @@ jobs:
           "$out/BoneCensor.json" > repo.json
         cat repo.json
 
+    - name: Keep the dry run's results
+      if: env.DRY_RUN == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: dry-run
+        path: |
+          BoneCensor/bin/x64/Release/BoneCensor/*
+          repo.json
+          changelog.md
+        retention-days: 7
+
+    - name: Push version and tag
+      if: env.MANUAL == 'true' && env.DRY_RUN != 'true'
+      run: git push origin HEAD:master "refs/tags/$TAG"
+
     - name: Publish release
-      shell: bash
+      if: env.DRY_RUN != 'true'
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
