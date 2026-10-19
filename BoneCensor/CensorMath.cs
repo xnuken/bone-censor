@@ -20,9 +20,10 @@ internal readonly record struct Blob(Vector2 Min, Vector2 Max, float Rounding)
 /// What a whole region looks like on screen, for the layers that are drawn
 /// once per region (stickers, text) or have to line up across its blobs
 /// (bars, glitch bands). Seed is stable per character and rule. Parts is
-/// what the region covers on this character, None when it doesn't say.
+/// what the region covers on this character, None when it doesn't say, and
+/// Skin whether mesh cover found it bare or clothed.
 internal readonly record struct PaintTarget(Vector2 Origin, float Extent, float BodyAngle, int Seed,
-                                            BodyParts Parts = BodyParts.None);
+                                            BodyParts Parts = BodyParts.None, Exposure Skin = Exposure.Unknown);
 
 /// The pure maths behind the painter: no ImGui, no game, so it can be tested.
 internal static class CensorMath

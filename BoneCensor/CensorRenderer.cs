@@ -207,7 +207,7 @@ internal sealed class CensorRenderer
                         else AddSphere(pa, radius, rule.Shape);
                     }
 
-                    Paint(dl, chr, rule, frame, pa, traits);
+                    Paint(dl, chr, rule, frame, pa, traits, cover?.Exposure ?? Exposure.Unknown);
                 }
 
                 if (cfg.DebugMarkers)
@@ -334,7 +334,7 @@ internal sealed class CensorRenderer
     // --- the actual censoring --------------------------------------------
 
     private void Paint(ImDrawListPtr dl, ICharacter chr, CensorRule rule, in BodyFrame frame, Vector3 at,
-                       in CharacterTraits traits)
+                       in CharacterTraits traits, Exposure skin)
     {
         if (blobs.Count == 0) return;
 
@@ -356,7 +356,7 @@ internal sealed class CensorRenderer
         var half = (max - min) * 0.5f;
         var target = new PaintTarget((min + max) * 0.5f, MathF.Max(half.X, half.Y), bodyAngle,
                                      HashCode.Combine(chr.GameObjectId, rule.Id),
-                                     BodyPartMap.For(rule.Part, traits.Valid ? traits.Gender : -1));
+                                     BodyPartMap.For(rule.Part, traits.Valid ? traits.Gender : -1), skin);
         cost.Regions++;
         cost.Blobs += blobs.Count;
         painter.Paint(dl, blobs, target, cfg.EffectsFor(rule));

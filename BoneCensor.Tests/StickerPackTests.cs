@@ -60,10 +60,78 @@ public class StickerPackTests : IDisposable
         var side = StickerPack.ReadSidecar(r.Folder);
 
         Assert.Equal(0.25f, side["001 face.png"].Chance);
-        Assert.Equal(BodyParts.FaceFeminine, side["001 face.png"].Parts);
-        Assert.Equal(BodyParts.Belly, side["002 keyed.png"].Parts);
+        Assert.Equal(PartFit.Both(BodyParts.FaceFeminine), side["001 face.png"].Fit);
+        Assert.Equal(new PartFit(BodyParts.None, BodyParts.Belly), side["002 keyed.png"].Fit);
         Assert.Equal(1f, side["003 plain.png"].Chance);
-        Assert.Equal(BodyParts.None, side["003 plain.png"].Parts);
+        Assert.Equal(PartFit.None, side["003 plain.png"].Fit);
+    }
+
+    [Fact]
+    public void OldSidecarsCountTheirPartsAsBoth()
+    {
+        File.WriteAllText(Path.Combine(dir, StickerPack.SidecarName),
+                          """{ "stickers": { "a.png": { "chance": 0.5, "parts": 256 } } }""");
+        var a = StickerPack.ReadSidecar(dir)["a.png"];
+        Assert.Equal(PartFit.Both(BodyParts.Belly), a.Fit);
+        Assert.False(a.Off);
+    }
+
+    [Fact]
+    public void SidecarWritesRoundTrip()
+    {
+        var entries = new System.Collections.Generic.Dictionary<string, StickerPack.SidecarEntry>
+        {
+            ["a.png"] = new() { Chance = 0.25f, Fit = new PartFit(BodyParts.Feet, BodyParts.None), Off = true },
+        };
+
+        StickerPack.WriteSidecar(dir, entries);
+        var a = StickerPack.ReadSidecar(dir)["a.png"];
+        Assert.Equal(0.25f, a.Chance);
+        Assert.Equal(new PartFit(BodyParts.Feet, BodyParts.None), a.Fit);
+        Assert.True(a.Off);
+    }
+
+    [Fact]
+    public void UpdatingAPackReplacesItAndKeepsWhatWasTurnedOff()
+    {
+        var root = Path.Combine(dir, "packs");
+        var pack = WritePack("same", new { name = "a", url = Url("image/png", Png) },
+                                     new { name = "b", url = Url("image/png", Png) });
+        var first = StickerPack.Import(pack, root);
+        Assert.Equal("same", StickerPack.PeekFolderName(pack));
+
+        var side = StickerPack.ReadSidecar(first.Folder);
+        side["002 b.png"].Off = true;
+        StickerPack.WriteSidecar(first.Folder, side);
+        File.WriteAllText(Path.Combine(first.Folder, "stale.png"), "old");
+
+        pack = WritePack("same", new { name = "a", url = Url("image/png", Png), chance = 0.5 },
+                                 new { name = "b", url = Url("image/png", Png) });
+        var second = StickerPack.Import(pack, root, replace: true);
+
+        Assert.Equal(first.Folder, second.Folder);
+        Assert.Single(StickerPack.List(root));
+        Assert.False(File.Exists(Path.Combine(second.Folder, "stale.png")));
+        var now = StickerPack.ReadSidecar(second.Folder);
+        Assert.Equal(0.5f, now["001 a.png"].Chance);
+        Assert.True(now["002 b.png"].Off);
+
+        // Without replace it's a copy beside it.
+        Assert.Equal("same (2)", Path.GetFileName(StickerPack.Import(pack, root).Folder));
+    }
+
+    [Fact]
+    public void AFailedUpdateLeavesTheOldPack()
+    {
+        var root = Path.Combine(dir, "packs");
+        var first = StickerPack.Import(WritePack("keep", new { name = "a", url = Url("image/png", Png) }), root);
+
+        var broken = WritePack("keep", new { name = "webp", url = Url("image/webp", Webp) });
+        Assert.Throws<InvalidDataException>(() => StickerPack.Import(broken, root, replace: true));
+
+        Assert.True(File.Exists(Path.Combine(first.Folder, "001 a.png")));
+        Assert.Single(StickerPack.List(root));
+        Assert.Single(Directory.GetDirectories(root));
     }
 
     [Fact]

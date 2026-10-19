@@ -112,7 +112,7 @@ internal sealed partial class EffectPainter
         var file = path;
         if (FolderFiles(path) is { } all)
         {
-            var files = Narrow(all, t.Parts);
+            var files = Narrow(all, t);
             if (files.Count == 0) return null;
             file = files.Values[Pick(e, seed, files)];
         }
@@ -168,8 +168,8 @@ internal sealed partial class EffectPainter
                 files = new Choice[list.Count];
                 for (var i = 0; i < list.Count; i++)
                     files[i] = meta.TryGetValue(System.IO.Path.GetFileName(list[i]), out var m)
-                        ? new Choice(list[i], m.Chance, m.Parts)
-                        : new Choice(list[i], 1f, BodyParts.None);
+                        ? new Choice(list[i], m.Off ? 0f : m.Chance, m.Fit)
+                        : new Choice(list[i], 1f, PartFit.None);
 
                 if (e.Files != null && e.Files.AsSpan().SequenceEqual(files)) files = e.Files;
             }

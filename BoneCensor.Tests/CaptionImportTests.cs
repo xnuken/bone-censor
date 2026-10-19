@@ -42,9 +42,11 @@ public class CaptionImportTests
             """;
 
         var read = CaptionImport.Parse(json);
-        Assert.Equal(BodyParts.Eyes, read[0].Parts);
-        Assert.Equal(BodyParts.BreastsFeminine | BodyParts.ChestMasculine, read[1].Parts);
-        Assert.Equal(BodyParts.None, read[2].Parts);
+        // 20 is eyes (neither bare nor clothed); 4 and 10 are exposed breasts
+        // and chest, 5 and 11 their covered classes.
+        Assert.Equal(PartFit.Both(BodyParts.Eyes), read[0].Fit);
+        Assert.Equal(PartFit.Both(BodyParts.BreastsFeminine | BodyParts.ChestMasculine), read[1].Fit);
+        Assert.Equal(PartFit.None, read[2].Fit);
         Assert.Equal(0f, read[3].Chance);
     }
 

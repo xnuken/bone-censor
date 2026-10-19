@@ -32,7 +32,7 @@ internal sealed partial class EffectPainter : IDisposable
     private readonly Dictionary<string, string> resolved = new(StringComparer.Ordinal);
 
     // The options a region of one part chooses from, per option list.
-    private readonly Dictionary<(Choice[] All, BodyParts Parts), Choices> narrowed = new();
+    private readonly Dictionary<(Choice[] All, BodyParts Parts, Exposure Skin), Choices> narrowed = new();
 
     // Text wall: one line plus its gap and that unit's width at the base
     // font size; and whole rows of a unit repeated.
@@ -239,13 +239,13 @@ internal sealed partial class EffectPainter : IDisposable
 
     private string PickLine(CensorEffect e, in PaintTarget t)
     {
-        var options = Lines(e, t.Parts);
+        var options = Lines(e, t);
         return options.Count == 0 ? string.Empty : options.Values[Pick(e, t.Seed, options)];
     }
 
-    /// The captions of a text layer that are turned on and suit `parts`,
+    /// The captions of a text layer that are turned on and suit the region,
     /// cached per text.
-    private Choices Lines(CensorEffect e, BodyParts parts)
+    private Choices Lines(CensorEffect e, in PaintTarget t)
     {
         var key = (e.Text, e.TextOff, e.TextMeta);
         if (!lines.TryGetValue(key, out var all))
@@ -254,14 +254,15 @@ internal sealed partial class EffectPainter : IDisposable
             lines[key] = all = TextLines.Choices(e.Text, e.TextOff, e.TextMeta);
         }
 
-        return Narrow(all, parts);
+        return Narrow(all, t);
     }
 
-    private Choices Narrow(Choice[] all, BodyParts parts)
+    private Choices Narrow(Choice[] all, in PaintTarget t)
     {
-        if (narrowed.TryGetValue((all, parts), out var c)) return c;
+        var key = (all, t.Parts, t.Parts == BodyParts.None ? Exposure.Unknown : t.Skin);
+        if (narrowed.TryGetValue(key, out var c)) return c;
         if (narrowed.Count > 512) narrowed.Clear();
-        return narrowed[(all, parts)] = Choices.For(all, parts);
+        return narrowed[key] = Choices.For(all, key.Parts, key.Item3);
     }
 
     /// A layer's sticker path as a full path; stored paths can be relative

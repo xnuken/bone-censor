@@ -46,6 +46,30 @@ public enum RulePart
     Feet = 12,
 }
 
+/// Which parts an option is meant for when the part is bare, and which when
+/// it's clothed. Purify tags most parts one way or the other (an exposed or a
+/// covered class); face, eyes and mouth count as both.
+internal readonly record struct PartFit(BodyParts Bare, BodyParts Clothed)
+{
+    public static readonly PartFit None = default;
+
+    public static PartFit Both(BodyParts parts) => new(parts, parts);
+
+    /// Every part it's meant for, bare or clothed.
+    public BodyParts Any => Bare | Clothed;
+
+    /// The parts it suits on a region whose skin is `skin`; either kind
+    /// while that isn't known.
+    public BodyParts For(Exposure skin) => skin switch
+    {
+        Exposure.Exposed => Bare,
+        Exposure.Clothed => Clothed,
+        _                => Any,
+    };
+
+    public static PartFit operator |(PartFit a, PartFit b) => new(a.Bare | b.Bare, a.Clothed | b.Clothed);
+}
+
 internal static class BodyPartMap
 {
     /// Every part; content meant for all of them is meant for any.
@@ -82,8 +106,8 @@ internal static class BodyPartMap
     }
 
     /// Purify's content classes (a sticker's klasses, a caption's onContent)
-    /// by index: each body part has an exposed and a covered class, which are
-    /// treated alike since a rule covers the part either way.
+    /// by index. Most body parts have an exposed and a covered class; see
+    /// ClassSkin for which is which.
     private static readonly BodyParts[] ByClass =
     {
         BodyParts.Belly, BodyParts.Belly,                         // 0, 1
@@ -100,6 +124,9 @@ internal static class BodyPartMap
         BodyParts.Nipples, BodyParts.Nipples,                     // 22, 23
         BodyParts.Hands, BodyParts.Hands,                         // 24, 25
     };
+
+    /// Per class in ByClass: 'b' exposed (bare), 'c' covered, 'n' neither.
+    private const string ClassSkin = "bcbcbcbccbbcnncbcbcbnncbcb";
 
     /// The same classes by key, for entries without an index.
     private static readonly Dictionary<string, BodyParts> ByKey = new(StringComparer.OrdinalIgnoreCase)
@@ -121,30 +148,51 @@ internal static class BodyPartMap
         ["HAND"] = BodyParts.Hands,
     };
 
-    public static BodyParts FromClass(int index)
-        => index >= 0 && index < ByClass.Length ? ByClass[index] : BodyParts.None;
-
-    public static BodyParts FromKey(string? key)
+    public static PartFit FromClass(int index)
     {
-        if (string.IsNullOrEmpty(key)) return BodyParts.None;
-        foreach (var suffix in new[] { "EXPOSED", "COVERED" })
-            if (key.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
-            {
-                key = key[..^suffix.Length];
-                break;
-            }
-
-        return ByKey.TryGetValue(key, out var p) ? p : BodyParts.None;
+        if (index < 0 || index >= ByClass.Length) return PartFit.None;
+        var p = ByClass[index];
+        return ClassSkin[index] switch
+        {
+            'b' => new PartFit(p, BodyParts.None),
+            'c' => new PartFit(BodyParts.None, p),
+            _   => PartFit.Both(p),
+        };
     }
 
-    /// Readable list, for tooltips.
-    public static string Describe(BodyParts parts)
+    public static PartFit FromKey(string? key)
     {
-        if (parts == BodyParts.None || (parts & All) == All) return "any part";
+        if (string.IsNullOrEmpty(key)) return PartFit.None;
+
+        var skin = 'n';
+        if (key.EndsWith("EXPOSED", StringComparison.OrdinalIgnoreCase)) { skin = 'b'; key = key[..^7]; }
+        else if (key.EndsWith("COVERED", StringComparison.OrdinalIgnoreCase)) { skin = 'c'; key = key[..^7]; }
+
+        if (!ByKey.TryGetValue(key, out var p)) return PartFit.None;
+        return skin switch
+        {
+            'b' => new PartFit(p, BodyParts.None),
+            'c' => new PartFit(BodyParts.None, p),
+            _   => PartFit.Both(p),
+        };
+    }
+
+    /// Readable list, for tooltips: the parts, each marked when it's only
+    /// meant bare or only clothed.
+    public static string Describe(PartFit fit)
+    {
+        var any = fit.Any;
+        if (any == BodyParts.None || ((fit.Bare & All) == All && (fit.Clothed & All) == All)) return "any part";
 
         var names = new List<string>();
         foreach (BodyParts p in Enum.GetValues<BodyParts>())
-            if (p != BodyParts.None && (parts & p) != 0) names.Add(Label(p));
+        {
+            if (p == BodyParts.None || (any & p) == 0) continue;
+            var bare = (fit.Bare & p) != 0;
+            var clothed = (fit.Clothed & p) != 0;
+            names.Add(Label(p) + (bare && clothed ? "" : bare ? " (bare)" : " (clothed)"));
+        }
+
         return string.Join(", ", names);
     }
 

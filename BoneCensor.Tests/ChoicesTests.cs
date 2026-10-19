@@ -1,4 +1,4 @@
-﻿using System;
+﻿using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Xunit;
@@ -10,10 +10,10 @@ public class ChoicesTests
 {
     private static readonly Choice[] All =
     {
-        new("face", 1f, BodyParts.FaceFeminine),
-        new("chest", 0.5f, BodyParts.BreastsFeminine | BodyParts.ChestMasculine),
-        new("any", 1f, BodyParts.None),
-        new("never", 0f, BodyParts.None),
+        new("face", 1f, PartFit.Both(BodyParts.FaceFeminine)),
+        new("chest", 0.5f, PartFit.Both(BodyParts.BreastsFeminine | BodyParts.ChestMasculine)),
+        new("any", 1f, PartFit.None),
+        new("never", 0f, PartFit.None),
     };
 
     [Fact]
@@ -25,22 +25,36 @@ public class ChoicesTests
     }
 
     [Fact]
-    public void APartKeepsWhatIsMeantForItAndWhatSaysNothing()
-    {
-        var c = Choices.For(All, BodyParts.ChestMasculine);
-        Assert.Equal(new[] { "chest", "any" }, c.Values);
-    }
+    public void APartKeepsWhatIsMeantForItAndWhatSaysNothing() =>
+        Assert.Equal(new[] { "chest", "any" }, Choices.For(All, BodyParts.ChestMasculine).Values);
 
     [Fact]
-    public void NothingMeantForThePartFallsBackToEverything()
+    public void NothingMeantForThePartFallsBackToEverything() =>
+        Assert.Equal(new[] { "face", "chest" },
+                     Choices.For(All.Where(x => x.Fit.Any != BodyParts.None).ToArray(), BodyParts.Feet).Values);
+
+    [Fact]
+    public void SkinPicksBareOrClothedAndFallsBackToEither()
     {
-        var c = Choices.For(All.Where(x => x.Parts != BodyParts.None).ToArray(), BodyParts.Feet);
-        Assert.Equal(new[] { "face", "chest" }, c.Values);
+        Choice[] belly =
+        {
+            new("bare", 1f, new PartFit(BodyParts.Belly, BodyParts.None)),
+            new("clothed", 1f, new PartFit(BodyParts.None, BodyParts.Belly)),
+            new("feet", 1f, new PartFit(BodyParts.Feet, BodyParts.None)),
+        };
+
+        Assert.Equal(new[] { "bare" }, Choices.For(belly, BodyParts.Belly, Exposure.Exposed).Values);
+        Assert.Equal(new[] { "clothed" }, Choices.For(belly, BodyParts.Belly, Exposure.Clothed).Values);
+        Assert.Equal(new[] { "bare", "clothed" }, Choices.For(belly, BodyParts.Belly).Values);
+
+        // Nothing for clothed feet: the feet options for either skin.
+        Assert.Equal(new[] { "feet" }, Choices.For(belly, BodyParts.Feet, Exposure.Clothed).Values);
     }
 
     [Fact]
     public void EvenChancesNeedNoWeights() =>
-        Assert.Null(Choices.For(new[] { new Choice("a", 0.5f, 0), new Choice("b", 0.5f, 0) }, 0).Weights);
+        Assert.Null(Choices.For(new[] { new Choice("a", 0.5f, PartFit.None), new Choice("b", 0.5f, PartFit.None) },
+                                BodyParts.None).Weights);
 
     [Fact]
     public void WeightedFollowsTheShares()
@@ -77,40 +91,63 @@ public class ChoicesTests
         Assert.Equal(expected, BodyPartMap.For(part, gender));
 
     [Theory]
-    [InlineData("FEMALEBREASTEXPOSED", BodyParts.BreastsFeminine)]
-    [InlineData("anuscovered", BodyParts.Anus)]
-    [InlineData("EYE", BodyParts.Eyes)]
-    [InlineData("SOMETHINGELSE", BodyParts.None)]
-    [InlineData(null, BodyParts.None)]
-    public void PurifyKeysMapToParts(string? key, BodyParts expected) =>
-        Assert.Equal(expected, BodyPartMap.FromKey(key));
+    [InlineData("FEMALEBREASTEXPOSED", BodyParts.BreastsFeminine, BodyParts.None)]
+    [InlineData("anuscovered", BodyParts.None, BodyParts.Anus)]
+    [InlineData("EYE", BodyParts.Eyes, BodyParts.Eyes)]
+    [InlineData("SOMETHINGELSE", BodyParts.None, BodyParts.None)]
+    [InlineData(null, BodyParts.None, BodyParts.None)]
+    public void PurifyKeysMapToParts(string? key, BodyParts bare, BodyParts clothed) =>
+        Assert.Equal(new PartFit(bare, clothed), BodyPartMap.FromKey(key));
 
     [Fact]
-    public void EveryPurifyClassMapsToAPart()
+    public void ClassIndicesAgreeWithTheirKeys()
     {
-        for (var i = 0; i < 26; i++) Assert.NotEqual(BodyParts.None, BodyPartMap.FromClass(i));
-        Assert.Equal(BodyParts.None, BodyPartMap.FromClass(26));
-        Assert.Equal(BodyParts.None, BodyPartMap.FromClass(-1));
+        // Purify's 26 classes, by index, as its packs list them.
+        string[] keys =
+        {
+            "BELLYEXPOSED", "BELLYCOVERED", "BUTTOCKSEXPOSED", "BUTTOCKSCOVERED", "FEMALEBREASTEXPOSED",
+            "FEMALEBREASTCOVERED", "FEMALEGENITALIAEXPOSED", "FEMALEGENITALIACOVERED", "MALEGENITALIACOVERED",
+            "MALEGENITALIAEXPOSED", "MALEBREASTEXPOSED", "MALEBREASTCOVERED", "FACEFEMALE", "FACEMALE",
+            "FEETCOVERED", "FEETEXPOSED", "ARMPITSCOVERED", "ARMPITSEXPOSED", "ANUSCOVERED", "ANUSEXPOSED",
+            "EYE", "MOUTH", "NIPPLECOVERED", "NIPPLEEXPOSED", "HANDCOVERED", "HANDEXPOSED",
+        };
+
+        for (var i = 0; i < keys.Length; i++)
+        {
+            Assert.NotEqual(PartFit.None, BodyPartMap.FromClass(i));
+            Assert.Equal(BodyPartMap.FromKey(keys[i]), BodyPartMap.FromClass(i));
+        }
+
+        Assert.Equal(PartFit.None, BodyPartMap.FromClass(keys.Length));
+        Assert.Equal(PartFit.None, BodyPartMap.FromClass(-1));
     }
 
     [Fact]
     public void TextMetaRoundTrips()
     {
-        var lines = new[] { "a", "b\twith tab?", "c" };
-        var meta = new System.Collections.Generic.Dictionary<string, (float, BodyParts)>
+        var lines = new[] { "a", "b", "c", "d" };
+        var meta = new Dictionary<string, (float, PartFit)>
         {
-            ["a"] = (0.333f, BodyParts.Eyes | BodyParts.Mouth),
+            ["a"] = (0.333f, PartFit.Both(BodyParts.Eyes | BodyParts.Mouth)),
+            ["b"] = (1f, new PartFit(BodyParts.Belly, BodyParts.Buttocks)),
             ["c"] = TextLines.Plain,
         };
 
         var text = TextLines.WriteMeta(lines, meta);
         Assert.DoesNotContain("\tc", text);
         var back = TextLines.ReadMeta(text);
-        Assert.Equal((0.333f, BodyParts.Eyes | BodyParts.Mouth), back["a"]);
+        Assert.Equal(meta["a"], back["a"]);
+        Assert.Equal(meta["b"], back["b"]);
 
-        var choices = TextLines.Choices("a\nb\nc", "c", text);
-        Assert.Equal(new[] { new Choice("a", 0.333f, BodyParts.Eyes | BodyParts.Mouth), new Choice("b", 1f, 0) }, choices);
+        var choices = TextLines.Choices("a\nb\nc\nd", "c", text);
+        Assert.Equal(new[] { "a", "b", "d" }, choices.Select(c => c.Value));
+        Assert.Equal(new PartFit(BodyParts.Belly, BodyParts.Buttocks), choices[1].Fit);
+        Assert.Equal(PartFit.None, choices[2].Fit);
     }
+
+    [Fact]
+    public void OldTextMetaWithOnePartsNumberMeansBoth() =>
+        Assert.Equal((0.5f, PartFit.Both(BodyParts.Belly)), TextLines.ReadMeta("0.5\t256\tx")["x"]);
 
     [Theory]
     [InlineData("stickers/pack", "stickers/pack")]

@@ -49,9 +49,9 @@ internal static class CaptionImport
             var line = value.ReplaceLineEndings(" ").Trim();
             if (line.Length == 0 || !seen.Add(line)) continue;
 
-            var parts = BodyParts.None;
-            foreach (var c in entry.OnContent ?? new List<int>()) parts |= BodyPartMap.FromClass(c);
-            lines.Add(new Choice(line, StickerPack.SafeChance(entry.Chance), parts));
+            var fit = PartFit.None;
+            foreach (var c in entry.OnContent ?? new List<int>()) fit |= BodyPartMap.FromClass(c);
+            lines.Add(new Choice(line, StickerPack.SafeChance(entry.Chance), fit));
         }
 
         if (lines.Count == 0) throw new InvalidDataException("no captions in the file");

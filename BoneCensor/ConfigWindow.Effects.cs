@@ -22,8 +22,8 @@ internal sealed partial class ConfigWindow
             {
                 var read = CaptionImport.Read(paths[0]);
                 var lines = read.ConvertAll(c => c.Value);
-                var meta = new System.Collections.Generic.Dictionary<string, (float, BodyParts)>();
-                foreach (var c in read) meta[c.Value] = (c.Chance, c.Parts);
+                var meta = new System.Collections.Generic.Dictionary<string, (float, PartFit)>();
+                foreach (var c in read) meta[c.Value] = (c.Chance, c.Fit);
 
                 captionUndo = (e.Text, e.TextOff, e.TextMeta);
                 e.Text = TextLines.Join(lines);
@@ -47,12 +47,59 @@ internal sealed partial class ConfigWindow
         {
             if (!ok || paths.Count == 0 || importTask != null) return;
 
-            var pack = paths[0];
-            var root = StickerPaths.PacksRoot;
-            importEffect = e;
-            importNote = $"Importing {System.IO.Path.GetFileName(pack)}...";
-            importTask = Task.Run(() => StickerPack.Import(pack, root));
+            // Already imported: ask whether to update it or keep both.
+            var name = StickerPack.PeekFolderName(paths[0]);
+            if (System.IO.Directory.Exists(System.IO.Path.Combine(StickerPaths.PacksRoot, name)))
+            {
+                packAsk = (paths[0], e, name);
+                return;
+            }
+
+            StartImport(paths[0], e, replace: false);
         }, 1, null, true);
+    }
+
+    private void StartImport(string pack, CensorEffect e, bool replace)
+    {
+        var root = StickerPaths.PacksRoot;
+        importEffect = e;
+        importNote = $"Importing {System.IO.Path.GetFileName(pack)}...";
+        importTask = Task.Run(() => StickerPack.Import(pack, root, replace));
+    }
+
+    /// Asks what to do with a pack that's already imported. Drawn by the
+    /// window itself, since the file dialog's callback runs outside it.
+    private void DrawPackQuestion()
+    {
+        const string Id = "Pack already imported###packask";
+        if (packAsk != null && !ImGui.IsPopupOpen(Id)) ImGui.OpenPopup(Id);
+        if (!ImGui.BeginPopupModal(Id, ImGuiWindowFlags.AlwaysAutoResize)) return;
+
+        if (packAsk is { } ask)
+        {
+            ImGui.TextUnformatted($"A pack named \"{ask.Name}\" is already imported.");
+            ImGui.TextDisabled("Updating it keeps the images you turned off; its chances and body parts\n" +
+                               "come from the pack again. Layers and shared styles using it keep working.");
+
+            if (ImGui.Button("Update it"))
+            {
+                StartImport(ask.Pack, ask.Effect, replace: true);
+                packAsk = null;
+            }
+
+            ImGui.SameLine();
+            if (ImGui.Button("Import a copy"))
+            {
+                StartImport(ask.Pack, ask.Effect, replace: false);
+                packAsk = null;
+            }
+
+            ImGui.SameLine();
+            if (ImGui.Button("Cancel")) packAsk = null;
+        }
+
+        if (packAsk == null) ImGui.CloseCurrentPopup();
+        ImGui.EndPopup();
     }
 
     private void PollImport()
@@ -243,7 +290,11 @@ internal sealed partial class ConfigWindow
                 ImGui.SameLine();
                 Help("Keeps the image's own shape. Off: it's stretched to a square.");
                 Angle(e);
-                if (System.IO.Directory.Exists(stickerPath)) Cycle(e, "images in the folder");
+                if (System.IO.Directory.Exists(stickerPath))
+                {
+                    DrawStickerGrid(stickerPath);
+                    Cycle(e, "images in the folder");
+                }
                 Sync(e);
                 break;
 

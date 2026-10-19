@@ -29,6 +29,7 @@ internal sealed partial class ConfigWindow : Window
     private Task<StickerPack.Result>? importTask;
     private CensorEffect? importEffect;
     private string importNote = string.Empty;
+    private (string Pack, CensorEffect Effect, string Name)? packAsk;
 
     // Last caption import, and the lines it replaced so it can be undone.
     private CensorEffect? captionEffect;
@@ -102,15 +103,19 @@ internal sealed partial class ConfigWindow : Window
         // Sliders and drags report a change every frame while held; write the
         // file once the user lets go instead of ~60 times a second.
         if (dirty && !ImGui.IsAnyItemActive()) Flush();
+        FlushStickerFolders();
 
         fileDialog.Draw();
+        DrawPackQuestion();
     }
 
     public override void OnClose()
     {
         pickRule = null;
         fileDialog.Reset();
+        packAsk = null;
         Flush();
+        FlushStickerFolders();
     }
 
     private void Changed() => dirty = true;

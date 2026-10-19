@@ -22,11 +22,32 @@ internal static class StickerPack
 
     public sealed record Result(string Folder, string Name, int Written, int Skipped);
 
-    /// One image's entry in the sidecar.
+    /// One image's entry in the sidecar. Parts is every part it's meant for;
+    /// Bare and Clothed split that by skin and are missing from sidecars
+    /// written before they existed, where Parts counts as both.
     public sealed class SidecarEntry
     {
         [JsonProperty("chance")] public float Chance { get; set; } = 1f;
         [JsonProperty("parts")] public BodyParts Parts { get; set; }
+        [JsonProperty("bare", NullValueHandling = NullValueHandling.Ignore)] public BodyParts? Bare { get; set; }
+        [JsonProperty("clothed", NullValueHandling = NullValueHandling.Ignore)] public BodyParts? Clothed { get; set; }
+
+        /// Turned off in the sticker grid: never shown.
+        [JsonProperty("off", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool Off { get; set; }
+
+        [JsonIgnore]
+        public PartFit Fit
+        {
+            get => Bare == null && Clothed == null ? PartFit.Both(Parts) : new PartFit(Bare ?? 0, Clothed ?? 0);
+            set
+            {
+                Parts = value.Any;
+                Bare = value.Bare;
+                Clothed = value.Clothed;
+            }
+        }
+
+        public SidecarEntry Copy() => (SidecarEntry)MemberwiseClone();
     }
 
     private sealed class Sidecar
@@ -48,13 +69,13 @@ internal static class StickerPack
         [JsonProperty("klasses")] public List<PackClass?>? Classes { get; set; }
 
         /// What the pack says it's for; None when it doesn't say.
-        public BodyParts Parts()
+        public PartFit Fit()
         {
-            var parts = BodyParts.None;
+            var fit = PartFit.None;
             foreach (var c in Classes ?? new List<PackClass?>())
                 if (c != null)
-                    parts |= c.Index is >= 0 ? BodyPartMap.FromClass(c.Index.Value) : BodyPartMap.FromKey(c.Key);
-            return parts;
+                    fit |= c.Index is >= 0 ? BodyPartMap.FromClass(c.Index.Value) : BodyPartMap.FromKey(c.Key);
+            return fit;
         }
     }
 
@@ -64,10 +85,43 @@ internal static class StickerPack
         [JsonProperty("index")] public int? Index { get; set; }
     }
 
-    /// Writes the pack's images to a new folder under `root`, named after the
-    /// pack, and returns it. Throws when the file can't be read or holds no
-    /// usable image.
-    public static Result Import(string packPath, string root)
+    /// The folder name a pack is imported under: its own name, else its file's.
+    public static string FolderName(string? packName, string packPath)
+    {
+        var name = SafeName(packName);
+        if (name.Length == 0) name = SafeName(Path.GetFileNameWithoutExtension(packPath));
+        return name.Length == 0 ? "pack" : name;
+    }
+
+    /// The folder `packPath` would be imported under, read without loading
+    /// its images (the name comes first in the file).
+    public static string PeekFolderName(string packPath)
+    {
+        string? name = null;
+        try
+        {
+            using var reader = new JsonTextReader(new StreamReader(packPath, Encoding.UTF8));
+            while (name == null && reader.Read())
+            {
+                if (reader.Depth != 1 || reader.TokenType != JsonToken.PropertyName) continue;
+                if ((string?)reader.Value == "_name") name = reader.ReadAsString() ?? string.Empty;
+                else reader.Skip();
+            }
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            // Import reports the real problem.
+        }
+
+        return FolderName(name, packPath);
+    }
+
+    /// Writes the pack's images to a folder under `root` named after the pack,
+    /// and returns it. With `replace`, a pack already there by that name is
+    /// swapped for the new copy once it's complete, keeping which images were
+    /// turned off; otherwise the new copy gets a free name. Throws when the
+    /// file can't be read or holds no usable image.
+    public static Result Import(string packPath, string root, bool replace = false)
     {
         var info = new FileInfo(packPath);
         if (info.Length > MaxPackBytes) throw new InvalidDataException("pack is larger than 256 MB");
@@ -78,11 +132,13 @@ internal static class StickerPack
 
         if (pack?.Stickers is not { Count: > 0 } stickers) throw new InvalidDataException("no stickers in the pack");
 
-        var name = SafeName(pack.Name);
-        if (name.Length == 0) name = SafeName(Path.GetFileNameWithoutExtension(packPath));
-        if (name.Length == 0) name = "pack";
+        var name = FolderName(pack.Name, packPath);
+        var target = Path.Combine(root, name);
+        var replacing = replace && Directory.Exists(target);
 
-        var folder = FreeFolder(root, name);
+        // A replacement is built beside the old pack first, so a failed import
+        // leaves the old one as it was.
+        var folder = replacing ? Path.Combine(root, $".{name}.importing-{Guid.NewGuid():N}") : FreeFolder(root, name);
         Directory.CreateDirectory(folder);
 
         var written = 0;
@@ -104,19 +160,25 @@ internal static class StickerPack
                 for (var n = 2; !used.Add(file); n++) file = $"{stem} ({n}){ext}";
 
                 File.WriteAllBytes(Path.Combine(folder, file), bytes!);
-                sidecar[file] = new SidecarEntry
-                {
-                    Chance = SafeChance(stickers[i].Chance),
-                    Parts = stickers[i].Parts(),
-                };
+                sidecar[file] = new SidecarEntry { Chance = SafeChance(stickers[i].Chance), Fit = stickers[i].Fit() };
                 written++;
             }
 
             skipped += Math.Max(0, stickers.Count - MaxStickers);
             if (written == 0) throw new InvalidDataException("none of the stickers are PNG, JPG or GIF images");
 
-            File.WriteAllText(Path.Combine(folder, SidecarName),
-                              JsonConvert.SerializeObject(new Sidecar { Stickers = sidecar }, Formatting.Indented));
+            if (replacing)
+                foreach (var (file, old) in ReadSidecar(target))
+                    if (old.Off && sidecar.TryGetValue(file, out var now)) now.Off = true;
+
+            WriteSidecar(folder, sidecar);
+
+            if (replacing)
+            {
+                Directory.Delete(target, true);
+                Directory.Move(folder, target);
+                folder = target;
+            }
         }
         catch
         {
@@ -143,7 +205,7 @@ internal static class StickerPack
             {
                 var safe = new Dictionary<string, SidecarEntry>(StringComparer.OrdinalIgnoreCase);
                 foreach (var (k, v) in read)
-                    if (v != null) safe[k] = new SidecarEntry { Chance = SafeChance(v.Chance), Parts = v.Parts };
+                    if (v != null) safe[k] = new SidecarEntry { Chance = SafeChance(v.Chance), Fit = v.Fit, Off = v.Off };
                 return safe;
             }
         }
@@ -153,6 +215,16 @@ internal static class StickerPack
         }
 
         return new Dictionary<string, SidecarEntry>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// Saves `entries` as `folder`'s sidecar, replacing it whole.
+    public static void WriteSidecar(string folder, IReadOnlyDictionary<string, SidecarEntry> entries)
+    {
+        var path = Path.Combine(folder, SidecarName);
+        var temp = path + ".tmp";
+        File.WriteAllText(temp, JsonConvert.SerializeObject(
+            new Sidecar { Stickers = new Dictionary<string, SidecarEntry>(entries) }, Formatting.Indented));
+        File.Move(temp, path, true);
     }
 
     /// One imported pack in the packs folder.
@@ -166,6 +238,9 @@ internal static class StickerPack
 
         foreach (var dir in Directory.EnumerateDirectories(root))
         {
+            // Half-built replacements.
+            if (Path.GetFileName(dir).StartsWith('.')) continue;
+
             var images = 0;
             var bytes = 0L;
             foreach (var f in new DirectoryInfo(dir).EnumerateFiles())

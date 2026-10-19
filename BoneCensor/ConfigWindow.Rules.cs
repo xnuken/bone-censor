@@ -139,7 +139,8 @@ internal sealed partial class ConfigWindow
                 Help("What this region covers. Sticker folders and captions that say which body part " +
                      "they're for (imported .pstp packs and caption files do) then only use the ones " +
                      "meant for it, falling back to all of them when none are. Face, chest and genitals " +
-                     "follow the character's body type. Any = no preference.");
+                     "follow the character's body type. With mesh cover on, bare skin prefers ones meant " +
+                     "for the exposed part and cloth ones meant for it covered. Any = no preference.");
 
                 DrawRuleStyle(rule);
 

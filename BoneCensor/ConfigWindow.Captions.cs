@@ -74,7 +74,7 @@ internal sealed partial class ConfigWindow
     }
 
     private void DrawCaptionBubbles(CensorEffect e, List<string> lines, HashSet<string> off,
-                                    Dictionary<string, (float Chance, BodyParts Parts)> meta)
+                                    Dictionary<string, (float Chance, PartFit Fit)> meta)
     {
         var height = Math.Clamp(lines.Count, 1, 6) * ImGui.GetFrameHeightWithSpacing() + 8f;
         if (!ImGui.BeginChild("##captions", new Vector2(-1f, height), true))
@@ -92,7 +92,7 @@ internal sealed partial class ConfigWindow
 
         for (var i = 0; i < lines.Count; i++)
         {
-            var (chance, parts) = meta.TryGetValue(lines[i], out var m) ? m : TextLines.Plain;
+            var (chance, fit) = meta.TryGetValue(lines[i], out var m) ? m : TextLines.Plain;
             var label = chance == 1f ? lines[i] : $"{lines[i]}  {chance:P0}";
             var w = ImGui.CalcTextSize(label).X + ImGui.CalcTextSize("x").X + style.FramePadding.X * 4f +
                     style.ItemInnerSpacing.X;
@@ -123,12 +123,12 @@ internal sealed partial class ConfigWindow
 
             if (ImGui.Button($"{label}###cap")) toggle = i;
             Tip($"{(on ? "On - click to turn off" : "Off - click to turn on")}\n" +
-                $"Chance {chance:0.###}, for {BodyPartMap.Describe(parts)}. Right-click to change.");
+                $"Chance {chance:0.###}, for {BodyPartMap.Describe(fit)}. Right-click to change.");
             if (ImGui.BeginPopupContextItem("##capmeta"))
             {
-                if (DrawCaptionMeta(ref chance, ref parts))
+                if (DrawChoiceMeta("caption", ref chance, ref fit))
                 {
-                    meta[lines[i]] = (chance, parts);
+                    meta[lines[i]] = (chance, fit);
                     e.TextMeta = TextLines.WriteMeta(lines, meta);
                     Changed();
                 }
@@ -165,35 +165,65 @@ internal sealed partial class ConfigWindow
         }
     }
 
-    /// One caption's chance and parts, in its right-click menu. True on a change.
-    private static bool DrawCaptionMeta(ref float chance, ref BodyParts parts)
+    /// One caption's or sticker's chance and parts, in its right-click menu.
+    /// True on a change.
+    private static bool DrawChoiceMeta(string what, ref float chance, ref PartFit fit)
     {
         var changed = false;
         ImGui.SetNextItemWidth(160f);
         changed |= ImGui.SliderFloat("Chance", ref chance, 0f, 1f, "%.2f");
         ImGui.SameLine();
-        Help("How likely this caption is next to the others when picked at random. 0 = never; " +
+        Help($"How likely this {what} is next to the others when picked at random. 0 = never; " +
              "the in-order modes skip it too.");
 
         ImGui.TextUnformatted("Meant for");
         ImGui.SameLine();
-        Help("Rules set to one of these body parts prefer this caption. None ticked = any part.");
-        foreach (BodyParts p in Enum.GetValues<BodyParts>())
+        Help($"Rules set to one of these body parts prefer this {what}. Bare and Clothed say whether " +
+             "it suits the part when mesh cover finds skin there or only cloth; while that isn't " +
+             "known, either counts. Nothing ticked = any part.");
+
+        if (ImGui.BeginTable("##fit", 3, ImGuiTableFlags.SizingFixedFit))
         {
-            if (p == BodyParts.None) continue;
-            var on = (parts & p) != 0;
-            if (!ImGui.Checkbox(BodyPartMap.Label(p), ref on)) continue;
-            parts = on ? parts | p : parts & ~p;
-            changed = true;
+            ImGui.TableSetupColumn("Part");
+            ImGui.TableSetupColumn("Bare");
+            ImGui.TableSetupColumn("Clothed");
+            ImGui.TableHeadersRow();
+
+            var bare = fit.Bare;
+            var clothed = fit.Clothed;
+            foreach (BodyParts p in Enum.GetValues<BodyParts>())
+            {
+                if (p == BodyParts.None) continue;
+                ImGui.PushID((int)p);
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted(BodyPartMap.Label(p));
+                ImGui.TableNextColumn();
+                changed |= Flag("##bare", ref bare, p);
+                ImGui.TableNextColumn();
+                changed |= Flag("##clothed", ref clothed, p);
+                ImGui.PopID();
+            }
+
+            fit = new PartFit(bare, clothed);
+            ImGui.EndTable();
         }
 
         if (ImGui.SmallButton("Reset"))
         {
-            (chance, parts) = TextLines.Plain;
+            (chance, fit) = TextLines.Plain;
             changed = true;
         }
 
         return changed;
+
+        static bool Flag(string id, ref BodyParts set, BodyParts p)
+        {
+            var on = (set & p) != 0;
+            if (!ImGui.Checkbox(id, ref on)) return false;
+            set = on ? set | p : set & ~p;
+            return true;
+        }
     }
 
     private void DrawCaptionInput(CensorEffect e, List<string> lines, HashSet<string> off)
