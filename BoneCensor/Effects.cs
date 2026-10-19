@@ -76,13 +76,18 @@ public class CensorEffect
     /// can't fade; use its tint instead.
     public float Opacity = 1f;
 
-    // ---- every layer drawn over the region's pieces (not Sticker, Text) ----
+    // ---- every layer drawn over the region's pieces (not Sticker; Text only as a wall) ----
 
     /// This layer's outline; Region keeps the rule's.
     public LayerShape Shape = LayerShape.Region;
 
     /// Grows or shrinks this layer around the region's centre.
     public float Size = 1f;
+
+    /// Soft edge: the outer part of the layer fades out, as a share of its
+    /// radius. 0 = hard edge. Blur fades in a few steps. Text reads it only
+    /// as a wall.
+    public float Feather;
 
     // ---- Sticker, Text, Noise, Glitch ----
 
@@ -159,6 +164,25 @@ public class CensorEffect
 
     /// One option per line; Cycle picks between them.
     public string Text = "CENSORED";
+
+    /// Fill the layer with rows of the text instead of writing it once.
+    public bool Wall;
+
+    /// Wall rows across the region's height.
+    public int Rows = 5;
+
+    /// Wall rows slide sideways, alternate rows the other way, in region
+    /// widths per second. 0 = still.
+    public float Scroll;
+
+    public bool Shadow;
+    public Vector4 ShadowColor = new(0f, 0f, 0f, 0.6f);
+
+    /// As a share of the text height, in screen directions.
+    public Vector2 ShadowOffset = new(0.05f, 0.07f);
+
+    /// 0 = a hard copy of the text, 1 = widely spread.
+    public float ShadowSoftness = 0.25f;
 
     // ---- Noise ----
 

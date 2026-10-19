@@ -795,7 +795,7 @@ internal sealed class ConfigWindow : Window
             Changed();
         }
 
-        if (e.Kind is not (EffectKind.Sticker or EffectKind.Text))
+        if (e.Kind is not (EffectKind.Sticker or EffectKind.Text) || e is { Kind: EffectKind.Text, Wall: true })
         {
             var shape = (int)e.Shape;
             if (ImGui.Combo("Layer shape", ref shape, "Same as the region\0Circle\0Rounded square\0Square\0"))
@@ -807,6 +807,12 @@ internal sealed class ConfigWindow : Window
             if (ImGui.SliderFloat("Layer size", ref e.Size, 0.25f, 2.5f, "%.2fx")) Changed();
             ImGui.SameLine();
             Help("Grows or shrinks just this layer around the region's centre.");
+
+            if (ImGui.SliderFloat("Feather", ref e.Feather, 0f, 1f, "%.2f")) Changed();
+            ImGui.SameLine();
+            Help("Softens the edge: the outer part of the layer fades out, as a share of its radius. " +
+                 "0 = hard edge. The faded rim hides less, so grow the layer to make up for it. " +
+                 "Blur and Mosaic fade in a few steps rather than smoothly.");
         }
 
         switch (e.Kind)
@@ -884,14 +890,41 @@ internal sealed class ConfigWindow : Window
             case EffectKind.Text:
                 if (ImGui.InputTextMultiline("Text##lines", ref e.Text, 2048, new Vector2(-1f, 70f))) Changed();
                 ImGui.TextDisabled("One option per line.");
-                Cycle(e, "lines");
+                if (ImGui.Checkbox("Wall of text", ref e.Wall)) Changed();
+                ImGui.SameLine();
+                Help("Fills the whole layer with rows of the text, repeated edge to edge. With several " +
+                     "lines, each row starts on the next one.");
+                Cycle(e, e.Wall ? "line the rows start from" : "lines");
                 Sync(e);
                 if (ImGui.ColorEdit4("Colour", ref e.Color)) Changed();
                 Opacity(e);
                 if (ImGui.SliderFloat("Outline (px)", ref e.OutlineWidth, 0f, 6f)) Changed();
                 if (e.OutlineWidth > 0f && ImGui.ColorEdit4("Outline colour", ref e.OutlineColor)) Changed();
-                if (ImGui.SliderFloat("Width", ref e.Scale, 0.2f, 2f)) Changed();
+
+                if (e.Wall)
+                {
+                    if (ImGui.SliderInt("Rows", ref e.Rows, 1, 20)) Changed();
+                    ImGui.SameLine();
+                    Help("Rows across the region's height; more rows means smaller text.");
+                    if (ImGui.SliderFloat("Drift", ref e.Scroll, -1f, 1f, "%.2f")) Changed();
+                    ImGui.SameLine();
+                    Help("Rows slide sideways, every other row the opposite way. In region widths " +
+                         "per second; 0 = still.");
+                }
+                else if (ImGui.SliderFloat("Width", ref e.Scale, 0.2f, 2f)) Changed();
+
                 Angle(e);
+
+                if (ImGui.Checkbox("Shadow", ref e.Shadow)) Changed();
+                if (e.Shadow)
+                {
+                    if (ImGui.ColorEdit4("Shadow colour", ref e.ShadowColor)) Changed();
+                    if (ImGui.SliderFloat2("Shadow offset", ref e.ShadowOffset, -0.3f, 0.3f, "%.2f")) Changed();
+                    ImGui.SameLine();
+                    Help("Right and down, as a share of the text's height. It keeps falling the same " +
+                         "way on screen when the text turns.");
+                    if (ImGui.SliderFloat("Shadow softness", ref e.ShadowSoftness, 0f, 1f, "%.2f")) Changed();
+                }
                 break;
 
             case EffectKind.Glitch:

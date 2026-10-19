@@ -49,6 +49,12 @@ internal sealed class EffectPainter : IDisposable
     private readonly Dictionary<string, (string[] Files, long CheckedAt)> folders = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string[]> lines = new(StringComparer.Ordinal);
 
+    // Text wall: one line plus its gap and that unit's width at the base
+    // font size; and whole rows of a unit repeated.
+    private readonly Dictionary<string, (string Unit, float Width)> wallUnits = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Unit, int Reps), string> wallRows = new();
+    private const string WallGap = "   ";
+
     // Last sticker image actually drawn per region and layer, shown while the
     // next one of a cycling folder is still loading.
     private readonly Dictionary<(int Seed, CensorEffect Layer), string> lastSticker = new();
@@ -70,11 +76,26 @@ internal sealed class EffectPainter : IDisposable
     private long screenUsed;
     private bool screenFailed;
 
+    private const int ShapeMax = 4 * (ArcSegments + 1);
+
     // Scratch polygons. Framework thread only.
-    private readonly Vector2[] shapePts = new Vector2[4 * (ArcSegments + 1)];
-    private readonly Vector2[] clipA = new Vector2[4 * (ArcSegments + 1) + 8];
-    private readonly Vector2[] clipB = new Vector2[4 * (ArcSegments + 1) + 8];
+    private readonly Vector2[] shapePts = new Vector2[ShapeMax];
+    private readonly Vector2[] clipA = new Vector2[ShapeMax + 8];
+    private readonly Vector2[] clipB = new Vector2[ShapeMax + 8];
     private readonly List<Blob> layerBlobs = new(16);
+
+    // Feathering of the blob being painted, set by SetFade. The blob is cut
+    // into its solid middle (fadeInner) and a ring of quads between that and
+    // its outline (fadeOuter), point for point.
+    private bool fadeOn;
+    private Blob fadeBlob;
+    private float fadeR, fadeW;
+    private Vector2 white;
+    private readonly Vector2[] fadeOuter = new Vector2[ShapeMax];
+    private readonly Vector2[] fadeInner = new Vector2[ShapeMax];
+    private readonly Vector2[] fadeQuad = new Vector2[4];
+    private readonly Vector2[] fadeA = new Vector2[2 * ShapeMax + 16];
+    private readonly Vector2[] fadeB = new Vector2[2 * ShapeMax + 16];
 
     public void Dispose()
     {
@@ -135,42 +156,35 @@ internal sealed class EffectPainter : IDisposable
 
         switch (e.Kind)
         {
-            case EffectKind.Blur:
-                foreach (var b in blobs) Blur(dl, b, e.BlurStrength, e.Tint, e.Grain);
-                break;
-
-            case EffectKind.Pixelate:
-                foreach (var b in blobs) Pixelate(dl, b, e);
-                break;
-
-            case EffectKind.Mosaic:
-                foreach (var b in blobs) Mosaic(dl, b, e);
-                break;
-
-            case EffectKind.Box:
-                foreach (var b in blobs) Box(dl, b, e);
-                break;
-
-            case EffectKind.Bars:
-                foreach (var b in blobs) Bars(dl, b, t, e);
-                break;
-
-            case EffectKind.Noise:
-                foreach (var b in blobs) Noise(dl, b, t, e);
-                break;
-
-            case EffectKind.Glitch:
-                foreach (var b in blobs) Glitch(dl, b, t, e);
-                break;
-
             case EffectKind.Sticker:
                 Sticker(dl, blobs, t, e);
-                break;
+                return;
+
+            case EffectKind.Text when e.Wall:
+                TextWall(dl, blobs, t, e);
+                return;
 
             case EffectKind.Text:
                 Text(dl, region with { Seed = t.Seed }, e, PickLine(e, t.Seed));
-                break;
+                return;
         }
+
+        foreach (var b in blobs)
+        {
+            SetFade(b, e.Feather);
+            switch (e.Kind)
+            {
+                case EffectKind.Blur:     Blur(dl, b, e.BlurStrength, e.Tint, e.Grain, e.Feather); break;
+                case EffectKind.Pixelate: Pixelate(dl, b, e); break;
+                case EffectKind.Mosaic:   Mosaic(dl, b, e); break;
+                case EffectKind.Box:      Box(dl, b, e); break;
+                case EffectKind.Bars:     Bars(dl, b, t, e); break;
+                case EffectKind.Noise:    Noise(dl, b, t, e); break;
+                case EffectKind.Glitch:   Glitch(dl, b, t, e); break;
+            }
+        }
+
+        fadeOn = false;
     }
 
     /// The region's blobs in this layer's shape and size.
@@ -253,16 +267,20 @@ internal sealed class EffectPainter : IDisposable
 
     private string PickLine(CensorEffect e, int seed)
     {
-        if (!lines.TryGetValue(e.Text, out var options))
-        {
-            if (lines.Count > 256) lines.Clear();
-            var list = new List<string>();
-            foreach (var l in e.Text.Split('\n'))
-                if (l.Trim().Length > 0) list.Add(l.Trim());
-            lines[e.Text] = options = list.ToArray();
-        }
-
+        var options = Lines(e.Text);
         return options.Length == 0 ? string.Empty : options[Pick(e, seed, options.Length)];
+    }
+
+    /// The non-empty lines of a text layer, cached per text.
+    private string[] Lines(string text)
+    {
+        if (lines.TryGetValue(text, out var options)) return options;
+
+        if (lines.Count > 256) lines.Clear();
+        var list = new List<string>();
+        foreach (var l in text.Split('\n'))
+            if (l.Trim().Length > 0) list.Add(l.Trim());
+        return lines[text] = list.ToArray();
     }
 
     // ================= per-blob layers =================
@@ -270,7 +288,7 @@ internal sealed class EffectPainter : IDisposable
     /// AddBlurBehind ignores the draw list's clip rect, so a blur in a
     /// scrolled-away part of a window would still show outside it. Clip it
     /// here; a cut blob loses its rounding, which only happens mid-scroll.
-    private static void Blur(ImDrawListPtr dl, in Blob b, float strength, Vector4 tint, float grain)
+    private static void BlurRect(ImDrawListPtr dl, in Blob b, float strength, Vector4 tint, float grain)
     {
         var lo = Vector2.Max(b.Min, dl.GetClipRectMin());
         var hi = Vector2.Min(b.Max, dl.GetClipRectMax());
@@ -278,6 +296,29 @@ internal sealed class EffectPainter : IDisposable
 
         var rounding = lo == b.Min && hi == b.Max ? b.Rounding : 0f;
         ImGuiHelpers.AddBlurBehind(dl, lo, hi, strength, rounding, tint, default, grain);
+    }
+
+    /// AddBlurBehind has no soft edge, so a feathered blur is nested steps,
+    /// each blurring over the last. The middle ends up blurred harder than
+    /// an unfeathered one, never softer; the rim gets only the weakest step.
+    private static void Blur(ImDrawListPtr dl, in Blob b, float strength, Vector4 tint, float grain, float feather)
+    {
+        var w = Math.Clamp(feather, 0f, 1f) * MathF.Min(b.Half.X, b.Half.Y);
+        if (w < 0.75f)
+        {
+            BlurRect(dl, b, strength, tint, grain);
+            return;
+        }
+
+        const int Steps = 4;
+        // Per-step tint that stacks up to the asked-for tint in the middle.
+        var stepTint = tint with { W = 1f - MathF.Pow(1f - Math.Clamp(tint.W, 0f, 1f), 1f / Steps) };
+        for (var k = 0; k < Steps; k++)
+        {
+            var inset = new Vector2(w * k / Steps);
+            var step = new Blob(b.Min + inset, b.Max - inset, MathF.Max(b.Rounding - inset.X, 0f));
+            BlurRect(dl, step, strength * (k + 1) / Steps, stepTint, grain / Steps);
+        }
     }
 
     /// Real pixelation: every cell is drawn with the capture's texture at a
@@ -289,7 +330,7 @@ internal sealed class EffectPainter : IDisposable
         if (tex == null)
         {
             // Not captured yet, or capture unavailable: still covered.
-            Blur(dl, b, 8f, new Vector4(0f, 0f, 0f, 0.25f), 0.17f);
+            Blur(dl, b, 8f, new Vector4(0f, 0f, 0f, 0.25f), 0.17f, e.Feather);
             return;
         }
 
@@ -300,8 +341,20 @@ internal sealed class EffectPainter : IDisposable
         var size = b.Max - b.Min;
         var cell = MathF.Max(MathF.Max(e.CellSize, 2f), MathF.Sqrt(size.X * size.Y / MaxCells));
         var col = Colour(Vector4.One, e.Opacity);
-        var r = Math.Clamp(b.Rounding, 0f, MathF.Min(b.Half.X, b.Half.Y));
         var n = Shape(b);
+
+        // Cells wholly inside this are drawn as they are; the rest are cut to
+        // the shape and, when feathered, faded.
+        var solid = fadeOn
+            ? new Blob(b.Min + new Vector2(fadeW), b.Max - new Vector2(fadeW), MathF.Max(fadeR - fadeW, 0f))
+            : b;
+        var r = Math.Clamp(solid.Rounding, 0f, MathF.Min(solid.Half.X, solid.Half.Y));
+
+        // Small cells fade well enough from their corners alone; big ones
+        // need cutting along the fade.
+        var quickFade = cell * 3f <= fadeW;
+
+        if (fadeOn) dl.PushTextureID(tex.Handle);
 
         // Grid anchored to the screen, so neighbouring blobs share cells.
         var x0 = vpPos.X + MathF.Floor((b.Min.X - vpPos.X) / cell) * cell;
@@ -315,8 +368,8 @@ internal sealed class EffectPainter : IDisposable
             var lo = Vector2.Max(new Vector2(x, y), b.Min);
             var hi = Vector2.Min(new Vector2(x + cell, y + cell), b.Max);
 
-            if (InsideRounded(lo, b, r) && InsideRounded(hi, b, r) &&
-                InsideRounded(new Vector2(lo.X, hi.Y), b, r) && InsideRounded(new Vector2(hi.X, lo.Y), b, r))
+            if (InsideRounded(lo, solid, r) && InsideRounded(hi, solid, r) &&
+                InsideRounded(new Vector2(lo.X, hi.Y), solid, r) && InsideRounded(new Vector2(hi.X, lo.Y), solid, r))
             {
                 dl.AddImage(tex.Handle, lo, hi, uv, uv, col);
                 continue;
@@ -327,10 +380,17 @@ internal sealed class EffectPainter : IDisposable
             m = ClipHalf(clipB, m, clipA, Vector2.UnitY, lo.Y);
             m = ClipHalf(clipA, m, clipB, -Vector2.UnitY, -hi.Y);
 
-            // Fan of triangles, each as a quad with its last corner doubled.
-            for (var i = 1; i + 1 < m; i++)
-                dl.AddImageQuad(tex.Handle, clipB[0], clipB[i], clipB[i + 1], clipB[i + 1], uv, uv, uv, uv, col);
+            if (fadeOn && quickFade) Emit(dl, clipB, m, col, uv, Vector2.Zero);
+            else if (fadeOn) FillFaded(dl, clipB, m, col, uv, Vector2.Zero);
+            else
+            {
+                // Fan of triangles, each as a quad with its last corner doubled.
+                for (var i = 1; i + 1 < m; i++)
+                    dl.AddImageQuad(tex.Handle, clipB[0], clipB[i], clipB[i + 1], clipB[i + 1], uv, uv, uv, uv, col);
+            }
         }
+
+        if (fadeOn) dl.PopTextureID();
     }
 
     private static bool InsideRounded(Vector2 p, in Blob b, float r)
@@ -344,7 +404,7 @@ internal sealed class EffectPainter : IDisposable
     /// the shape. Reads as a mosaic without needing a downsample shader.
     private void Mosaic(ImDrawListPtr dl, in Blob b, CensorEffect e)
     {
-        Blur(dl, b, MathF.Max(e.BlurStrength, 4f), e.Tint, 0f);
+        Blur(dl, b, MathF.Max(e.BlurStrength, 4f), e.Tint, 0f, e.Feather);
 
         var alpha = e.GridAlpha * e.Opacity;
         if (alpha <= 0.001f) return;
@@ -362,7 +422,9 @@ internal sealed class EffectPainter : IDisposable
 
     private void Box(ImDrawListPtr dl, in Blob b, CensorEffect e)
     {
-        dl.AddRectFilled(b.Min, b.Max, Colour(e.Color, e.Opacity), b.Rounding);
+        if (fadeOn) FillFaded(dl, shapePts, Shape(b), Colour(e.Color, e.Opacity), white, Vector2.Zero);
+        else dl.AddRectFilled(b.Min, b.Max, Colour(e.Color, e.Opacity), b.Rounding);
+
         if (e.OutlineWidth > 0f)
             dl.AddRect(b.Min, b.Max, Colour(e.OutlineColor, e.Opacity), b.Rounding, ImDrawFlags.None, e.OutlineWidth);
     }
@@ -404,8 +466,17 @@ internal sealed class EffectPainter : IDisposable
         var ox = Rand(t.Seed, step, 1) * (1f - span.X);
         var oy = Rand(t.Seed, step, 2) * (1f - span.Y);
 
-        dl.AddImageRounded(tex.Handle, b.Min, b.Max, new Vector2(ox, oy), new Vector2(ox, oy) + span,
-                           Colour(e.Color, e.Opacity), b.Rounding);
+        var col = Colour(e.Color, e.Opacity);
+        if (!fadeOn || size.X < 1f || size.Y < 1f)
+        {
+            dl.AddImageRounded(tex.Handle, b.Min, b.Max, new Vector2(ox, oy), new Vector2(ox, oy) + span, col, b.Rounding);
+            return;
+        }
+
+        var uvPerPx = span / size;
+        dl.PushTextureID(tex.Handle);
+        FillFaded(dl, shapePts, Shape(b), col, new Vector2(ox, oy) - b.Min * uvPerPx, uvPerPx);
+        dl.PopTextureID();
     }
 
     /// Bands of the shape knocked sideways in split colour, reshuffled
@@ -483,8 +554,154 @@ internal sealed class EffectPainter : IDisposable
         var size = MathF.Min(baseSize * width / measured.X, 2f * t.Extent * 0.8f / measured.Y * baseSize);
         var extent = measured * (size / baseSize);
         var at = t.Origin - extent * 0.5f;
+        var angle = Upright(Radians(e.Angle) + (e.FollowBody ? t.BodyAngle : 0f));
 
+        var clipMin = dl.GetClipRectMin();
+        var clipMax = dl.GetClipRectMax();
+        var reach = new Vector2(extent.Length() + 2f * size);
+        var cmd = BeginLoose(dl, t.Origin - reach, t.Origin + reach);
         var first = dl.VtxBuffer.Size;
+
+        DrawStyled(dl, font, size, at, text, e, angle);
+
+        if (MathF.Abs(angle) >= 1e-3f)
+        {
+            var vtx = dl.VtxBuffer.Data;
+            for (var i = first; i < dl.VtxBuffer.Size; i++)
+                vtx[i].Pos = t.Origin + Rotate(vtx[i].Pos - t.Origin, angle);
+        }
+
+        EndLoose(dl, cmd, clipMin, clipMax);
+    }
+
+    /// Rows of the text repeated edge to edge over the layer's blobs, turned
+    /// as a whole and cut to the blobs glyph by glyph. Each row starts on the
+    /// next line of the list.
+    private unsafe void TextWall(ImDrawListPtr dl, List<Blob> blobs, in PaintTarget t, CensorEffect e)
+    {
+        var options = Lines(e.Text);
+        if (options.Length == 0) return;
+
+        var font = ImGui.GetFont();
+        var baseSize = ImGui.GetFontSize();
+        if (baseSize < 1f) return;
+
+        var lo = blobs[0].Min;
+        var hi = blobs[0].Max;
+        foreach (var b in blobs)
+        {
+            lo = Vector2.Min(lo, b.Min);
+            hi = Vector2.Max(hi, b.Max);
+        }
+
+        var clipMin = Vector2.Max(lo, dl.GetClipRectMin());
+        var clipMax = Vector2.Min(hi, dl.GetClipRectMax());
+        if (clipMax.X <= clipMin.X || clipMax.Y <= clipMin.Y) return;
+
+        var centre = (lo + hi) * 0.5f;
+        var reach = ((hi - lo) * 0.5f).Length();    // covers the box at any angle
+        var lineH = 2f * t.Extent / Math.Clamp(e.Rows, 1, 40);
+        if (lineH < 2f) return;
+
+        var size = lineH * 0.8f;
+        var scale = size / baseSize;
+        var angle = Upright(Radians(e.Angle) + (e.FollowBody ? t.BodyAngle : 0f));
+        var pick = Pick(e, t.Seed, options.Length);
+        var drift = Environment.TickCount64 / 1000.0 * e.Scroll * 2.0 * t.Extent;
+
+        var pad = new Vector2(reach + 2f * lineH);
+        var cmd = BeginLoose(dl, centre - pad, centre + pad);
+        var first = dl.VtxBuffer.Size;
+
+        var rows = Math.Min((int)MathF.Ceiling(reach / lineH) + 1, 100);
+        for (var r = -rows; r <= rows; r++)
+        {
+            var (unit, unitW) = WallUnit(options[Mod(pick + r, options.Length)]);
+            var w = unitW * scale;
+            if (w < 1f) continue;
+
+            // Alternate rows sit half a unit over, like brickwork, and drift
+            // the other way.
+            var odd = (r & 1) != 0;
+            var shift = (odd ? w * 0.5 - drift : drift) % w;
+            if (shift < 0) shift += w;
+
+            var reps = (int)MathF.Ceiling(2f * reach / w) + 2;
+            var at = new Vector2(centre.X - reach - (float)shift, centre.Y + r * lineH - size * 0.5f);
+            DrawStyled(dl, font, size, at, WallRow(unit, reps), e, angle);
+        }
+
+        var vtx = dl.VtxBuffer.Data;
+        var end = dl.VtxBuffer.Size;
+        if (MathF.Abs(angle) >= 1e-3f)
+            for (var i = first; i < end; i++)
+                vtx[i].Pos = centre + Rotate(vtx[i].Pos - centre, angle);
+
+        // Every glyph is one quad. Keep those whose middle is on a blob,
+        // faded towards its edge when feathered.
+        var feather = Math.Clamp(e.Feather, 0f, 1f);
+        for (var i = first; i < end; i += 4)
+        {
+            var n = Math.Min(4, end - i);
+            var mid = Vector2.Zero;
+            for (var j = 0; j < n; j++) mid += vtx[i + j].Pos;
+            mid /= n;
+
+            var a = 0f;
+            foreach (var b in blobs)
+            {
+                var minHalf = MathF.Min(b.Half.X, b.Half.Y);
+                a = MathF.Max(a, EdgeAlpha(b, Math.Clamp(b.Rounding, 0f, minHalf), feather * minHalf, mid));
+            }
+
+            if (a >= 1f) continue;
+            for (var j = 0; j < n; j++) vtx[i + j].Col = Faded(vtx[i + j].Col, a);
+        }
+
+        EndLoose(dl, cmd, clipMin, clipMax);
+    }
+
+    private (string Unit, float Width) WallUnit(string line)
+    {
+        if (wallUnits.TryGetValue(line, out var u)) return u;
+        if (wallUnits.Count > 256) wallUnits.Clear();
+        var unit = line + WallGap;
+        return wallUnits[line] = (unit, ImGui.CalcTextSize(unit).X);
+    }
+
+    private string WallRow(string unit, int reps)
+    {
+        if (wallRows.TryGetValue((unit, reps), out var row)) return row;
+        if (wallRows.Count > 512) wallRows.Clear();
+        return wallRows[(unit, reps)] = string.Concat(System.Linq.Enumerable.Repeat(unit, reps));
+    }
+
+    /// Shadow, outline, then the text, laid out at `at` before the caller
+    /// turns it by `angle`. The shadow offset is turned back first, so it
+    /// keeps falling the same way on screen.
+    private static void DrawStyled(ImDrawListPtr dl, ImFontPtr font, float size, Vector2 at, string text,
+                                   CensorEffect e, float angle)
+    {
+        if (e.Shadow)
+        {
+            var off = Rotate(e.ShadowOffset * size, -angle);
+            var soft = Math.Clamp(e.ShadowSoftness, 0f, 1f) * size * 0.15f;
+            if (soft < 0.5f)
+            {
+                dl.AddText(font, size, at + off, Colour(e.ShadowColor, e.Opacity), text);
+            }
+            else
+            {
+                // A faint ring of copies round a half-strength one reads as a blur.
+                dl.AddText(font, size, at + off, Colour(e.ShadowColor, e.Opacity * 0.5f), text);
+                var ring = Colour(e.ShadowColor, e.Opacity * 0.2f);
+                for (var i = 0; i < 8; i++)
+                {
+                    var a = i * MathF.PI / 4f;
+                    dl.AddText(font, size, at + off + new Vector2(MathF.Cos(a), MathF.Sin(a)) * soft, ring, text);
+                }
+            }
+        }
 
         if (e.OutlineWidth > 0f)
         {
@@ -498,14 +715,26 @@ internal sealed class EffectPainter : IDisposable
         }
 
         dl.AddText(font, size, at, Colour(e.Color, e.Opacity), text);
-
-        var angle = Upright(Radians(e.Angle) + (e.FollowBody ? t.BodyAngle : 0f));
-        if (MathF.Abs(angle) < 1e-3f) return;
-
-        var vtx = dl.VtxBuffer.Data;
-        for (var i = first; i < dl.VtxBuffer.Size; i++)
-            vtx[i].Pos = t.Origin + Rotate(vtx[i].Pos - t.Origin, angle);
     }
+
+    /// ImGui drops glyphs outside the clip rect while laying text out, which
+    /// is before we turn it. Lay out under a rect wide enough for any turn,
+    /// then hand the draw commands the rect they should really clip to.
+    private static int BeginLoose(ImDrawListPtr dl, Vector2 min, Vector2 max)
+    {
+        dl.PushClipRect(min, max, false);
+        return dl.CmdBuffer.Size - 1;
+    }
+
+    private static unsafe void EndLoose(ImDrawListPtr dl, int firstCmd, Vector2 min, Vector2 max)
+    {
+        var clip = new Vector4(min.X, min.Y, MathF.Max(max.X, min.X), MathF.Max(max.Y, min.Y));
+        var cmds = dl.CmdBuffer.Data;
+        for (var i = Math.Max(firstCmd, 0); i < dl.CmdBuffer.Size; i++) cmds[i].ClipRect = clip;
+        dl.PopClipRect();
+    }
+
+    private static int Mod(int a, int n) => (a % n + n) % n;
 
     // ================= geometry =================
 
@@ -523,11 +752,18 @@ internal sealed class EffectPainter : IDisposable
             return 4;
         }
 
-        // Corner centres, clockwise on screen from top-left, each with its arc.
+        return Arcs(shapePts, b.Min, b.Max, r);
+    }
+
+    /// A rounded rect as ShapeMax points, clockwise on screen from the
+    /// top-left arc. Always that many, even unrounded (each corner's points
+    /// then coincide), so two of them pair up point for point.
+    private static int Arcs(Vector2[] into, Vector2 min, Vector2 max, float r)
+    {
         Span<Vector2> corners = stackalloc Vector2[4]
         {
-            new(b.Min.X + r, b.Min.Y + r), new(b.Max.X - r, b.Min.Y + r),
-            new(b.Max.X - r, b.Max.Y - r), new(b.Min.X + r, b.Max.Y - r),
+            new(min.X + r, min.Y + r), new(max.X - r, min.Y + r),
+            new(max.X - r, max.Y - r), new(min.X + r, max.Y - r),
         };
 
         var n = 0;
@@ -537,12 +773,126 @@ internal sealed class EffectPainter : IDisposable
             for (var s = 0; s <= ArcSegments; s++)
             {
                 var a = a0 + s * (MathF.PI / 2f) / ArcSegments;
-                shapePts[n++] = corners[c] + new Vector2(MathF.Cos(a), MathF.Sin(a)) * r;
+                into[n++] = corners[c] + new Vector2(MathF.Cos(a), MathF.Sin(a)) * r;
             }
         }
 
         return n;
     }
+
+    // ================= feathering =================
+
+    /// Feathering for the fills that follow, over `feather` of the blob's
+    /// radius. Off when that comes to under a pixel.
+    private void SetFade(in Blob b, float feather)
+    {
+        var minHalf = MathF.Min(b.Half.X, b.Half.Y);
+        fadeW = Math.Clamp(feather, 0f, 1f) * minHalf;
+        fadeOn = fadeW >= 0.75f;
+        if (!fadeOn) return;
+
+        fadeBlob = b;
+        fadeR = Math.Clamp(b.Rounding, 0f, minHalf);
+        white = ImGui.GetFontTexUvWhitePixel();
+        Arcs(fadeOuter, b.Min, b.Max, fadeR);
+        Arcs(fadeInner, b.Min + new Vector2(fadeW), b.Max - new Vector2(fadeW), MathF.Max(fadeR - fadeW, 0f));
+    }
+
+    /// Fills the convex polygon src[..n], fading out towards the edge of the
+    /// SetFade blob. The polygon is cut to the blob's solid middle and to
+    /// each quad of its rim, so wherever the fade bends there is a vertex
+    /// to carry it. Texture coordinates are uvAt + position * uvPerPx.
+    private void FillFaded(ImDrawListPtr dl, Vector2[] src, int n, uint col, Vector2 uvAt, Vector2 uvPerPx)
+    {
+        if (n < 3) return;
+
+        var lo = src[0];
+        var hi = src[0];
+        for (var i = 1; i < n; i++)
+        {
+            lo = Vector2.Min(lo, src[i]);
+            hi = Vector2.Max(hi, src[i]);
+        }
+
+        var piece = ClipConvex(src, n, fadeInner, ShapeMax, fadeBlob.Centre, out var m);
+        Emit(dl, piece, m, col, uvAt, uvPerPx);
+
+        for (var k = 0; k < ShapeMax; k++)
+        {
+            var k1 = (k + 1) % ShapeMax;
+            fadeQuad[0] = fadeOuter[k];
+            fadeQuad[1] = fadeOuter[k1];
+            fadeQuad[2] = fadeInner[k1];
+            fadeQuad[3] = fadeInner[k];
+
+            // Corners of an unrounded blob collapse to slivers; skip them.
+            var d1 = fadeQuad[2] - fadeQuad[0];
+            var d2 = fadeQuad[3] - fadeQuad[1];
+            if (MathF.Abs(d1.X * d2.Y - d1.Y * d2.X) < 0.02f) continue;
+
+            var qlo = Vector2.Min(Vector2.Min(fadeQuad[0], fadeQuad[1]), Vector2.Min(fadeQuad[2], fadeQuad[3]));
+            var qhi = Vector2.Max(Vector2.Max(fadeQuad[0], fadeQuad[1]), Vector2.Max(fadeQuad[2], fadeQuad[3]));
+            if (qhi.X < lo.X || qlo.X > hi.X || qhi.Y < lo.Y || qlo.Y > hi.Y) continue;
+
+            var inside = (fadeQuad[0] + fadeQuad[1] + fadeQuad[2] + fadeQuad[3]) * 0.25f;
+            piece = ClipConvex(src, n, fadeQuad, 4, inside, out m);
+            Emit(dl, piece, m, col, uvAt, uvPerPx);
+        }
+    }
+
+    /// src[..n] cut to the convex polygon poly[..pn]; `inside` is any point
+    /// inside poly. The result is in one of the fade scratch arrays.
+    private Vector2[] ClipConvex(Vector2[] src, int n, Vector2[] poly, int pn, Vector2 inside, out int m)
+    {
+        Array.Copy(src, fadeA, n);
+        var cur = fadeA;
+        var next = fadeB;
+        m = n;
+
+        for (var i = 0; i < pn && m >= 3; i++)
+        {
+            var a = poly[i];
+            var edge = poly[(i + 1) % pn] - a;
+            if (edge.LengthSquared() < 1e-6f) continue;
+
+            var nrm = new Vector2(-edge.Y, edge.X);
+            if (Vector2.Dot(inside - a, nrm) < 0f) nrm = -nrm;
+            m = ClipHalf(cur, m, next, nrm, Vector2.Dot(nrm, a));
+            (cur, next) = (next, cur);
+        }
+
+        return cur;
+    }
+
+    /// A convex polygon as a fan, each vertex faded by its own distance to
+    /// the SetFade blob's edge, drawn with the draw list's current texture.
+    private void Emit(ImDrawListPtr dl, Vector2[] pts, int m, uint col, Vector2 uvAt, Vector2 uvPerPx)
+    {
+        if (m < 3) return;
+
+        dl.PrimReserve(3 * (m - 2), 3 * (m - 2));
+        for (var i = 1; i + 1 < m; i++)
+        {
+            FadedVtx(dl, pts[0], col, uvAt, uvPerPx);
+            FadedVtx(dl, pts[i], col, uvAt, uvPerPx);
+            FadedVtx(dl, pts[i + 1], col, uvAt, uvPerPx);
+        }
+    }
+
+    private void FadedVtx(ImDrawListPtr dl, Vector2 p, uint col, Vector2 uvAt, Vector2 uvPerPx)
+        => dl.PrimVtx(p, uvAt + p * uvPerPx, Faded(col, EdgeAlpha(fadeBlob, fadeR, fadeW, p)));
+
+    /// 1 deep inside the blob, falling to 0 at its edge over `w` pixels.
+    /// Under a pixel of feather it is just inside (1) or out (0).
+    private static float EdgeAlpha(in Blob b, float r, float w, Vector2 p)
+    {
+        var q = Vector2.Abs(p - b.Centre) - (b.Half - new Vector2(r));
+        var dist = Vector2.Max(q, Vector2.Zero).Length() + MathF.Min(MathF.Max(q.X, q.Y), 0f) - r;
+        return w < 0.75f ? (dist <= 0.5f ? 1f : 0f) : Math.Clamp(-dist / w, 0f, 1f);
+    }
+
+    private static uint Faded(uint col, float a)
+        => (col & 0x00FFFFFFu) | ((uint)MathF.Round((col >> 24) * Math.Clamp(a, 0f, 1f)) << 24);
 
     /// Fills the part of the shape (shapePts[..n]) whose projection on
     /// `axis` lies in [lo, hi], moved by `offset`.
@@ -555,7 +905,8 @@ internal sealed class EffectPainter : IDisposable
         if (offset != Vector2.Zero)
             for (var i = 0; i < m; i++) clipB[i] += offset;
 
-        dl.AddConvexPolyFilled(ref clipB[0], m, col);
+        if (fadeOn) FillFaded(dl, clipB, m, col, white, Vector2.Zero);
+        else dl.AddConvexPolyFilled(ref clipB[0], m, col);
     }
 
     /// Sutherland-Hodgman against one half-plane: keeps dot(p, axis) >= d.
