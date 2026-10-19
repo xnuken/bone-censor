@@ -30,6 +30,11 @@ internal sealed partial class ConfigWindow : Window
     private CensorEffect? importEffect;
     private string importNote = string.Empty;
 
+    // Last caption import, and the lines it replaced so it can be undone.
+    private CensorEffect? captionEffect;
+    private string captionNote = string.Empty;
+    private string? captionUndo;
+
     // Auto-fit runs in the background; the result is applied to whichever rule
     // has fitRule's Id once it lands.
     private Task<MeshExtents.FitResult>? fitTask;
