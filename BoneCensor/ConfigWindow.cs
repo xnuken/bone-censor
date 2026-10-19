@@ -24,6 +24,12 @@ internal sealed partial class ConfigWindow : Window
     private string nameInput = string.Empty;
     private readonly FileDialogManager fileDialog = new();
 
+    // Unpacking a .pstp runs in the background; the folder it lands in is
+    // written into importEffect's path.
+    private Task<StickerPack.Result>? importTask;
+    private CensorEffect? importEffect;
+    private string importNote = string.Empty;
+
     // Auto-fit runs in the background; the result is applied to whichever rule
     // has fitRule's Id once it lands.
     private Task<MeshExtents.FitResult>? fitTask;
@@ -67,6 +73,7 @@ internal sealed partial class ConfigWindow : Window
     {
         PollFit();
         PollPick();
+        PollImport();
 
         if (ImGui.Checkbox("Enabled", ref cfg.Enabled)) Changed();
         ImGui.SameLine();

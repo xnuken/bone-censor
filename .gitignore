@@ -4,3 +4,5 @@ bin/
 *.user
 # Rider per-user state
 .idea/**/workspace.xml
+# Sample .pstp sticker packs, kept out of the repo
+purify-examples/

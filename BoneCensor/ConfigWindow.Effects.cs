@@ -1,5 +1,7 @@
 ﻿using System;
 using System.Numerics;
+using System.Threading.Tasks;
+using Dalamud.Interface.Utility.Raii;
 using Dalamud.Bindings.ImGui;
 
 namespace BoneCensor;
@@ -8,6 +10,41 @@ namespace BoneCensor;
 internal sealed partial class ConfigWindow
 {
     // ================= one layer =================
+
+    private void PickPack(CensorEffect e)
+    {
+        fileDialog.OpenFileDialog("Sticker pack", "Sticker packs{.pstp}", (ok, paths) =>
+        {
+            if (!ok || paths.Count == 0 || importTask != null) return;
+
+            var pack = paths[0];
+            var root = System.IO.Path.Combine(Svc.Pi.ConfigDirectory.FullName, "stickers");
+            importEffect = e;
+            importNote = $"Importing {System.IO.Path.GetFileName(pack)}...";
+            importTask = Task.Run(() => StickerPack.Import(pack, root));
+        }, 1, null, true);
+    }
+
+    private void PollImport()
+    {
+        if (importTask is not { IsCompleted: true } task) return;
+        importTask = null;
+
+        if (task.IsFaulted)
+        {
+            importNote = $"Import failed: {task.Exception?.GetBaseException().Message}";
+            Svc.Log.Warning(task.Exception!, "[BoneCensor] Sticker pack import failed");
+            return;
+        }
+
+        var r = task.Result;
+        importNote = r.Skipped > 0
+            ? $"Imported {r.Written} stickers from \"{r.Name}\" ({r.Skipped} skipped: not PNG, JPG or GIF)."
+            : $"Imported {r.Written} stickers from \"{r.Name}\".";
+        if (importEffect == null) return;
+        importEffect.Path = r.Folder;
+        Changed();
+    }
 
     /// Opens the file dialog on the folder the sticker path is in, or names,
     /// and writes the choice back into the path.
@@ -121,6 +158,14 @@ internal sealed partial class ConfigWindow
                 if (ImGui.Button("Pick image...")) PickSticker(e, folder: false);
                 ImGui.SameLine();
                 if (ImGui.Button("Pick folder...")) PickSticker(e, folder: true);
+                ImGui.SameLine();
+                using (ImRaii.Disabled(importTask != null))
+                    if (ImGui.Button("Import .pstp...")) PickPack(e);
+                ImGui.SameLine();
+                Help("Unpacks a .pstp sticker pack into a folder of images in the plugin's settings " +
+                     "folder and points this layer at it. The pack's per-sticker chances and body " +
+                     "parts aren't used.");
+                if (importEffect == e && importNote.Length > 0) ImGui.TextDisabled(importNote);
                 if (e.Path.Length > 0 && !System.IO.File.Exists(e.Path) && !System.IO.Directory.Exists(e.Path))
                     ImGui.TextDisabled("Not found - falls back to the fill colour.");
                 if (ImGui.ColorEdit4("Fill if missing", ref e.Color)) Changed();
