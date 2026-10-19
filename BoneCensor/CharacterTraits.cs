@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.ClientState.Objects.Types;
 
+using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
+
 using CSCharacter = FFXIVClientStructs.FFXIV.Client.Game.Character.Character;
 using CSGameObject = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
 
@@ -108,12 +110,24 @@ public readonly struct CharacterTraits
         Valid     = true;
     }
 
+    /// The appearance actually drawn. Sync services (LightLess, PlayerSync and
+    /// the like) apply another player's Glamourer appearance to their model
+    /// only, so the character's own data keeps the race and body they have
+    /// on the server; the drawn human model has what's on screen. The
+    /// character's data is the fallback while there's no model.
     /// Read in place: ICharacter.Customize copies the array on every call,
     /// and this runs for every character every frame.
     public static unsafe CharacterTraits Read(ICharacter chr)
     {
         if (chr.Address == nint.Zero) return default;
-        ReadOnlySpan<byte> c = ((CSCharacter*)chr.Address)->DrawData.CustomizeData.Data;
+
+        var character = (CSCharacter*)chr.Address;
+        var draw = character->GameObject.DrawObject;
+        ReadOnlySpan<byte> c =
+            draw != null && draw->Object.GetObjectType() == ObjectType.CharacterBase &&
+            ((CharacterBase*)draw)->GetModelType() == CharacterBase.ModelType.Human
+                ? ((Human*)draw)->Customize.Data
+                : character->DrawData.CustomizeData.Data;
         return c.Length > 0x17 ? new CharacterTraits(c) : default;
     }
 

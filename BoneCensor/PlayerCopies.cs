@@ -48,6 +48,9 @@ internal sealed unsafe class PlayerCopies
     public bool IsMe(ICharacter chr, ulong myId)
         => chr.GameObjectId == myId || (NameCache.Name(chr) == me.Name && Look(chr) == me.Look);
 
+    /// The character's own appearance data, not the drawn model's: a copy
+    /// carries its player's data as is, while a sync service may dress the
+    /// two models differently.
     private static ulong Look(ICharacter chr) => Look(((CSCharacter*)chr.Address)->DrawData.CustomizeData.Data);
 
     /// FNV-1a over the appearance bytes.
