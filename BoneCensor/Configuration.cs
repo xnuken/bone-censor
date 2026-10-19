@@ -238,6 +238,11 @@ public class Configuration : IPluginConfiguration
 
     public List<CensorRule> Rules = new();
 
+    // ================= control =================
+
+    /// Someone else setting parts of these settings with signed codes.
+    public ControlSettings Control = new();
+
     public void Save() => Svc.Pi.SavePluginConfig(this);
 
     /// Brings an older saved config up to the current Version. True when it

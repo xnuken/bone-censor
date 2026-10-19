@@ -48,6 +48,9 @@ internal sealed partial class ConfigWindow
 
     private void DrawStyle()
     {
+        LockBanner(ControlAreas.Looks, "Styles");
+
+        var locked = BeginLock(ControlAreas.Looks);
         if (ImGui.Button("New style"))
         {
             var st = CopyStyle(cfg.DefaultEffects, $"Style {cfg.Styles.Count + 1}");
@@ -75,6 +78,8 @@ internal sealed partial class ConfigWindow
             Tip("Brings the style back, and every rule that used it goes back to using it.");
         }
 
+        EndLock(locked);
+
         if (shareNoteRule == null && shareNote.Length > 0) ImGui.TextWrapped(shareNote);
         ImGui.Separator();
 
@@ -85,9 +90,17 @@ internal sealed partial class ConfigWindow
         if (ImGui.BeginChild("##styleedit", Vector2.Zero, false))
             Pane(() =>
             {
-                if (showPacks) DrawPacks();
-                else if (cfg.StyleById(selectedStyle) is { } st) DrawStyleEditor(st);
+                // Sticker packs are files, not settings, so they stay yours.
+                if (showPacks)
+                {
+                    DrawPacks();
+                    return;
+                }
+
+                var locked = BeginLock(ControlAreas.Looks);
+                if (cfg.StyleById(selectedStyle) is { } st) DrawStyleEditor(st);
                 else DrawDefaultStyle();
+                EndLock(locked);
             });
 
         ImGui.EndChild();

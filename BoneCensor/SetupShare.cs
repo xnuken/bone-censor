@@ -16,8 +16,8 @@ internal static class SetupShare
 {
     public const string Prefix = "BCSETUP1:";
 
-    private const int MaxRules = 64;
-    private const int MaxStyles = 64;
+    internal const int MaxRules = 64;
+    internal const int MaxStyles = 64;
     private const int MaxOverrides = 64;
     private const int MaxInput = 1024 * 1024;
     private const int MaxJson = 8 * 1024 * 1024;
@@ -184,7 +184,7 @@ internal static class SetupShare
     private static bool SameLayers(CensorStyle a, CensorStyle b)
         => JsonConvert.SerializeObject(a.Effects) == JsonConvert.SerializeObject(b.Effects);
 
-    private static CensorRule Sanitise(CensorRule r)
+    internal static CensorRule Sanitise(CensorRule r)
     {
         StyleShare.SanitiseFields(r, new CensorRule());
         if (r.Id == Guid.Empty) r.Id = Guid.NewGuid();
@@ -214,7 +214,7 @@ internal static class SetupShare
         return r;
     }
 
-    private static CensorStyle Sanitise(CensorStyle st)
+    internal static CensorStyle Sanitise(CensorStyle st)
     {
         if (st.Id == Guid.Empty) st.Id = Guid.NewGuid();
         st.Name = StyleShare.Clip(string.IsNullOrWhiteSpace(st.Name) ? "Imported style" : st.Name.Trim(), 64);

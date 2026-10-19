@@ -45,7 +45,8 @@ public sealed class Plugin : IDalamudPlugin
         Svc.Commands.AddHandler("/censor", new CommandInfo(OnCommand)
         {
             HelpMessage = "/censor - open settings. /censor toggle - enable or disable. " +
-                          "/censor recal - recalibrate the camera matrix.",
+                          "/censor recal - recalibrate the camera matrix. " +
+                          "/censor release - end control by someone else and unlock everything.",
         });
     }
 
@@ -118,6 +119,17 @@ public sealed class Plugin : IDalamudPlugin
         {
             cfg.Enabled = !cfg.Enabled;
             cfg.Save();
+            return;
+        }
+
+        // Always works, without the controller: see ControlCodes.Release.
+        if (a.Equals("release", StringComparison.OrdinalIgnoreCase))
+        {
+            var was = ControlCodes.Paired(cfg);
+            ControlCodes.Release(cfg);
+            cfg.Save();
+            Svc.Chat.Print(was ? "BoneCensor: released from control. Everything is yours again."
+                               : "BoneCensor: nobody is controlling your settings.");
             return;
         }
 

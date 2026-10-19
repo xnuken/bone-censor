@@ -170,13 +170,17 @@ internal sealed partial class ConfigWindow : Window
     {
         Tab("Who", () =>
         {
+            LockBanner(ControlAreas.Who, "Who is censored");
             DrawTargets();
             Heading("Bodies");
+            var locked = BeginLock(ControlAreas.Who);
             DrawBodies();
+            EndLock(locked);
         });
         Tab("Regions", DrawRules);
         Tab("Looks", DrawStyle);
         Tab("Accuracy", () => SubTabs("##accuracy", ("Mesh cover", DrawCoverage), ("Occlusion", DrawOcclusion)));
+        Tab("Control", DrawControl);
         Tab("Tools", () => SubTabs("##tools", ("Bones", DrawBoneBrowser), ("Debug", DrawDebug)));
     }
 

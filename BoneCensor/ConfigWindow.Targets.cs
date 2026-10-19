@@ -15,6 +15,8 @@ internal sealed partial class ConfigWindow
         ImGui.Separator();
         ImGui.Spacing();
 
+        var locked = BeginLock(ControlAreas.Who);
+
         var idx = Array.FindIndex(FilterOptions, o => o.Value == cfg.Filter);
         if (idx < 0) idx = 0;
 
@@ -45,6 +47,7 @@ internal sealed partial class ConfigWindow
         if (cfg.Filter is TargetFilter.Whitelist or TargetFilter.Blacklist)
             DrawNameList();
 
+        EndLock(locked);
         Heading("Range");
 
         if (ImGui.SliderFloat("Max distance (m)", ref cfg.MaxDistance, 2f, 60f)) Changed();
@@ -69,6 +72,7 @@ internal sealed partial class ConfigWindow
         MoreInAdvanced();
         Heading("When");
 
+        locked = BeginLock(ControlAreas.Who);
         if (ImGui.Checkbox("Cover whole body if the skeleton can't be read", ref cfg.FailSafeFullBody))
             Changed();
         ImGui.SameLine();
@@ -80,6 +84,7 @@ internal sealed partial class ConfigWindow
         if (ImGui.Checkbox("Disable in group pose", ref cfg.DisableInGpose)) Changed();
         ImGui.SameLine();
         Help("Nothing is censored while you're in group pose (/gpose).");
+        EndLock(locked);
 
         Heading("Server info bar");
 

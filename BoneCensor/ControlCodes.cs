@@ -1,0 +1,536 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Text;
+using Newtonsoft.Json;
+using Org.BouncyCastle.Crypto.Digests;
+using Org.BouncyCastle.Crypto.Parameters;
+using Org.BouncyCastle.Crypto.Signers;
+using Org.BouncyCastle.Security;
+
+namespace BoneCensor;
+
+/// Parts of the settings a controller can own.
+[Flags]
+public enum ControlAreas
+{
+    None = 0,
+    /// Who and when: the filter, name list, players only, body filters,
+    /// cutscene and group pose, and whole-body cover.
+    Who = 1,
+    /// Which regions there are and whether each is on, and its body part.
+    /// Placement and overrides always stay the player's.
+    Regions = 2,
+    /// The default stack, styles, and each region's shape and style.
+    Looks = 4,
+    All = Who | Regions | Looks,
+}
+
+/// Letting someone else set parts of your settings, with nothing but text
+/// pasted between the two players and no server.
+///
+/// The controller has a key pair; the player they control trusts its public
+/// half once ("pairing"). The controller's control codes carry settings and
+/// an Ed25519 signature over them, so only codes made with the paired key are
+/// applied, and a code that's been edited, or is older than the last one
+/// applied, is refused. Codes hold settings only, never who either player is.
+///
+/// The crypto is BouncyCastle's, in managed code: .NET's ECDsa goes through
+/// Windows' CNG, which Wine doesn't implement for it, so it fails on Linux
+/// and macOS.
+internal static class ControlCodes
+{
+    public const string KeyPrefix = "BCKEY1:";
+    public const string Prefix = "BCCTRL1:";
+
+    private const int MaxInput = 1024 * 1024;
+    private const int MaxJson = 8 * 1024 * 1024;
+    private const int MaxNames = 256;
+    private const int MaxHistory = 20;
+
+    internal sealed class WhoSettings
+    {
+        public TargetFilter Filter;
+        public List<string> NameList = new();
+        public bool PlayersOnly;
+        public RaceMask Races;
+        public GenderFilter Gender;
+        public byte MinBust;
+        public bool SkipUnknownRace;
+        public bool FailSafeFullBody;
+        public bool DisableInCutscene;
+        public bool DisableInGpose;
+    }
+
+    internal sealed class Payload
+    {
+        public int V = 1;
+        public string From = string.Empty;
+        public long Issued;
+        public ControlAreas Areas;
+        public WhoSettings? Who;
+        public List<CensorRule> Rules = new();
+        public List<CensorStyle> Styles = new();
+        public List<CensorEffect> DefaultEffects = new();
+    }
+
+    // ---- keys ----
+
+    public static Ed25519PrivateKeyParameters NewKey() => new(new SecureRandom());
+
+    /// A key saved with SaveKey.
+    public static Ed25519PrivateKeyParameters LoadKey(byte[] saved) => new(saved);
+
+    public static byte[] SaveKey(Ed25519PrivateKeyParameters key) => key.GetEncoded();
+
+    private static string Public(Ed25519PrivateKeyParameters key)
+        => Convert.ToBase64String(key.GeneratePublicKey().GetEncoded());
+
+    /// The public half of `key` as text to give the player being controlled.
+    public static string KeyCode(Ed25519PrivateKeyParameters key) => KeyPrefix + Public(key);
+
+    /// A key code, checked, with its prefix and whitespace removed.
+    public static bool TryReadKey(string? text, out string key, out string error)
+    {
+        key = string.Empty;
+        error = string.Empty;
+        text = text?.Trim() ?? string.Empty;
+        if (!text.StartsWith(KeyPrefix, StringComparison.Ordinal))
+        {
+            error = text.StartsWith(Prefix, StringComparison.Ordinal)
+                ? "that's a control code - pair with their key first, then paste codes below"
+                : "that isn't a controller key (it should start with " + KeyPrefix + ")";
+            return false;
+        }
+
+        try
+        {
+            PublicKey(text[KeyPrefix.Length..]);
+            key = text[KeyPrefix.Length..];
+            return true;
+        }
+        catch (Exception ex) when (ex is FormatException or ArgumentException)
+        {
+            error = "that key is damaged or incomplete - copy it again";
+            return false;
+        }
+    }
+
+    /// Short and readable, for two players to compare by eye that they
+    /// have the same key.
+    public static string Fingerprint(string key)
+    {
+        try
+        {
+            var bytes = Convert.FromBase64String(key);
+            var sha = new Sha256Digest();
+            sha.BlockUpdate(bytes, 0, bytes.Length);
+            var hash = new byte[sha.GetDigestSize()];
+            sha.DoFinal(hash, 0);
+            var hex = Convert.ToHexString(hash, 0, 8);
+            return $"{hex[..4]}-{hex[4..8]}-{hex[8..12]}-{hex[12..]}";
+        }
+        catch (FormatException)
+        {
+            return "????";
+        }
+    }
+
+    public static string Fingerprint(Ed25519PrivateKeyParameters key) => Fingerprint(Public(key));
+
+    /// Throws ArgumentException for anything but a 32-byte key.
+    private static Ed25519PublicKeyParameters PublicKey(string key)
+    {
+        var bytes = Convert.FromBase64String(key);
+        if (bytes.Length != Ed25519PublicKeyParameters.KeySize) throw new ArgumentException("not an Ed25519 key");
+        return new Ed25519PublicKeyParameters(bytes);
+    }
+
+    // ---- codes ----
+
+    /// A control code setting `areas` of the player's settings to these.
+    public static string Create(Ed25519PrivateKeyParameters key, string from, ControlAreas areas, Configuration cfg, long issued)
+    {
+        var p = new Payload { From = StyleShare.Clip(from.Trim(), 32), Issued = issued, Areas = areas & ControlAreas.All };
+
+        if ((areas & ControlAreas.Who) != 0)
+            p.Who = new WhoSettings
+            {
+                Filter = cfg.Filter,
+                NameList = new List<string>(cfg.NameList),
+                PlayersOnly = cfg.PlayersOnly,
+                Races = cfg.Races,
+                Gender = cfg.Gender,
+                MinBust = cfg.MinBust,
+                SkipUnknownRace = cfg.SkipUnknownRace,
+                FailSafeFullBody = cfg.FailSafeFullBody,
+                DisableInCutscene = cfg.DisableInCutscene,
+                DisableInGpose = cfg.DisableInGpose,
+            };
+
+        if ((areas & (ControlAreas.Regions | ControlAreas.Looks)) != 0)
+        {
+            // Rules travel as setup sharing has them, without player
+            // overrides, with every style when looks are sent and otherwise
+            // only those the rules link to.
+            var linked = new HashSet<Guid>();
+            foreach (var r in cfg.Rules)
+            {
+                var copy = SetupShare.Copy(r);
+                copy.Players.Clear();
+                foreach (var e in copy.Effects) e.Path = StickerPaths.Store(e.Path);
+                p.Rules.Add(copy);
+                if (r.Effects.Count == 0) linked.Add(r.StyleId);
+            }
+
+            foreach (var st in cfg.Styles)
+            {
+                if ((areas & ControlAreas.Looks) == 0 && !linked.Contains(st.Id)) continue;
+                var copy = SetupShare.Copy(st);
+                foreach (var e in copy.Effects) e.Path = StickerPaths.Store(e.Path);
+                p.Styles.Add(copy);
+            }
+        }
+
+        if ((areas & ControlAreas.Looks) != 0)
+            foreach (var e in cfg.DefaultEffects)
+            {
+                var c = e.Clone();
+                c.Path = StickerPaths.Store(c.Path);
+                p.DefaultEffects.Add(c);
+            }
+
+        var json = JsonConvert.SerializeObject(p, StyleShare.Settings);
+        using var buffer = new MemoryStream();
+        using (var deflate = new DeflateStream(buffer, CompressionLevel.Optimal, leaveOpen: true))
+            deflate.Write(Encoding.UTF8.GetBytes(json));
+        var packed = buffer.ToArray();
+
+        var signer = new Ed25519Signer();
+        signer.Init(true, key);
+        signer.BlockUpdate(packed, 0, packed.Length);
+        return Prefix + Convert.ToBase64String(packed) + "." + Convert.ToBase64String(signer.GenerateSignature());
+    }
+
+    /// The code in `text`, if it was signed with `controllerKey` and is
+    /// newer than `lastIssued`, checked and clamped; or why it can't be used.
+    public static bool TryRead(string? text, string controllerKey, long lastIssued, out Payload payload, out string error)
+    {
+        payload = new Payload();
+        error = string.Empty;
+
+        text = text?.Trim() ?? string.Empty;
+        if (!text.StartsWith(Prefix, StringComparison.Ordinal))
+        {
+            error = text.StartsWith(KeyPrefix, StringComparison.Ordinal)
+                ? "that's a controller key, not a control code"
+                : "that isn't a control code (it should start with " + Prefix + ")";
+            return false;
+        }
+
+        if (text.Length > MaxInput)
+        {
+            error = "that text is too long to be a control code";
+            return false;
+        }
+
+        if (controllerKey.Length == 0)
+        {
+            error = "you aren't paired with a controller";
+            return false;
+        }
+
+        var dot = text.IndexOf('.', Prefix.Length);
+        byte[] packed, signature;
+        try
+        {
+            if (dot < 0) throw new FormatException();
+            packed = Convert.FromBase64String(text[Prefix.Length..dot]);
+            signature = Convert.FromBase64String(text[(dot + 1)..]);
+        }
+        catch (FormatException)
+        {
+            error = "that code is damaged or incomplete - copy it again";
+            return false;
+        }
+
+        // The signature is checked before anything in the code is read.
+        try
+        {
+            var verifier = new Ed25519Signer();
+            verifier.Init(false, PublicKey(controllerKey));
+            verifier.BlockUpdate(packed, 0, packed.Length);
+            if (!verifier.VerifySignature(signature))
+            {
+                error = "that code wasn't made by your controller, or was changed after they made it";
+                return false;
+            }
+        }
+        catch (Exception ex) when (ex is FormatException or ArgumentException)
+        {
+            error = "your controller's key is damaged - pair again";
+            return false;
+        }
+
+        Payload? read;
+        try
+        {
+            using var deflate = new DeflateStream(new MemoryStream(packed), CompressionMode.Decompress);
+            var json = StyleShare.ReadCapped(deflate, MaxJson);
+            if (json == null)
+            {
+                error = "that code is too large";
+                return false;
+            }
+
+            read = JsonConvert.DeserializeObject<Payload>(json, StyleShare.Settings);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or JsonException)
+        {
+            error = "that code is damaged - ask for a new one";
+            return false;
+        }
+
+        if (read == null || read.V != 1)
+        {
+            error = "that code is from a newer BoneCensor - update the plugin";
+            return false;
+        }
+
+        if (read.Issued <= lastIssued)
+        {
+            error = "that code is already applied, or older than the last one";
+            return false;
+        }
+
+        payload = Sanitise(read);
+        return true;
+    }
+
+    private static Payload Sanitise(Payload p)
+    {
+        var clean = new Payload
+        {
+            From = StyleShare.Clip(p.From ?? string.Empty, 32),
+            Issued = p.Issued,
+            Areas = p.Areas & ControlAreas.All,
+        };
+
+        if ((clean.Areas & ControlAreas.Who) != 0 && p.Who is { } w)
+        {
+            var names = new List<string>();
+            foreach (var n in w.NameList ?? new List<string>())
+                if (n is { Length: > 0 } && names.Count < MaxNames && !names.Contains(n)) names.Add(StyleShare.Clip(n, 64));
+
+            clean.Who = new WhoSettings
+            {
+                Filter = Enum.IsDefined(w.Filter) ? w.Filter : TargetFilter.EveryoneButMe,
+                NameList = names,
+                PlayersOnly = w.PlayersOnly,
+                Races = w.Races & RaceMask.All,
+                Gender = Enum.IsDefined(w.Gender) ? w.Gender : GenderFilter.Any,
+                MinBust = Math.Min(w.MinBust, (byte)100),
+                SkipUnknownRace = w.SkipUnknownRace,
+                FailSafeFullBody = w.FailSafeFullBody,
+                DisableInCutscene = w.DisableInCutscene,
+                DisableInGpose = w.DisableInGpose,
+            };
+        }
+        else
+        {
+            clean.Areas &= ~ControlAreas.Who;
+        }
+
+        foreach (var r in p.Rules ?? new List<CensorRule>())
+            if (r != null && clean.Rules.Count < SetupShare.MaxRules) clean.Rules.Add(SetupShare.Sanitise(r));
+        foreach (var st in p.Styles ?? new List<CensorStyle>())
+            if (st != null && clean.Styles.Count < SetupShare.MaxStyles) clean.Styles.Add(SetupShare.Sanitise(st));
+        foreach (var e in p.DefaultEffects ?? new List<CensorEffect>())
+            if (e != null && clean.DefaultEffects.Count < StyleShare.MaxLayers) clean.DefaultEffects.Add(StyleShare.Sanitise(e));
+        return clean;
+    }
+
+    /// Sets the areas of `cfg` that are in `p` and that the player locked
+    /// for their controller, and says what changed. Placement, overrides and
+    /// rules the code doesn't have are always left as they are.
+    public static string Apply(Configuration cfg, Payload p)
+    {
+        var areas = p.Areas & cfg.Control.Locked;
+        var done = new List<string>();
+
+        if ((areas & ControlAreas.Who) != 0 && p.Who is { } w)
+        {
+            cfg.Filter = w.Filter;
+            cfg.NameList = new List<string>(w.NameList);
+            cfg.PlayersOnly = w.PlayersOnly;
+            cfg.Races = w.Races;
+            cfg.Gender = w.Gender;
+            cfg.MinBust = w.MinBust;
+            cfg.SkipUnknownRace = w.SkipUnknownRace;
+            cfg.FailSafeFullBody = w.FailSafeFullBody;
+            cfg.DisableInCutscene = w.DisableInCutscene;
+            cfg.DisableInGpose = w.DisableInGpose;
+            done.Add("who is censored");
+        }
+
+        var regions = (areas & ControlAreas.Regions) != 0;
+        var looks = (areas & ControlAreas.Looks) != 0;
+
+        // Styles by Id are the controller's: theirs replace the same style
+        // here. New ones are only needed when looks are set, or for new rules.
+        int stylesSet = 0;
+        if (looks || regions)
+            foreach (var st in p.Styles)
+            {
+                var at = cfg.Styles.FindIndex(x => x.Id == st.Id);
+                if (at >= 0 && !looks) continue;
+                if (at >= 0) cfg.Styles[at] = st;
+                else cfg.Styles.Add(st);
+                stylesSet++;
+            }
+
+        if (looks)
+        {
+            if (p.DefaultEffects.Count > 0)
+            {
+                cfg.DefaultEffects.Clear();
+                cfg.DefaultEffects.AddRange(p.DefaultEffects);
+            }
+
+            done.Add(stylesSet == 1 ? "1 style" : $"{stylesSet} styles");
+        }
+
+        int added = 0, updated = 0;
+        if (regions || looks)
+            foreach (var r in p.Rules)
+            {
+                var mine = cfg.Rules.Find(x => x.Id == r.Id) ??
+                           cfg.Rules.Find(x => string.Equals(x.Name, r.Name, StringComparison.OrdinalIgnoreCase) &&
+                                               string.Equals(x.BoneA, r.BoneA, StringComparison.Ordinal));
+                if (mine == null)
+                {
+                    if (!regions) continue;
+                    r.Players.Clear();
+                    cfg.Rules.Add(r);
+                    added++;
+                    continue;
+                }
+
+                if (regions)
+                {
+                    mine.Enabled = r.Enabled;
+                    mine.Part = r.Part;
+                    foreach (var (race, offset) in r.Overrides) mine.Overrides.TryAdd(race, offset);
+                }
+
+                if (looks)
+                {
+                    mine.Shape = r.Shape;
+                    mine.Effects = r.Effects;
+                    mine.StyleId = r.StyleId;
+                }
+
+                updated++;
+            }
+
+        if (regions) done.Add($"{added} regions added, {updated} set");
+        else if (looks && updated > 0) done.Add($"the look of {updated} regions");
+
+        return done.Count == 0 ? "nothing you've locked" : string.Join(", ", done);
+    }
+
+    // ---- the player being controlled ----
+
+    public static bool Paired(Configuration cfg) => cfg.Control.ControllerKey.Length > 0;
+
+    /// Whether the controller owns `area` right now.
+    public static bool Locked(Configuration cfg, ControlAreas area)
+        => Paired(cfg) && (cfg.Control.Locked & area) != 0;
+
+    public static void Pair(Configuration cfg, string key, string name)
+    {
+        var c = cfg.Control;
+        c.ControllerKey = key;
+        c.ControllerName = StyleShare.Clip(name.Trim(), 32);
+        c.LastIssued = 0;
+        Log(cfg, $"Paired with {Who(cfg)} ({Fingerprint(key)})");
+    }
+
+    /// Ends the pairing and unlocks everything. Always possible, without
+    /// the controller.
+    public static void Release(Configuration cfg)
+    {
+        if (!Paired(cfg)) return;
+        Log(cfg, $"Released from {Who(cfg)}");
+        var c = cfg.Control;
+        c.ControllerKey = string.Empty;
+        c.ControllerName = string.Empty;
+        c.LastIssued = 0;
+    }
+
+    /// Checks and applies a pasted code. Its note says what happened.
+    public static bool TryApply(Configuration cfg, string? text, out string note)
+    {
+        var c = cfg.Control;
+        if (!TryRead(text, c.ControllerKey, c.LastIssued, out var p, out var error))
+        {
+            note = $"Not applied: {error}.";
+            return false;
+        }
+
+        c.LastIssued = p.Issued;
+        if (p.From.Length > 0) c.ControllerName = p.From;
+        var what = Apply(cfg, p);
+        Log(cfg, $"{Who(cfg)} set {what}");
+        note = $"Applied: {what}.";
+        return true;
+    }
+
+    public static string Who(Configuration cfg)
+        => cfg.Control.ControllerName.Length > 0 ? cfg.Control.ControllerName : "your controller";
+
+    private static void Log(Configuration cfg, string what)
+    {
+        var h = cfg.Control.History;
+        h.Add(new ControlEvent { At = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), What = what });
+        if (h.Count > MaxHistory) h.RemoveRange(0, h.Count - MaxHistory);
+    }
+}
+
+/// Control settings: being controlled, and controlling someone else.
+[Serializable]
+public class ControlSettings
+{
+    // ---- being controlled ----
+
+    /// The controller's public key (base64), or empty while not paired.
+    public string ControllerKey = string.Empty;
+
+    /// What the controller calls themself, as their codes say.
+    public string ControllerName = string.Empty;
+
+    /// What the controller owns while paired. Chosen before pairing.
+    public ControlAreas Locked = ControlAreas.All;
+
+    /// Issued time (Unix ms) of the last code applied; older ones are refused.
+    public long LastIssued;
+
+    public List<ControlEvent> History = new();
+
+    // ---- controlling someone ----
+
+    /// The name codes are signed as, shown to the player controlled.
+    public string MyName = string.Empty;
+
+    /// What codes made here carry.
+    public ControlAreas Send = ControlAreas.All;
+}
+
+[Serializable]
+public class ControlEvent
+{
+    /// Unix seconds, UTC.
+    public long At;
+    public string What = string.Empty;
+}

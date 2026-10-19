@@ -17,5 +17,6 @@ public sealed class Svc
     [PluginService] internal static ITextureProvider Textures { get; private set; } = null!;
     [PluginService] public static IDataManager Data { get; private set; } = null!;
     [PluginService] public static IDtrBar DtrBar { get; private set; } = null!;
+    [PluginService] public static IChatGui Chat { get; private set; } = null!;
 
 }

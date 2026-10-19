@@ -47,6 +47,10 @@ internal sealed partial class ConfigWindow
 
     private void DrawRules()
     {
+        LockBanner(ControlAreas.Regions, "Which regions there are");
+        LockBanner(ControlAreas.Looks, "How regions look");
+
+        var locked = BeginLock(ControlAreas.Regions);
         if (ImGui.Button("Add rule"))
         {
             var added = new CensorRule();
@@ -57,6 +61,7 @@ internal sealed partial class ConfigWindow
 
         Tip("Adds a region, starting on the left chest bone (j_mune_l). Each rule is one region drawn " +
             "on every character that's censored.");
+        EndLock(locked);
 
         ImGui.SameLine();
         DrawSetupSharing();
@@ -66,7 +71,7 @@ internal sealed partial class ConfigWindow
         Tip("Draws each region's bone and offset point on screen while you place it. The Debug tab " +
             "under Tools explains the colours.");
 
-        if (deletedRule is { } dr)
+        if (deletedRule is { } dr && !Locked(ControlAreas.Regions))
         {
             if (ImGui.Button($"Undo delete: {dr.Rule.Name}###undo-rule"))
             {
@@ -122,7 +127,9 @@ internal sealed partial class ConfigWindow
             foreach (var r in cfg.Rules)
             {
                 ImGui.PushID(r.Id.ToString());
+                var locked = BeginLock(ControlAreas.Regions);
                 if (ImGui.Checkbox("##on", ref r.Enabled)) Changed();
+                EndLock(locked);
                 Tip(r.Enabled ? "On - click to turn this region off" : "Off - click to turn it on");
                 ImGui.SameLine();
 
@@ -139,10 +146,12 @@ internal sealed partial class ConfigWindow
 
     private void DrawRuleEditor(CensorRule rule)
     {
+        var locked = BeginLock(ControlAreas.Regions);
         if (ImGui.InputText("Name", ref rule.Name, 64)) Changed();
         ImGui.SameLine();
         if (ImGui.Button("Delete rule")) deleteRule = rule;
         Tip("Removes this rule. An Undo button appears at the top of the tab.");
+        EndLock(locked);
 
         DrawTargetPanel(rule);
 
@@ -351,6 +360,7 @@ internal sealed partial class ConfigWindow
 
     private void DrawLook(CensorRule rule)
     {
+        var lockLooks = BeginLock(ControlAreas.Looks);
         var shape = (int)rule.Shape;
         if (ImGui.Combo("Shape", ref shape, ShapeNames))
         {
@@ -360,7 +370,9 @@ internal sealed partial class ConfigWindow
 
         ImGui.SameLine();
         Help("The region's outline on screen. Layers are drawn inside it, unless a layer sets its own shape.");
+        EndLock(lockLooks);
 
+        var lockRegions = BeginLock(ControlAreas.Regions);
         var part = (int)rule.Part;
         if (ImGui.Combo("Body part", ref part, BodyPartMap.RulePartNames))
         {
@@ -374,8 +386,11 @@ internal sealed partial class ConfigWindow
              "to all of them when none are. Face, chest and genitals follow the character's body type. With " +
              "mesh cover on, bare skin prefers ones meant for the exposed part and cloth ones meant for it " +
              "covered. Any = no preference.");
+        EndLock(lockRegions);
 
+        lockLooks = BeginLock(ControlAreas.Looks);
         DrawRuleStyle(rule);
+        EndLock(lockLooks);
     }
 
     private void DrawOverrides(CensorRule rule)
@@ -477,6 +492,7 @@ internal sealed partial class ConfigWindow
         }
 
         ImGui.SameLine();
+        var locked = BeginLock(ControlAreas.Regions | ControlAreas.Looks);
         if (ImGui.Button("Import setup"))
         {
             if (SetupShare.TryRead(ImGui.GetClipboardText(), out var setup, out var error))
@@ -498,6 +514,8 @@ internal sealed partial class ConfigWindow
             }
         }
 
+        EndLock(locked);
+
         ImGui.SameLine();
         Help("Copy setup puts every rule, with the styles they use, on the clipboard as text to share " +
              "or back up. Import setup adds one from the clipboard without overwriting yours: rules you " +
@@ -506,7 +524,7 @@ internal sealed partial class ConfigWindow
              "have stay as they are; a shared one that differs comes in as a copy. Player overrides " +
              "are never shared.");
 
-        if (beforeSetup is { } undo)
+        if (beforeSetup is { } undo && !Locked(ControlAreas.Regions | ControlAreas.Looks))
         {
             ImGui.SameLine();
             if (ImGui.Button("Undo import"))
