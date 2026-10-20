@@ -56,6 +56,21 @@ dotnet test
 
 The tests cover the parts that don't need the game: the painter's maths, surface-anchor triangle maths, config migration, style import and export, the ready-made styles, and GIF decoding (against files written by Pillow; `BoneCensor.Tests/tools/make_gif_fixtures.py` regenerates them). They still need Dalamud installed, as for building.
 
+### Where things are
+
+The plugin's source in `BoneCensor/` is split by topic; `BoneCensor.Tests/` uses the same folders for the tests of each part.
+
+- `Plugin.cs`, `Svc.cs`: entry point and Dalamud services.
+- `Config/`: the settings and styles, their migration, profiles, ready-made styles, and sharing styles or a setup as text.
+- `Characters/`: reading skeletons, matching players and their cutscene copies, and where a rule lands on a bone.
+- `Models/`: reading `.mdl` files, mesh cover, auto-fit extents and surface anchors.
+- `Rendering/`: the renderer, the effect painter, projection, occlusion and frame cost.
+- `Content/`: stickers, sticker packs, GIFs, captions and body parts.
+- `Control/`: control codes and live control through a relay.
+- `UI/`: the settings window, one file per tab, and the server info bar entry.
+
+`relay/` is the relay for live control (see [relay/README.md](relay/README.md)).
+
 ## Installing in game
 
 ### From the releases
