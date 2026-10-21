@@ -39,7 +39,7 @@ public sealed class Plugin : IDalamudPlugin
         window = new ConfigWindow(cfg, occlusion, meshCover, painter, cost, renderer, live);
         windows.AddWindow(window);
         status = new StatusEntry(cfg, renderer, cost, OpenUi);
-        menu   = new PlayerMenu(cfg);
+        menu   = new PlayerMenu(cfg, OpenUi);
 
         Svc.Pi.UiBuilder.Draw += OnDraw;
         Svc.Pi.UiBuilder.OpenConfigUi += OpenUi;
