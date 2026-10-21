@@ -18,6 +18,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly WindowSystem windows = new("BoneCensor");
     private readonly ConfigWindow window;
     private readonly LiveControl live;
+    private readonly PlayerMenu menu;
 
     public Plugin(IDalamudPluginInterface pi)
     {
@@ -38,6 +39,7 @@ public sealed class Plugin : IDalamudPlugin
         window = new ConfigWindow(cfg, occlusion, meshCover, painter, cost, renderer, live);
         windows.AddWindow(window);
         status = new StatusEntry(cfg, renderer, cost, OpenUi);
+        menu   = new PlayerMenu(cfg);
 
         Svc.Pi.UiBuilder.Draw += OnDraw;
         Svc.Pi.UiBuilder.OpenConfigUi += OpenUi;
@@ -157,6 +159,7 @@ public sealed class Plugin : IDalamudPlugin
         Svc.Pi.UiBuilder.OpenMainUi   -= OpenUi;
         windows.RemoveAllWindows();
         status.Dispose();
+        menu.Dispose();
         live.Dispose();
         painter.Dispose();
         cfg.Save();
