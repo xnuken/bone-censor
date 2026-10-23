@@ -94,6 +94,10 @@ public class Configuration : IPluginConfiguration
 
     // ================= mesh auto-fit =================
 
+    /// Fit every censored character's regions to their own model by itself,
+    /// for rules with AutoFit on. Fits live in memory only.
+    public bool AutoFitEveryone = true;
+
     public FitSource FitSource = FitSource.Auto;
 
     /// Bone boxes bound everything weighted to the bone, so they over-cover on
@@ -377,6 +381,11 @@ public class CensorRule
     /// Flip Offset.X for bones ending in "_r". Leave off when left and right
     /// are defined as separate rules.
     public bool MirrorRight = false;
+
+    /// Fitted to each character's model automatically while
+    /// Configuration.AutoFitEveryone is on. Bone A only, so not on capsules;
+    /// a player override still wins.
+    public bool AutoFit = true;
 
     /// 0 = ignore the vanilla bust slider. ~0.4 works well on chest rules.
     public float BustSensitivity = 0f;

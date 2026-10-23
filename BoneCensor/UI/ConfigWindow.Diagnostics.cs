@@ -292,6 +292,13 @@ internal sealed partial class ConfigWindow
         Heading("Auto-fit tuning");
         ImGui.TextDisabled("How \"Auto-fit from model\" in the Regions tab measures. The defaults suit most bodies.");
 
+        if (ImGui.Checkbox("Fit every character automatically", ref cfg.AutoFitEveryone)) Changed();
+        ImGui.SameLine();
+        Help("Fits the regions with \"Fit to each character\" on to every censored character's own model " +
+             "as they come into range, a couple at a time, and again when their outfit changes. The fits " +
+             "are kept in memory only. Off: every region uses its own Offset and Radius.");
+        ImGui.TextDisabled($"{autoFit.Fitted} fitted now, {autoFit.Running} measuring");
+
         var fs = (int)cfg.FitSource;
         if (ImGui.Combo("Fit source", ref fs, "Auto\0Bone bounding box\0Mesh vertices\0"))
         {

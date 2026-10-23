@@ -75,7 +75,8 @@ internal static unsafe class MeshExtents
     /// (framework) thread, then parses models and measures on a worker so the
     /// first fit doesn't stall a frame. Model space here is the draw object's
     /// own space: unrotated and unscaled, the space the .mdl data is in.
-    public static Task<FitResult> FitAsync(ICharacter chr, CensorRule rule, Configuration cfg)
+    /// `log` off keeps the automatic fits of every character out of the log.
+    public static Task<FitResult> FitAsync(ICharacter chr, CensorRule rule, Configuration cfg, bool log = true)
     {
         var res = new FitResult { Note = string.Empty, Detail = string.Empty, Source = "none" };
 
@@ -113,7 +114,7 @@ internal static unsafe class MeshExtents
         var worldPerModel = 1f / MathF.Max(dirModelRaw.Length(), 1e-4f);
         var lateralWorldPerModel = MathF.Max(drawXf.Scale.X, MathF.Max(drawXf.Scale.Y, drawXf.Scale.Z));
 
-        var paths = ModelPaths(chr);
+        var paths = ModelPaths(chr, log);
         if (paths.Count == 0)
         {
             res.Note = "character has no loaded models";
@@ -130,7 +131,7 @@ internal static unsafe class MeshExtents
 
         return Task.Run(() =>
         {
-            var geoms = GeometryFor(paths);
+            var geoms = GeometryFor(paths, log);
             if (geoms.Count == 0)
             {
                 res.Note = "no model geometry could be read (see /xllog)";
@@ -190,6 +191,7 @@ internal static unsafe class MeshExtents
             res.Note = $"reach {reachRaw * 100f:F1} cm, radius {radius * radScale * 100f:F1} cm " +
                        $"(from {res.Source})";
 
+            if (!log) return res;
             Svc.Log.Information($"[BoneCensor] Fit '{ruleName}' on {boneName}: {res.Note}");
             Svc.Log.Information($"[BoneCensor]   {res.Detail}");
             Svc.Log.Information($"[BoneCensor]   local offset ({local.X:F3}, {local.Y:F3}, {local.Z:F3}), " +
@@ -368,7 +370,9 @@ internal static unsafe class MeshExtents
     // =====================================================================
 
     /// Framework thread only: walks the live draw object.
-    private static List<string> ModelPaths(ICharacter chr)
+    /// The models a character has loaded right now. Their paths change when
+    /// the outfit does, so they also tell AutoFit when to measure again.
+    internal static List<string> ModelPaths(ICharacter chr, bool log = true)
     {
         var result = new List<string>(8);
 
@@ -378,13 +382,13 @@ internal static unsafe class MeshExtents
         var draw = go->DrawObject;
         if (draw == null)
         {
-            Svc.Log.Warning("[BoneCensor] Fit: character has no draw object.");
+            if (log) Svc.Log.Warning("[BoneCensor] Fit: character has no draw object.");
             return result;
         }
 
         if (draw->Object.GetObjectType() != ObjectType.CharacterBase)
         {
-            Svc.Log.Warning("[BoneCensor] Fit: draw object is not a CharacterBase.");
+            if (log) Svc.Log.Warning("[BoneCensor] Fit: draw object is not a CharacterBase.");
             return result;
         }
 
@@ -406,7 +410,7 @@ internal static unsafe class MeshExtents
         return result;
     }
 
-    private static List<(string Path, MdlGeometry Geo)> GeometryFor(List<string> paths)
+    private static List<(string Path, MdlGeometry Geo)> GeometryFor(List<string> paths, bool log)
     {
         var result = new List<(string, MdlGeometry)>(paths.Count);
         var failed = 0;
@@ -418,7 +422,7 @@ internal static unsafe class MeshExtents
             else failed++;
         }
 
-        Svc.Log.Information($"[BoneCensor] Fit: {result.Count} models usable, {failed} failed.");
+        if (log) Svc.Log.Information($"[BoneCensor] Fit: {result.Count} models usable, {failed} failed.");
         return result;
     }
 

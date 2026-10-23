@@ -13,6 +13,7 @@ internal sealed class CensorRenderer
     private readonly Configuration cfg;
     private readonly Occlusion occlusion;
     private readonly MeshCover meshCover;
+    private readonly AutoFit autoFit;
     private readonly EffectPainter painter;
     private readonly List<Vector2> coverScratch = new(32);
     private readonly List<Blob> blobs = new(16);
@@ -28,12 +29,13 @@ internal sealed class CensorRenderer
     /// Why censoring is enabled but drawing nothing right now, or empty.
     public string Paused { get; private set; } = string.Empty;
 
-    public CensorRenderer(Configuration cfg, Occlusion occlusion, MeshCover meshCover, EffectPainter painter,
-                          FrameCost cost)
+    public CensorRenderer(Configuration cfg, Occlusion occlusion, MeshCover meshCover, AutoFit autoFit,
+                          EffectPainter painter, FrameCost cost)
     {
         this.cfg = cfg;
         this.occlusion = occlusion;
         this.meshCover = meshCover;
+        this.autoFit = autoFit;
         this.painter = painter;
         this.cost = cost;
     }
@@ -75,6 +77,7 @@ internal sealed class CensorRenderer
         copies.BeginFrame(me);
         occlusion.BeginFrame();                                   // occlusion hook 1
         meshCover.BeginFrame();
+        autoFit.BeginFrame();
 
         var useCover = cfg.MeshCover != MeshCoverMode.Off || cfg.SkipClothedRegions;
         var useMesh = useCover || anyAnchors;
@@ -145,6 +148,11 @@ internal sealed class CensorRenderer
 
                 var rr = RulePlacement.Resolve(rule, traits, who);
                 if (!rr.Enabled) continue;
+
+                // Their own fit, once measured, in place of the rule's offset
+                // and radius, the same as pressing Auto-fit with them targeted.
+                if (autoFit.Applies(rule, rr) && autoFit.TryGet(chr, rule, rr, out var fitOff, out var fitRad))
+                    rr = rr with { Space = OffsetSpace.BoneLocal, Offset = fitOff, Radius = fitRad };
 
                 var bustBoost = RulePlacement.BustBoost(rule, traits);
                 var scaleA    = RulePlacement.OffsetScale(rule, rr.Space, a, bustBoost);

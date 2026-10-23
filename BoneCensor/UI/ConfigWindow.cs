@@ -20,6 +20,7 @@ internal sealed partial class ConfigWindow : Window
     private Profile? editing;
     private readonly Occlusion occlusion;
     private readonly MeshCover meshCover;
+    private readonly AutoFit autoFit;
     private readonly EffectPainter painter;
     private readonly CensorRenderer renderer;
     private readonly FrameCost cost;
@@ -73,13 +74,14 @@ internal sealed partial class ConfigWindow : Window
         ("Blacklist (everyone but names below)", TargetFilter.Blacklist),
     };
 
-    public ConfigWindow(Configuration cfg, Occlusion occlusion, MeshCover meshCover, EffectPainter painter,
+    public ConfigWindow(Configuration cfg, Occlusion occlusion, MeshCover meshCover, AutoFit autoFit, EffectPainter painter,
                         FrameCost cost, CensorRenderer renderer, LiveControl live)
         : base("BoneCensor###bonecensor")
     {
         own = this.cfg = cfg;
         this.occlusion = occlusion;
         this.meshCover = meshCover;
+        this.autoFit = autoFit;
         this.painter = painter;
         this.cost = cost;
         this.renderer = renderer;
