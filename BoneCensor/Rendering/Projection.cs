@@ -22,6 +22,9 @@ internal static unsafe class Projection
     private static Vector2 size;
     private static Vector2 viewportPos;
 
+    // The frustum's left, right, bottom and top planes, normalised, facing in.
+    private static readonly Vector4[] sides = new Vector4[4];
+
     /// Once per frame, before anything projects.
     public static void BeginFrame()
     {
@@ -33,6 +36,35 @@ internal static unsafe class Projection
         viewProj = control->ViewProjectionMatrix;
         size = new Vector2(device->Width, device->Height);
         viewportPos = ImGuiHelpers.MainViewport.Pos;
+
+        // Row vectors: clip = (world, 1) * viewProj, so clip.x is the dot
+        // with the first column, and so on (Gribb & Hartmann).
+        var m = viewProj;
+        var cx = new Vector4(m.M11, m.M21, m.M31, m.M41);
+        var cy = new Vector4(m.M12, m.M22, m.M32, m.M42);
+        var cw = new Vector4(m.M14, m.M24, m.M34, m.M44);
+        sides[0] = cw + cx;
+        sides[1] = cw - cx;
+        sides[2] = cw + cy;
+        sides[3] = cw - cy;
+        for (var i = 0; i < sides.Length; i++)
+        {
+            var len = new Vector3(sides[i].X, sides[i].Y, sides[i].Z).Length();
+            if (len > 1e-8f) sides[i] /= len;
+        }
+    }
+
+    /// False when the sphere lies wholly outside the view to one side. Such
+    /// a sphere can still sit in front of the camera, beside the lens, and
+    /// project to a circle hundreds of thousands of pixels wide that reaches
+    /// back over the whole screen.
+    public static bool InView(Vector3 centre, float radius)
+    {
+        if (!valid) return false;
+        foreach (var p in sides)
+            if (p.X * centre.X + p.Y * centre.Y + p.Z * centre.Z + p.W < -radius)
+                return false;
+        return true;
     }
 
     public static bool WorldToScreen(Vector3 world, out Vector2 screen, out float depth)

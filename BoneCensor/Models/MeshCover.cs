@@ -474,6 +474,12 @@ internal sealed unsafe class MeshCover
 
         var mid = sum / n;
 
+        // Wholly outside the view, beside the lens, the enclosing circle of
+        // the projected points can still reach over the whole screen.
+        var reach = 0f;
+        for (var i = 0; i < n; i++) reach = MathF.Max(reach, Vector3.DistanceSquared(world[i], mid));
+        if (!Projection.InView(mid, MathF.Sqrt(reach) + padMetres)) return false;
+
         // Any vertex at or behind the camera plane makes the outline unbounded;
         // let the caller fall back to the sphere instead of covering the screen.
         for (var i = 0; i < n; i++)

@@ -5,6 +5,7 @@ using Dalamud.Bindings.ImGui;                 // older API: using ImGuiNET;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Enums;
 using Dalamud.Game.ClientState.Objects.Types;
+using Dalamud.Interface.Utility;
 
 namespace BoneCensor;
 
@@ -20,11 +21,14 @@ internal sealed class CensorRenderer
     private readonly Dictionary<string, BoneXf> bones = new(256, StringComparer.Ordinal);
     private readonly FrameCost cost;
     private readonly PlayerCopies copies = new();
-    private readonly List<(ICharacter Chr, ICharacter? Player, CharacterTraits Traits, float Dist)> targets = new(64);
+    private readonly List<(ICharacter Chr, ICharacter? Player, CharacterTraits Traits, float Depth)> targets = new(64);
     private int budget;
 
     // Set when the region cap stopped a character's regions partway.
     private bool cutShort;
+
+    // Last time each region was reported as covering most of the screen.
+    private readonly Dictionary<(ulong, Guid), long> hugeLogged = new();
 
     /// Why censoring is enabled but drawing nothing right now, or empty.
     public string Paused { get; private set; } = string.Empty;
@@ -82,10 +86,11 @@ internal sealed class CensorRenderer
         var useCover = cfg.MeshCover != MeshCoverMode.Off || cfg.SkipClothedRegions;
         var useMesh = useCover || anyAnchors;
 
-        // Everyone to censor, nearest first: if the cap runs out, it runs
-        // out on the far ones, whose cover is small on screen. In object
-        // table order a character right by the camera could get the
-        // whole-body cover and blur most of the screen.
+        // Everyone to censor, nearest the camera first: if the cap runs out,
+        // it runs out on the far ones, whose cover is small on screen.
+        // Otherwise a character right by the camera could get the whole-body
+        // cover and blur most of the screen. Nearest the camera, not you:
+        // the camera can sit well back from you, by other characters.
         targets.Clear();
         foreach (var obj in Svc.Objects)
         {
@@ -100,13 +105,15 @@ internal sealed class CensorRenderer
             var traits = CharacterTraits.Read(chr);
             if (!traits.Passes(cfg)) continue;
 
-            var dist = Vector3.DistanceSquared(chr.Position, me.Position);
-            if (dist > cfg.MaxDistance * cfg.MaxDistance) continue;
+            if (Vector3.DistanceSquared(chr.Position, me.Position) > cfg.MaxDistance * cfg.MaxDistance)
+                continue;
 
-            targets.Add((chr, player, traits, dist));
+            // Depth from the camera; behind it goes last, it's not on screen.
+            Projection.WorldToScreen(chr.Position + new Vector3(0, 0.9f, 0), out _, out var depth);
+            targets.Add((chr, player, traits, depth > 0f ? depth : float.MaxValue));
         }
 
-        targets.Sort((x, y) => x.Dist.CompareTo(y.Dist));
+        targets.Sort((x, y) => x.Depth.CompareTo(y.Depth));
 
         foreach (var (chr, player, traits, _) in targets)
         {
@@ -222,6 +229,7 @@ internal sealed class CensorRenderer
                         else AddSphere(pa, radius, rule.Shape);
                     }
 
+                    ReportHuge(chr, rule, drewMesh, pa, radius, pb != null);
                     Paint(dl, chr, rule, frame, pa, traits, cover?.Exposure ?? Exposure.Unknown);
                 }
 
@@ -285,9 +293,10 @@ internal sealed class CensorRenderer
     /// the camera basis: probe three orthogonal world axes and take the largest
     /// projected offset. Conservative (never under-covers) and cheap enough.
     ///
-    /// Only "behind the camera" rejects. A centre just off-screen still yields
-    /// a usable position, and the part of the circle that pokes into the
-    /// viewport has to be covered; ImGui clips the rest.
+    /// A centre just off-screen still yields a usable position, and the part
+    /// of the circle that pokes into the viewport has to be covered; ImGui
+    /// clips the rest. A sphere wholly outside the view is skipped: beside
+    /// the lens, the probes can blow it up to a circle over the whole screen.
     ///
     /// A sphere that reaches the camera plane has no bounded projection (the
     /// camera is clipping into the body), so it is skipped rather than drawn
@@ -297,6 +306,7 @@ internal sealed class CensorRenderer
         px = 0f;
         if (!Projection.WorldToScreen(world, out center, out var depth)) return false;
         if (depth - radius < Projection.MinDepth) return false;
+        if (!Projection.InView(world, radius)) return false;
 
         Span<Vector3> axes = stackalloc Vector3[3]
         {
@@ -395,6 +405,51 @@ internal sealed class CensorRenderer
         budget--;
     }
 
+    /// Logs a region about to be painted over a quarter of the screen or
+    /// more, with where each of its pieces came from, at most once a second
+    /// per region. A region that size is almost always a projection gone wrong.
+    private void ReportHuge(ICharacter chr, CensorRule? rule, bool drewMesh, Vector3 at, float radius, bool capsule)
+    {
+        var vpPos = ImGuiHelpers.MainViewport.Pos;
+        var vp = ImGuiHelpers.MainViewport.Size;
+        var huge = false;
+        foreach (var bl in blobs)
+        {
+            var on = Vector2.Max(Vector2.Min(bl.Max, vpPos + vp) - Vector2.Max(bl.Min, vpPos), Vector2.Zero);
+            huge |= on.X * on.Y >= 0.25f * vp.X * vp.Y;
+        }
+
+        if (!huge) return;
+
+        var key = (chr.GameObjectId, rule?.Id ?? Guid.Empty);
+        var now = Environment.TickCount64;
+        if (hugeLogged.TryGetValue(key, out var last) && now - last < 1000) return;
+        if (hugeLogged.Count > 256) hugeLogged.Clear();
+        hugeLogged[key] = now;
+
+        // Blob 0 is the mesh cover's when it drew; the rest are the sphere's
+        // or the capsule's samples, or the whole-body box.
+        string Source(int i) => rule == null ? "body box" : drewMesh && i == 0 ? "mesh cover" : capsule ? "capsule" : "sphere";
+
+        var sb = new System.Text.StringBuilder();
+        sb.Append($"[BoneCensor] Huge region: {(rule == null ? "whole-body cover" : $"'{rule.Name}'")} on " +
+                  $"{chr.GameObjectId:X} ({NameCache.Name(chr)}), screen {vp.X:F0}x{vp.Y:F0}; ");
+        Projection.WorldToScreen(at, out var atScreen, out var depth);
+        sb.Append($"centre {at:F2} at depth {depth:F2} m (screen {atScreen:F0}), radius {radius:F3} m; pieces:");
+        for (var i = 0; i < blobs.Count; i++)
+            sb.Append($" [{Source(i)} {blobs[i].Centre:F0} half {blobs[i].Half:F0}]");
+
+        if (drewMesh && coverScratch.Count > 0)
+        {
+            var lo = new Vector2(float.MaxValue);
+            var hi = new Vector2(float.MinValue);
+            foreach (var p in coverScratch) { lo = Vector2.Min(lo, p); hi = Vector2.Max(hi, p); }
+            sb.Append($"; mesh cover {coverScratch.Count} points spanning {lo:F0} to {hi:F0}");
+        }
+
+        Svc.Log.Warning(sb.ToString());
+    }
+
     /// Covers a character the region cap left out, or left partly done.
     /// Doesn't count against the cap, so it's drawn however full that is,
     /// and ignores occlusion: nothing was checked for it.
@@ -411,6 +466,7 @@ internal sealed class CensorRenderer
 
         blobs.Clear();
         blobs.Add(new Blob(c - new Vector2(r * 0.55f, r), c + new Vector2(r * 0.55f, r), r * 0.3f));
+        ReportHuge(chr, null, false, centre, 0.9f, false);
         cost.Blobs += blobs.Count;
         painter.Paint(dl, blobs, new PaintTarget(c, r * 0.55f, 0f, (int)chr.GameObjectId), effects);
         return true;
