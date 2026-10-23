@@ -322,7 +322,8 @@ internal sealed partial class ConfigWindow
         ImGui.SameLine();
         Help("Measures every censored character's own model and fits this region to it by itself, the " +
              "same as Auto-fit from model with them targeted. Offset gives the direction to measure in, " +
-             "and the fit replaces how far out the region sits and its radius. Until a character is " +
+             "and the fit replaces how far out the region sits. Its radius stays within a quarter of Radius " +
+             "above, larger or smaller, so Radius still sets the size. Until a character is " +
              "measured, or if they can't be, Offset and Radius above are used. A player override still " +
              "wins, and the fits aren't saved. Not for capsules (with a Bone B), since it measures Bone A " +
              "only. Tools > Debug can turn it off for every rule.");

@@ -33,6 +33,10 @@ internal static unsafe class MeshExtents
         public string Source;
         public string Note;
         public string Detail;
+
+        /// Failed only because the character hasn't finished loading; worth
+        /// measuring again later. Other failures come out the same every time.
+        public bool Loading;
     }
 
     public static int CacheCount { get { lock (cacheLock) return cache.Count; } }
@@ -84,6 +88,7 @@ internal static unsafe class MeshExtents
         if (!SkeletonReader.TryGetBones(chr.Address, bones, out var drawXf))
         {
             res.Note = "skeleton not readable";
+            res.Loading = true;
             return Task.FromResult(res);
         }
 
@@ -114,10 +119,11 @@ internal static unsafe class MeshExtents
         var worldPerModel = 1f / MathF.Max(dirModelRaw.Length(), 1e-4f);
         var lateralWorldPerModel = MathF.Max(drawXf.Scale.X, MathF.Max(drawXf.Scale.Y, drawXf.Scale.Z));
 
-        var paths = ModelPaths(chr, log);
+        var paths = ModelPaths(chr, log, withHair: false);
         if (paths.Count == 0)
         {
             res.Note = "character has no loaded models";
+            res.Loading = true;
             return Task.FromResult(res);
         }
 
@@ -135,6 +141,7 @@ internal static unsafe class MeshExtents
             if (geoms.Count == 0)
             {
                 res.Note = "no model geometry could be read (see /xllog)";
+                res.Loading = true;
                 return res;
             }
 
@@ -169,7 +176,9 @@ internal static unsafe class MeshExtents
             reach *= worldPerModel;
             radius *= lateralWorldPerModel;
 
-            if (reach is < 0.003f or > 0.6f)
+            // A loose outfit piece weighted to the bone can sit half a metre
+            // out; drawn there the region floats well clear of the body.
+            if (reach is < 0.003f or > 0.35f)
             {
                 res.Note = $"measured reach {reach * 100f:F1} cm is out of range - rejected";
                 return res;
@@ -378,9 +387,15 @@ internal static unsafe class MeshExtents
     // =====================================================================
 
     /// Framework thread only: walks the live draw object.
+    /// Human model slot holding the hair (Penumbra's HumanSlot order).
+    private const int HairSlot = 10;
+
     /// The models a character has loaded right now. Their paths change when
     /// the outfit does, so they also tell AutoFit when to measure again.
-    internal static List<string> ModelPaths(ICharacter chr, bool log = true)
+    /// `withHair` off leaves the hair out: hanging in front of a chest it
+    /// would be measured as the body's surface and push the region out.
+    /// Synced players' files have hashed names, so it goes by slot too.
+    internal static List<string> ModelPaths(ICharacter chr, bool log = true, bool withHair = true)
     {
         var result = new List<string>(8);
 
@@ -401,9 +416,12 @@ internal static unsafe class MeshExtents
         }
 
         var cb = (CharacterBase*)draw;
+        var human = cb->GetModelType() == CharacterBase.ModelType.Human;
 
         for (var i = 0; i < cb->SlotCount; i++)
         {
+            if (!withHair && human && i == HairSlot) continue;
+
             // Older FFXIVClientStructs: cb->ModelsSpan[i].Value
             var model = cb->Models[i];
             if (model == null) continue;
@@ -412,7 +430,9 @@ internal static unsafe class MeshExtents
             if (handle == null) continue;
 
             var path = handle->ResourceHandle.FileName.ToString();
-            if (!string.IsNullOrWhiteSpace(path)) result.Add(path);
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            if (!withHair && path.EndsWith("_hir.mdl", StringComparison.OrdinalIgnoreCase)) continue;
+            result.Add(path);
         }
 
         return result;

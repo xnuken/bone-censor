@@ -24,14 +24,21 @@ internal sealed class AutoFit
     /// Characters not drawn for this long are forgotten.
     private const long ForgetMs = 60_000;
 
-    /// A fit that didn't work is tried again after this long, in case the
-    /// character was still loading.
+    /// A fit that failed because the character was still loading is tried
+    /// again after this long.
     private const long RetryMs = 15_000;
+
+    /// How far a fit may take the radius from the rule's own. The fit
+    /// measures all the skin weighted to the bone, which on vanilla chests is
+    /// most of the breast, while the rule's radius is the spot it was tuned
+    /// to cover, and already follows the bone's scale and the bust slider.
+    private const float MinRadius = 0.75f, MaxRadius = 1.25f;
 
     private sealed class Fit
     {
         public int Stamp;
         public long DoneAt;
+        public bool Retry;
         public Task<MeshExtents.FitResult>? Task;
         public bool Ok;
         public Vector3 Offset;
@@ -41,7 +48,7 @@ internal sealed class AutoFit
     private sealed class Character
     {
         public string Outfit = string.Empty;
-        public long CheckedAt = long.MinValue;
+        public long CheckedAt;
         public long SeenAt;
         public readonly Dictionary<Guid, Fit> Fits = new();
     }
@@ -104,7 +111,8 @@ internal sealed class AutoFit
             characters[chr.GameObjectId] = c = new Character();
         c.SeenAt = now;
 
-        if (now - c.CheckedAt > OutfitCheckMs)
+        // First sight (never checked) or due again.
+        if (c.CheckedAt == 0 || now - c.CheckedAt > OutfitCheckMs)
         {
             c.CheckedAt = now;
             var outfit = string.Join('|', MeshExtents.ModelPaths(chr, log: false));
@@ -120,7 +128,7 @@ internal sealed class AutoFit
 
         var stamp = Stamp(rule, rr);
         if (!c.Fits.TryGetValue(rule.Id, out var fit) || fit.Stamp != stamp ||
-            (!fit.Ok && fit.Task == null && now - fit.DoneAt > RetryMs))
+            (fit.Retry && fit.Task == null && now - fit.DoneAt > RetryMs))
         {
             if (running.Count >= MaxRunning) return false;
             c.Fits[rule.Id] = fit = Start(chr, rule, stamp);
@@ -132,20 +140,26 @@ internal sealed class AutoFit
             fit.Task = null;
             fit.DoneAt = now;
 
-            if (task.IsCompletedSuccessfully && task.Result.Ok)
+            if (task.IsCompletedSuccessfully)
             {
-                fit.Ok = true;
-                fit.Offset = task.Result.LocalOffset;
-                fit.Radius = task.Result.Radius;
+                var r = task.Result;
+                fit.Ok = r.Ok;
+                fit.Retry = !r.Ok && r.Loading;
+                fit.Offset = r.LocalOffset;
+                fit.Radius = r.Radius;
+                Svc.Log.Debug($"[BoneCensor] Fitted '{rule.Name}' to {NameCache.Name(chr)}: " +
+                              (r.Ok ? $"{r.Note}, local offset {r.LocalOffset:F3}" : $"not used: {r.Note}") +
+                              (r.Detail.Length > 0 ? $" ({r.Detail})" : string.Empty));
             }
             else if (task.IsFaulted)
             {
+                fit.Retry = true;
                 Svc.Log.Debug(task.Exception!, $"[BoneCensor] Automatic fit of '{rule.Name}' failed");
             }
         }
 
         offset = fit.Offset;
-        radius = fit.Radius;
+        radius = Math.Clamp(fit.Radius, rr.Radius * MinRadius, rr.Radius * MaxRadius);
         return fit.Ok;
     }
 
