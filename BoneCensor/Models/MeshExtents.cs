@@ -175,6 +175,14 @@ internal static unsafe class MeshExtents
                 return res;
             }
 
+            // A box around a big bone can measure as half the body; drawn
+            // with every character, that's a blur over most of the screen.
+            if (radius is < 0.005f or > 0.4f)
+            {
+                res.Note = $"measured radius {radius * 100f:F1} cm is out of range - rejected";
+                return res;
+            }
+
             radius *= MathF.Max(cfg.FitPadding, 1f);
             var reachRaw = reach;
 

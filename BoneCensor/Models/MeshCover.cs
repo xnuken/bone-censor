@@ -451,20 +451,28 @@ internal sealed unsafe class MeshCover
 
         var sum = Vector3.Zero;
         var n = 0;
+        var posed = 0;
         Span<Vector3> world = c.Local.Length <= 64 ? stackalloc Vector3[c.Local.Length] : new Vector3[c.Local.Length];
 
+        // Each point on its own: one posed far off (a bone posed oddly, or
+        // scaled by Customize+) barely moves the average, but the screen
+        // circle has to reach it, and it can stretch over the whole screen,
+        // flickering as the point passes behind the camera.
+        var maxSq = maxDeviation * maxDeviation;
         for (var i = 0; i < c.Local.Length; i++)
         {
             if (!live.TryGetValue(c.Bones[i], out var b)) continue;
+            posed++;
             var w = b.Pos + Vector3.Transform(c.Local[i] * b.Scale, b.Rot);
+            if (!(Vector3.DistanceSquared(w, expect) <= maxSq)) continue;    // also drops NaN
             world[n++] = w;
             sum += w;
         }
 
-        if (n == 0) return false;
+        // Most of it far from the region: the bind pose doesn't match.
+        if (n == 0 || n * 2 < posed) return false;
 
         var mid = sum / n;
-        if (Vector3.Distance(mid, expect) > maxDeviation) return false;
 
         // Any vertex at or behind the camera plane makes the outline unbounded;
         // let the caller fall back to the sphere instead of covering the screen.
