@@ -64,9 +64,10 @@ internal sealed partial class ConfigWindow
 
             if (ImGui.Checkbox("Cover characters past the cap", ref own.CoverPastCap)) Changed();
             ImGui.SameLine();
-            Help("When the cap is reached, characters it left out (or only partly drew) get one plain " +
-                 "blur over their whole body instead of their regions. It doesn't count against the cap " +
-                 "and costs one blur per character. Off: they're left uncensored until there's room.");
+            Help("When the cap is reached, characters it left out (or only partly drew) get one cover " +
+                 "over their whole body instead of their regions, in the look of their first region. " +
+                 "The nearest characters are drawn first, so it falls on the furthest. It doesn't count " +
+                 "against the cap. Off: they're left uncensored until there's room.");
         }
 
         MoreInAdvanced();
@@ -77,7 +78,7 @@ internal sealed partial class ConfigWindow
             Changed();
         ImGui.SameLine();
         Help("While a character's skeleton can't be read, for example as they load in, their whole " +
-             "body is covered with the default style. Off: they're left uncensored until it can be read.");
+             "body is covered in the look of their first region. Off: they're left uncensored until it can be read.");
         if (ImGui.Checkbox("Disable during cutscenes", ref cfg.DisableInCutscene)) Changed();
         ImGui.SameLine();
         Help("Nothing is censored while a cutscene plays.");

@@ -19,14 +19,11 @@ internal sealed class CensorRenderer
     private readonly Dictionary<string, BoneXf> bones = new(256, StringComparer.Ordinal);
     private readonly FrameCost cost;
     private readonly PlayerCopies copies = new();
+    private readonly List<(ICharacter Chr, ICharacter? Player, CharacterTraits Traits, float Dist)> targets = new(64);
     private int budget;
 
     // Set when the region cap stopped a character's regions partway.
     private bool cutShort;
-
-    /// What characters past the region cap get: one plain blur over the
-    /// body, a single pass each, so the cap still bounds the cost.
-    private static readonly List<CensorEffect> CapCoverEffects = new() { new CensorEffect { BlurStrength = 8f } };
 
     /// Why censoring is enabled but drawing nothing right now, or empty.
     public string Paused { get; private set; } = string.Empty;
@@ -82,15 +79,13 @@ internal sealed class CensorRenderer
         var useCover = cfg.MeshCover != MeshCoverMode.Off || cfg.SkipClothedRegions;
         var useMesh = useCover || anyAnchors;
 
+        // Everyone to censor, nearest first: if the cap runs out, it runs
+        // out on the far ones, whose cover is small on screen. In object
+        // table order a character right by the camera could get the
+        // whole-body cover and blur most of the screen.
+        targets.Clear();
         foreach (var obj in Svc.Objects)
         {
-            var pastCap = budget <= 0;
-            if (pastCap)
-            {
-                cost.BudgetHit = true;
-                if (!cfg.CoverPastCap) break;
-            }
-
             if (obj is not ICharacter chr) continue;
             if (chr.ObjectKind is not (ObjectKind.Pc or ObjectKind.BattleNpc
                                        or ObjectKind.EventNpc or ObjectKind.Cutscene)) continue;
@@ -102,25 +97,37 @@ internal sealed class CensorRenderer
             var traits = CharacterTraits.Read(chr);
             if (!traits.Passes(cfg)) continue;
 
-            if (Vector3.DistanceSquared(chr.Position, me.Position) > cfg.MaxDistance * cfg.MaxDistance)
-                continue;
+            var dist = Vector3.DistanceSquared(chr.Position, me.Position);
+            if (dist > cfg.MaxDistance * cfg.MaxDistance) continue;
 
-            if (pastCap)
+            targets.Add((chr, player, traits, dist));
+        }
+
+        targets.Sort((x, y) => x.Dist.CompareTo(y.Dist));
+
+        foreach (var (chr, player, traits, _) in targets)
+        {
+            var who = anyPlayerOverrides ? NameCache.Key(player ?? chr) : null;
+
+            if (budget <= 0)
             {
-                DrawCapCover(dl, chr);
+                cost.BudgetHit = true;
+                if (!cfg.CoverPastCap) break;
+
+                // Someone with every region turned off for them has nothing to cover.
+                if (CoverFor(traits, who) is { } capLook) DrawCapCover(dl, chr, capLook);
                 continue;
             }
 
             if (!SkeletonReader.TryGetBones(chr.Address, bones))
             {
-                if (cfg.FailSafeFullBody) DrawFallback(dl, chr);
+                if (cfg.FailSafeFullBody && CoverFor(traits, who) is { } safeLook) DrawFallback(dl, chr, safeLook);
                 continue;
             }
 
             cost.Characters++;
             var yawFwd = new Vector3(MathF.Sin(chr.Rotation), 0f, MathF.Cos(chr.Rotation));
             var frame  = BodyFrame.Build(bones, yawFwd);
-            var who    = anyPlayerOverrides ? NameCache.Key(player ?? chr) : null;
             var actor  = useMesh ? meshCover.Actor(chr) : null;
             cutShort = false;
 
@@ -238,8 +245,18 @@ internal sealed class CensorRenderer
             }
 
             // Some of this character's regions didn't fit under the cap.
-            if (cutShort && cfg.CoverPastCap) DrawCapCover(dl, chr);
+            if (cutShort && cfg.CoverPastCap && CoverFor(traits, who) is { } cutLook) DrawCapCover(dl, chr, cutLook);
         }
+    }
+
+    /// The look of the first region that's on for this character, after
+    /// player overrides, for covering their whole body; null when none is.
+    private List<CensorEffect>? CoverFor(in CharacterTraits traits, string? who)
+    {
+        foreach (var rule in cfg.Rules)
+            if (rule.Enabled && RulePlacement.Resolve(rule, traits, who).Enabled)
+                return cfg.EffectsFor(rule);
+        return null;
     }
 
     private bool ShouldCensor(ICharacter chr, ulong myId)
@@ -362,10 +379,10 @@ internal sealed class CensorRenderer
         painter.Paint(dl, blobs, target, cfg.EffectsFor(rule));
     }
 
-    private void DrawFallback(ImDrawListPtr dl, ICharacter chr)
+    private void DrawFallback(ImDrawListPtr dl, ICharacter chr, List<CensorEffect> look)
     {
         // Skeleton unreadable -> cover a generous body-sized box.
-        if (!BodyBox(dl, chr, cfg.DefaultEffects)) return;
+        if (!BodyBox(dl, chr, look)) return;
         cost.Regions++;
         budget--;
     }
@@ -373,9 +390,9 @@ internal sealed class CensorRenderer
     /// Covers a character the region cap left out, or left partly done.
     /// Doesn't count against the cap, so it's drawn however full that is,
     /// and ignores occlusion: nothing was checked for it.
-    private void DrawCapCover(ImDrawListPtr dl, ICharacter chr)
+    private void DrawCapCover(ImDrawListPtr dl, ICharacter chr, List<CensorEffect> look)
     {
-        if (BodyBox(dl, chr, CapCoverEffects)) cost.CapCovers++;
+        if (BodyBox(dl, chr, look)) cost.CapCovers++;
     }
 
     /// A generous body-sized box over the character, from its position alone.
