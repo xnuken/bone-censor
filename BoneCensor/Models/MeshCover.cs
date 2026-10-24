@@ -39,6 +39,11 @@ internal sealed class RegionCover
     public Vector3[] Local = Array.Empty<Vector3>();
     public Exposure Exposure;
     public SurfaceProbe.Tally Rays;
+
+    /// How much of what's under the region is skin, 0-100; -1 when it can't
+    /// be trusted. See SurfaceProbe.SkinPercent.
+    public int SkinPercent = -1;
+
     public string Note = string.Empty;
 }
 
@@ -640,15 +645,13 @@ internal sealed unsafe class MeshCover
             }
         }
 
-        // Clothed only when there is no doubt at all; anything else censors.
-        // Clothed only when there is no doubt: every body piece decoded with
-        // known visibility, nothing unclassified was hit, at least 80% of the
-        // rays met opaque cloth, and skin was hit no more than the tolerance.
-        // Bare skin right at a hem catches a grazing ray or two, which is what
-        // the tolerance absorbs. Everything else censors.
+        // The rays are only trusted when every body piece decoded with known
+        // visibility; otherwise the region is neither clothed nor measured,
+        // and censors. See SurfaceProbe.Clothed for the rest.
         var r = cover.Rays;
-        var clothed = !loaded.BodySlotFailed && visibilityKnown && decoded > 0 && r.Unknown == 0 &&
-                      r.Cloth * 5 >= r.Total * 4 && r.Skin <= skinTolerance;
+        var trusted = !loaded.BodySlotFailed && visibilityKnown && decoded > 0;
+        var clothed = trusted && SurfaceProbe.Clothed(r, skinTolerance);
+        cover.SkinPercent = trusted ? SurfaceProbe.SkinPercent(r) : -1;
 
         cover.Exposure = clothed ? Exposure.Clothed
                        : r.Skin > 0 || skinPos.Count > 0 ? Exposure.Exposed
@@ -656,8 +659,9 @@ internal sealed unsafe class MeshCover
 
         PickSupportPoints(skinPos, skinBone, bind, cover);
 
-        cover.Note = $"{cover.Exposure.ToString().ToLowerInvariant()}: rays skin {r.Skin}, cloth {r.Cloth}, " +
-                     $"other {r.Unknown}, miss {r.Miss} of {r.Total}" +
+        cover.Note = $"{cover.Exposure.ToString().ToLowerInvariant()}" +
+                     (cover.SkinPercent >= 0 ? $", {cover.SkinPercent}% skin" : string.Empty) +
+                     $": rays skin {r.Skin}, cloth {r.Cloth}, other {r.Unknown}, miss {r.Miss} of {r.Total}" +
                      (visibilityKnown ? string.Empty : ", visibility unknown") +
                      (loaded.BodySlotFailed ? ", body slot undecoded" : string.Empty) +
                      $" - {cover.Local.Length} cover points";

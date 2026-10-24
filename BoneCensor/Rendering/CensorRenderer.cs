@@ -71,10 +71,12 @@ internal sealed class CensorRenderer
         // Only look up "Name@World" when someone has a player override.
         var anyPlayerOverrides = false;
         var anyAnchors = false;
+        var anySkinMin = false;
         foreach (var r in cfg.Rules)
         {
             anyPlayerOverrides |= r.Players.Count > 0;
             anyAnchors |= r.Enabled && r.Anchor != null;
+            anySkinMin |= r.Enabled && r.MinSkinPercent > 0;
         }
 
         // Background list: over the game, under every ImGui window.
@@ -86,7 +88,7 @@ internal sealed class CensorRenderer
         autoFit.BeginFrame();
         genitals.BeginFrame();
 
-        var useCover = cfg.MeshCover != MeshCoverMode.Off || cfg.SkipClothedRegions;
+        var useCover = cfg.MeshCover != MeshCoverMode.Off || cfg.SkipClothedRegions || anySkinMin;
         var useMesh = useCover || anyAnchors;
 
         // Everyone to censor, nearest the camera first: if the cap runs out,
@@ -208,7 +210,11 @@ internal sealed class CensorRenderer
                     ? meshCover.Region(actor, rule, regionCentre, regionRadius, nrm, a)
                     : null;
 
-                var clothed = cfg.SkipClothedRegions && cover?.Exposure == Exposure.Clothed;
+                // Too little skin showing for this rule. While that's unknown
+                // or still being measured, it's drawn.
+                var tooLittleSkin = rule.MinSkinPercent > 0 && cover is { SkinPercent: >= 0 } &&
+                                    cover.SkinPercent < rule.MinSkinPercent;
+                var clothed = (cfg.SkipClothedRegions && cover?.Exposure == Exposure.Clothed) || tooLittleSkin;
 
                 var visible = !clothed && occlusion.ShouldDraw(    // occlusion hook 2
                     chr.GameObjectId, rule.Id, pa, nrm, radius);
@@ -256,7 +262,9 @@ internal sealed class CensorRenderer
 
                         if (cfg.DebugShowReasonText)
                         {
-                            var reason = clothed ? "clothed" : occlusion.ReasonFor(chr.GameObjectId, rule.Id);
+                            var reason = tooLittleSkin ? $"skin {cover!.SkinPercent}% < {rule.MinSkinPercent}%"
+                                       : clothed ? "clothed"
+                                       : occlusion.ReasonFor(chr.GameObjectId, rule.Id);
                             if (cover != null && !clothed) reason += $" [{cover.Exposure.ToString().ToLowerInvariant()}]";
                             if (reason.Length > 0)
                                 dl.AddText(sv + new Vector2(9f, -7f),

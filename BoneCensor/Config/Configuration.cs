@@ -423,6 +423,11 @@ public class CensorRule
     /// Draw this region only on characters who have this. See Genitals.
     public GenitalFilter OnlyIf = GenitalFilter.Any;
 
+    /// Draw this region only when at least this percentage of what's under
+    /// it is skin, measured from the equipped models. 0 = always. Until
+    /// that's known, it's drawn.
+    public int MinSkinPercent = 0;
+
     /// Legacy (v2), only read by Migrate.
     public CensorMode Mode = CensorMode.Blur;
 

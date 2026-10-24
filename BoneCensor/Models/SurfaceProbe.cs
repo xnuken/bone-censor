@@ -14,7 +14,29 @@ internal static class SurfaceProbe
 
     public readonly record struct Tri(Vector3 A, Vector3 B, Vector3 C, Kind Kind);
 
-    public struct Tally { public int Skin, Cloth, Unknown, Miss; public int Total => Skin + Cloth + Unknown + Miss; }
+    public struct Tally
+    {
+        public int Skin, Cloth, Unknown, Miss;
+        public int Total => Skin + Cloth + Unknown + Miss;
+
+        /// Rays that met the body. A miss went past its edge or between the
+        /// legs, and says nothing about what covers it.
+        public int Hits => Total - Miss;
+    }
+
+    /// Of the rays that met the body, the percentage that didn't meet cloth,
+    /// rounded up; anything unclassified counts as skin. -1 when fewer than
+    /// half met it, too few to judge.
+    public static int SkinPercent(in Tally t)
+        => t.Hits == 0 || t.Hits * 2 < t.Total ? -1 : ((t.Skin + t.Unknown) * 100 + t.Hits - 1) / t.Hits;
+
+    /// Only cloth: at least half the rays met the body, at least 80% of those
+    /// met opaque cloth, nothing unclassified, and skin no more than the
+    /// tolerance. Bare skin right at a hem catches a grazing ray or two,
+    /// which is what the tolerance absorbs.
+    public static bool Clothed(in Tally t, int skinTolerance)
+        => t.Hits > 0 && t.Hits * 2 >= t.Total && t.Unknown == 0 &&
+           t.Cloth * 5 >= t.Hits * 4 && t.Skin <= skinTolerance;
 
     /// Rays start this far outside the surface, past any cloth thickness.
     private const float Standoff = 0.25f;

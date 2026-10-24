@@ -49,7 +49,8 @@ internal sealed partial class ConfigWindow
         ImGui.SameLine();
         Help("Probes each region with rays against the equipped models and checks the shader of " +
              "whatever each ray hits first. A region is only skipped when every body piece decoded, " +
-             "at least 80% of rays hit visible opaque cloth, and almost none hit skin. Glass and " +
+             "at least 80% of the rays that meet the body hit visible opaque cloth, and almost none hit " +
+             "skin. Rays that miss the body don't count. Glass and " +
              "stocking shaders count as see-through. Anything uncertain is still censored.");
 
         if (cfg.SkipClothedRegions && Advanced)

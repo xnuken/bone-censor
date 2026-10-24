@@ -415,6 +415,20 @@ internal sealed partial class ConfigWindow
              "genital mods in their models, whatever their body type, so a feminine body with Yet Another " +
              "Hotdog has a penis; one with both has both. Without any, as on a vanilla body, it goes by body " +
              "type. With Body part on Genitals, stickers and captions follow it the same way.");
+
+        if (ImGui.SliderInt("Only if skin shows (%)", ref rule.MinSkinPercent, 0, 100,
+                            rule.MinSkinPercent == 0 ? "always" : "%d%%"))
+        {
+            rule.MinSkinPercent = Math.Clamp(rule.MinSkinPercent, 0, 100);
+            Changed();
+        }
+
+        ImGui.SameLine();
+        Help("Draw this region only when at least this much of what's under it is bare skin. It's probed " +
+             "with rays against the equipped models, as for clothing detection, whether that's on or not; " +
+             "rays that miss the body don't count, and anything they can't classify counts as skin. Until " +
+             "it's measured, or if a body piece didn't decode, the region is drawn. Lace or alpha-cut cloth " +
+             "counts as cloth. Accuracy > Mesh cover shows the percentage on your target. 0 = always.");
         EndLock(lockRegions);
 
         lockLooks = BeginLock(ControlAreas.Looks);
