@@ -272,7 +272,7 @@ internal sealed partial class ConfigWindow
                 Help("Unpacks a .pstp sticker pack into a folder of images in the plugin's settings " +
                      "folder and points this layer at it. Each sticker keeps its chance and the body " +
                      "parts it's meant for; set a rule's Body part to use them. Imported packs are " +
-                     "listed under Sticker packs in the Looks tab.");
+                     "listed under Sticker packs in the Presets tab.");
                 if (importEffect == e && importNote.Length > 0) ImGui.TextDisabled(importNote);
                 var stickerPath = StickerPaths.Resolve(e.Path);
                 if (e.Path.Length > 0 && !System.IO.File.Exists(stickerPath) && !System.IO.Directory.Exists(stickerPath))

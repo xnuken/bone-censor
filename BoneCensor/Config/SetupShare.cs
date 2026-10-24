@@ -69,7 +69,7 @@ internal static class SetupShare
         if (!text.StartsWith(Prefix, StringComparison.Ordinal))
         {
             error = text.StartsWith(StyleShare.Prefix, StringComparison.Ordinal)
-                ? "that's a style, not a setup - import it in the Looks tab"
+                ? "that's a style, not a setup - import it in the Presets tab"
                 : "that isn't a BoneCensor setup (it should start with " + Prefix + ")";
             return false;
         }

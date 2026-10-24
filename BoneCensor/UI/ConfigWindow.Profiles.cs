@@ -75,7 +75,7 @@ internal sealed partial class ConfigWindow
 
     private void DrawProfiles()
     {
-        ImGui.TextWrapped("A profile saves who is censored, the regions and the looks, so you can switch " +
+        ImGui.TextWrapped("A profile saves who is censored, the regions and the presets, so you can switch " +
                           "between setups in one click. Switching never changes what a controller sets for you.");
         ImGui.Spacing();
 
@@ -117,7 +117,7 @@ internal sealed partial class ConfigWindow
                 Tip("Makes your settings this profile's. Parts a controller sets stay as they are.");
                 ImGui.SameLine();
                 if (ImGui.SmallButton("Edit")) StartEditing(p);
-                Tip("Opens this profile in the Who, Regions and Looks tabs without changing what's censored now.");
+                Tip("Opens this profile in the Who, Regions and Presets tabs without changing what's censored now.");
                 ImGui.SameLine();
                 if (ImGui.SmallButton("Update"))
                 {

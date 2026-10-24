@@ -198,7 +198,7 @@ internal sealed partial class ConfigWindow : Window
                 DrawBodies();
             });
             Tab("Regions", DrawRules);
-            Tab("Looks", DrawStyle);
+            Tab("Presets", DrawStyle);
             return;
         }
 
@@ -212,7 +212,7 @@ internal sealed partial class ConfigWindow : Window
             EndLock(locked);
         });
         Tab("Regions", DrawRules);
-        Tab("Looks", DrawStyle);
+        Tab("Presets", DrawStyle);
         Tab("Accuracy", () => SubTabs("##accuracy", ("Mesh cover", DrawCoverage), ("Occlusion", DrawOcclusion)));
         Tab("Control", DrawControl);
         Tab("Tools", () => SubTabs("##tools", ("Profiles", DrawProfiles), ("Bones", DrawBoneBrowser), ("Debug", DrawDebug)));

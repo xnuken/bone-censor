@@ -23,7 +23,7 @@ internal sealed partial class ConfigWindow
     private Guid selectedRule;
     private CensorRule? deleteRule;
 
-    /// Width of the list beside the Regions and Looks editors: enough for its
+    /// Width of the list beside the Regions and Presets editors: enough for its
     /// longest entry, as drawn with the current font, but at most 40% of the
     /// window so the editor keeps its room. `lead` is anything drawn before
     /// each label, like a checkbox.

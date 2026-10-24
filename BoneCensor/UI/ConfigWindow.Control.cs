@@ -21,7 +21,7 @@ internal sealed partial class ConfigWindow
         ("Regions", ControlAreas.Regions,
          "Which regions there are, whether each is on, and its body part. Placement, auto-fit and " +
          "overrides always stay yours, so regions keep fitting the bodies you see."),
-        ("Looks", ControlAreas.Looks,
+        ("Presets", ControlAreas.Looks,
          "The default style, every style, and each region's shape and style."),
     };
 
@@ -402,7 +402,7 @@ internal sealed partial class ConfigWindow
         if (from != null)
         {
             if (ImGui.Button("Edit##codeprofile")) StartEditing(from);
-            Tip("Opens this profile in the Who, Regions and Looks tabs, so you can set up theirs without " +
+            Tip("Opens this profile in the Who, Regions and Presets tabs, so you can set up theirs without " +
                 "changing your own. With \"Send when my settings change\", edits go out as you make them.");
             ImGui.SameLine();
         }

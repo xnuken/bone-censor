@@ -5,7 +5,7 @@ using Dalamud.Bindings.ImGui;
 
 namespace BoneCensor;
 
-/// Looks tab and each rule's style: stacks, previews, sharing.
+/// Presets tab and each rule's style: stacks, previews, sharing.
 internal sealed partial class ConfigWindow
 {
     // ================= style =================
@@ -34,7 +34,7 @@ internal sealed partial class ConfigWindow
 
     // Result of the last copy, paste or import, shown under the buttons.
     private string shareNote = string.Empty;
-    private Guid? shareNoteRule;    // null = the Looks tab's
+    private Guid? shareNoteRule;    // null = the Presets tab's
     private int presetPick;
 
     // The last style deleted and where it was, for Undo. Rules keep the
@@ -409,7 +409,7 @@ internal sealed partial class ConfigWindow
 
         ImGui.SameLine();
         Help("Link the rule to a style so it changes with every other rule on that style, or pick " +
-             "Custom to give this rule layers of its own. Styles are edited in the Looks tab.");
+             "Custom to give this rule layers of its own. Styles are edited in the Presets tab.");
 
         if (rule.Effects.Count > 0)
         {
@@ -448,7 +448,7 @@ internal sealed partial class ConfigWindow
             }
 
             ImGui.SameLine();
-            Help("Copy and paste work with the same text as the Looks tab's copy and import, so a " +
+            Help("Copy and paste work with the same text as the Presets tab's copy and import, so a " +
                  "style can become one rule's own layers and back.");
             if (shareNoteRule == rule.Id && shareNote.Length > 0) ImGui.TextWrapped(shareNote);
 
@@ -456,7 +456,7 @@ internal sealed partial class ConfigWindow
         }
         else
         {
-            ImGui.TextDisabled("Edit this style in the Looks tab. Preview with this rule's shape:");
+            ImGui.TextDisabled("Edit this style in the Presets tab. Preview with this rule's shape:");
             DrawPreview(cfg.EffectsFor(rule), rule.Shape);
         }
     }
