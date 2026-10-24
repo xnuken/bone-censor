@@ -111,13 +111,34 @@ internal static unsafe class MeshExtents
         if (dirWorld.LengthSquared() < 1e-8f) dirWorld = frame.Valid ? frame.Fwd : yawFwd;
 
         var dirWorldUnit = Vector3.Normalize(dirWorld);
-        var bonePosModel = drawXf.WorldToModel(bone.Pos);
-        var dirModelRaw = drawXf.WorldDirToModel(dirWorldUnit);
-        var dirModel = Vector3.Normalize(dirModelRaw);
+        // The .mdl data is in the bind pose, so measure from the bone's bind
+        // pose too. The live bone has been moved by the animation and scaled
+        // by Customize+ and the bust slider; measured from there, the fit
+        // lands off the body. A model unit then grows by the live bone's
+        // scale over its bind scale, the same as the skinned mesh.
+        Vector3 bonePosModel, dirModel;
+        float worldPerModel, lateralWorldPerModel;
+        var bind = new Dictionary<string, BoneXf>(256, StringComparer.Ordinal);
+        if (SkeletonReader.TryGetBindPose(chr.Address, bind) && bind.TryGetValue(rule.BoneA, out var bindA))
+        {
+            bonePosModel = bindA.Pos;
+            dirModel = Vector3.Transform(Vector3.Transform(dirWorldUnit, Quaternion.Inverse(bone.Rot)), bindA.Rot);
+            if (dirModel.LengthSquared() < 1e-8f) dirModel = Vector3.UnitZ;
+            dirModel = Vector3.Normalize(dirModel);
+            worldPerModel = bone.Uniform / MathF.Max(bindA.Uniform, 1e-4f);
+            lateralWorldPerModel = bone.Largest / MathF.Max(bindA.Largest, 1e-4f);
+        }
+        else
+        {
+            // No bind pose: the live pose is close enough for a standing body.
+            bonePosModel = drawXf.WorldToModel(bone.Pos);
+            var dirModelRaw = drawXf.WorldDirToModel(dirWorldUnit);
+            dirModel = Vector3.Normalize(dirModelRaw);
 
-        // One model-space unit along dirModel is this many metres in the world.
-        var worldPerModel = 1f / MathF.Max(dirModelRaw.Length(), 1e-4f);
-        var lateralWorldPerModel = MathF.Max(drawXf.Scale.X, MathF.Max(drawXf.Scale.Y, drawXf.Scale.Z));
+            // One model-space unit along dirModel is this many metres in the world.
+            worldPerModel = 1f / MathF.Max(dirModelRaw.Length(), 1e-4f);
+            lateralWorldPerModel = MathF.Max(drawXf.Scale.X, MathF.Max(drawXf.Scale.Y, drawXf.Scale.Z));
+        }
 
         var paths = ModelPaths(chr, log, withHair: false);
         if (paths.Count == 0)
@@ -147,12 +168,14 @@ internal static unsafe class MeshExtents
 
             // ---- measure (model units) ----------------------------------
             float reach = 0f, radius = 0f;
+            var weighted = false;
 
             var wantVerts = cfg.FitSource is FitSource.Vertices or FitSource.Auto;
             var wantBox = cfg.FitSource is FitSource.BoneBox or FitSource.Auto;
 
             if (wantVerts &&
-                TryFitVertices(geoms, boneName, cfg, bonePosModel, dirModel, out reach, out radius, out var vDetail))
+                TryFitVertices(geoms, boneName, cfg, bonePosModel, dirModel, out reach, out radius, out var vDetail,
+                               out weighted))
             {
                 res.Source = "vertices";
                 res.Detail = vDetail;
@@ -176,9 +199,11 @@ internal static unsafe class MeshExtents
             reach *= worldPerModel;
             radius *= lateralWorldPerModel;
 
-            // A loose outfit piece weighted to the bone can sit half a metre
-            // out; drawn there the region floats well clear of the body.
-            if (reach is < 0.003f or > 0.35f)
+            // Skin weighted to the bone is the body part itself, and a modded
+            // chest can reach half a metre. Anything gathered by distance or
+            // from a box can be a loose outfit piece that far out, and drawn
+            // there the region floats well clear of the body.
+            if (reach < 0.003f || reach > (weighted ? 0.6f : 0.35f))
             {
                 res.Note = $"measured reach {reach * 100f:F1} cm is out of range - rejected";
                 return res;
@@ -291,11 +316,13 @@ internal static unsafe class MeshExtents
 
     private static bool TryFitVertices(List<(string Path, MdlGeometry Geo)> geoms, string boneName,
                                        Configuration cfg, Vector3 bonePos, Vector3 dir,
-                                       out float reach, out float radius, out string detail)
+                                       out float reach, out float radius, out string detail,
+                                       out bool weighted)
     {
         reach = 0f;
         radius = 0f;
         detail = string.Empty;
+        weighted = false;
 
         var cosLimit = MathF.Cos(Math.Clamp(cfg.FitConeDegrees, 5f, 89f) * MathF.PI / 180f);
         var gatherSq = MathF.Max(cfg.FitGatherRadius, 0.02f) * MathF.Max(cfg.FitGatherRadius, 0.02f);
@@ -324,13 +351,16 @@ internal static unsafe class MeshExtents
             foreach (var (path, g) in geoms)
             {
                 if (!g.HasVertices) continue;
-                if (!g.ByBone.TryGetValue(boneName, out var weighted)) continue;
 
                 var before = axial.Count;
-                foreach (var wv in weighted)
+                foreach (var name in SkinnedAs(boneName))
                 {
-                    if (wv.Weight < threshold) continue;
-                    Accumulate(g.Positions[wv.Index], false);
+                    if (!g.ByBone.TryGetValue(name, out var byBone)) continue;
+                    foreach (var wv in byBone)
+                    {
+                        if (wv.Weight < threshold) continue;
+                        Accumulate(g.Positions[wv.Index], false);
+                    }
                 }
 
                 if (axial.Count > before) parts.Add($"{Path.GetFileName(path)} {axial.Count - before}w");
@@ -354,6 +384,7 @@ internal static unsafe class MeshExtents
         }
 
         if (axial.Count < Math.Max(cfg.FitMinSamples, 4)) return false;
+        weighted = parts.TrueForAll(x => x.EndsWith('w'));
 
         var pct = Math.Clamp(cfg.FitPercentile, 0.5f, 1f);
         reach = Percentile(axial, pct);
@@ -362,6 +393,17 @@ internal static unsafe class MeshExtents
 
         detail = $"{axial.Count} vertices from {string.Join(", ", parts)}";
         return reach > 0f;
+    }
+
+    /// The bone and the ones body mods skin the same part to instead. IVCS
+    /// bodies (Bibo+, Rue+ and the like) weight the breasts to iv_c_mune_*
+    /// and leave j_mune_* with no skin at all. Their vertices are in model
+    /// space like any other, so they measure from the vanilla bone as is.
+    private static IEnumerable<string> SkinnedAs(string bone)
+    {
+        yield return bone;
+        if (bone.StartsWith("j_mune_", StringComparison.Ordinal))
+            yield return "iv_c_mune_" + bone["j_mune_".Length..];
     }
 
     private static float Percentile(List<float> values, float p)
