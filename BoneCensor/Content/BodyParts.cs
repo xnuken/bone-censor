@@ -105,6 +105,11 @@ internal static class BodyPartMap
         };
     }
 
+    /// The genital parts content must be meant for on a character who has `g`.
+    public static BodyParts ForGenitals(Genitalia g)
+        => ((g & Genitalia.Penis) != 0 ? BodyParts.GenitalsMasculine : BodyParts.None) |
+           ((g & Genitalia.Vagina) != 0 ? BodyParts.GenitalsFeminine : BodyParts.None);
+
     /// Purify's content classes (a sticker's klasses, a caption's onContent)
     /// by index. Most body parts have an exposed and a covered class; see
     /// ClassSkin for which is which.

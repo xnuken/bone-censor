@@ -181,7 +181,8 @@ internal sealed partial class ConfigWindow
         if (traits.Valid)
         {
             ImGui.SameLine();
-            ImGui.TextDisabled($"{traits.Mask}, {(traits.Gender == 1 ? "feminine" : "masculine")} ({traits.Key})");
+            ImGui.TextDisabled($"{traits.Mask}, {(traits.Gender == 1 ? "feminine" : "masculine")} ({traits.Key}), " +
+                               $"{GenitalNames(genitals.For(tgt, traits))}");
         }
 
         if (key != null && rule.Players.ContainsKey(key))
@@ -397,9 +398,23 @@ internal sealed partial class ConfigWindow
         ImGui.SameLine();
         Help("What this region covers. Sticker folders and captions that say which body part they're for " +
              "(imported .pstp packs and caption files do) then only use the ones meant for it, falling back " +
-             "to all of them when none are. Face, chest and genitals follow the character's body type. With " +
+             "to all of them when none are. Face and chest follow the character's body type, genitals what " +
+             "they have (see Only if they have). With " +
              "mesh cover on, bare skin prefers ones meant for the exposed part and cloth ones meant for it " +
              "covered. Any = no preference.");
+
+        var only = (int)rule.OnlyIf;
+        if (ImGui.Combo("Only if they have", ref only, GenitalFilterNames))
+        {
+            rule.OnlyIf = (GenitalFilter)only;
+            Changed();
+        }
+
+        ImGui.SameLine();
+        Help("Draw this region only on characters who have a penis, or a vagina. It's read from the " +
+             "genital mods in their models, whatever their body type, so a feminine body with Yet Another " +
+             "Hotdog has a penis; one with both has both. Without any, as on a vanilla body, it goes by body " +
+             "type. With Body part on Genitals, stickers and captions follow it the same way.");
         EndLock(lockRegions);
 
         lockLooks = BeginLock(ControlAreas.Looks);

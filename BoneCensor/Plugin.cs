@@ -12,6 +12,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly Occlusion occlusion;
     private readonly MeshCover meshCover;
     private readonly AutoFit autoFit;
+    private readonly Genitals genitals;
     private readonly FrameCost cost = new();
     private readonly EffectPainter painter;
     private readonly CensorRenderer renderer;
@@ -33,12 +34,13 @@ public sealed class Plugin : IDalamudPlugin
         occlusion = new Occlusion(cfg);
         meshCover = new MeshCover(cfg);
         autoFit   = new AutoFit(cfg);
+        genitals  = new Genitals();
         painter   = new EffectPainter(cost);
-        renderer  = new CensorRenderer(cfg, occlusion, meshCover, autoFit, painter, cost);
+        renderer  = new CensorRenderer(cfg, occlusion, meshCover, autoFit, genitals, painter, cost);
 
         live      = new LiveControl(cfg);
 
-        window = new ConfigWindow(cfg, occlusion, meshCover, autoFit, painter, cost, renderer, live);
+        window = new ConfigWindow(cfg, occlusion, meshCover, autoFit, genitals, painter, cost, renderer, live);
         windows.AddWindow(window);
         status = new StatusEntry(cfg, renderer, cost, OpenUi);
         menu   = new PlayerMenu(cfg, OpenUi);
@@ -88,6 +90,7 @@ public sealed class Plugin : IDalamudPlugin
         occlusion.ForgetAll();
         meshCover.ForgetAll();
         autoFit.ForgetAll();
+        genitals.ForgetAll();
         CameraInfo.Recalibrate();
     }
 
@@ -97,6 +100,7 @@ public sealed class Plugin : IDalamudPlugin
         occlusion.ForgetAll();
         meshCover.ForgetAll();
         autoFit.ForgetAll();
+        genitals.ForgetAll();
         CameraInfo.Recalibrate();
     }
 

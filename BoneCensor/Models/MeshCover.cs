@@ -563,7 +563,7 @@ internal sealed unsafe class MeshCover
         };
     }
 
-    private static bool Visible(long mask, uint enabled)
+    internal static bool Visible(long mask, uint enabled)
         => mask >= 0 && ((uint)mask & ~enabled) == 0;
 
     private static SurfaceProbe.Kind ProbeKind(Kind k)

@@ -21,6 +21,7 @@ internal sealed partial class ConfigWindow : Window
     private readonly Occlusion occlusion;
     private readonly MeshCover meshCover;
     private readonly AutoFit autoFit;
+    private readonly Genitals genitals;
     private readonly EffectPainter painter;
     private readonly CensorRenderer renderer;
     private readonly FrameCost cost;
@@ -74,7 +75,8 @@ internal sealed partial class ConfigWindow : Window
         ("Blacklist (everyone but names below)", TargetFilter.Blacklist),
     };
 
-    public ConfigWindow(Configuration cfg, Occlusion occlusion, MeshCover meshCover, AutoFit autoFit, EffectPainter painter,
+    public ConfigWindow(Configuration cfg, Occlusion occlusion, MeshCover meshCover, AutoFit autoFit, Genitals genitals,
+                        EffectPainter painter,
                         FrameCost cost, CensorRenderer renderer, LiveControl live)
         : base("BoneCensor###bonecensor")
     {
@@ -82,6 +84,7 @@ internal sealed partial class ConfigWindow : Window
         this.occlusion = occlusion;
         this.meshCover = meshCover;
         this.autoFit = autoFit;
+        this.genitals = genitals;
         this.painter = painter;
         this.cost = cost;
         this.renderer = renderer;
@@ -266,6 +269,17 @@ internal sealed partial class ConfigWindow : Window
     {
         if (!Advanced) ImGui.TextDisabled("More settings here with \"Advanced settings\" on (top right).");
     }
+
+    /// Combo labels, in GenitalFilter order.
+    private const string GenitalFilterNames = "Anything\0A penis\0A vagina\0";
+
+    private static string GenitalNames(Genitalia g) => g switch
+    {
+        Genitalia.Penis  => "penis",
+        Genitalia.Vagina => "vagina",
+        Genitalia.Penis | Genitalia.Vagina => "penis and vagina",
+        _ => "no genitals",
+    };
 
     private static void Help(string text)
     {

@@ -336,6 +336,7 @@ internal static class ControlCodes
                 PlayersOnly = w.PlayersOnly,
                 Races = w.Races & RaceMask.All,
                 Gender = Enum.IsDefined(w.Gender) ? w.Gender : GenderFilter.Any,
+                Genitals = Enum.IsDefined(w.Genitals) ? w.Genitals : GenitalFilter.Any,
                 MinBust = Math.Min(w.MinBust, (byte)100),
                 SkipUnknownRace = w.SkipUnknownRace,
                 FailSafeFullBody = w.FailSafeFullBody,
@@ -418,6 +419,7 @@ internal static class ControlCodes
                 {
                     mine.Enabled = r.Enabled;
                     mine.Part = r.Part;
+                    mine.OnlyIf = r.OnlyIf;
                     foreach (var (race, offset) in r.Overrides) mine.Overrides.TryAdd(race, offset);
                 }
 
@@ -592,6 +594,7 @@ public class WhoSettings
     public bool PlayersOnly;
     public RaceMask Races;
     public GenderFilter Gender;
+    public GenitalFilter Genitals;
     public byte MinBust;
     public bool SkipUnknownRace;
     public bool FailSafeFullBody;
@@ -605,6 +608,7 @@ public class WhoSettings
         PlayersOnly = cfg.PlayersOnly,
         Races = cfg.Races,
         Gender = cfg.Gender,
+        Genitals = cfg.Genitals,
         MinBust = cfg.MinBust,
         SkipUnknownRace = cfg.SkipUnknownRace,
         FailSafeFullBody = cfg.FailSafeFullBody,
@@ -619,6 +623,7 @@ public class WhoSettings
         cfg.PlayersOnly = PlayersOnly;
         cfg.Races = Races;
         cfg.Gender = Gender;
+        cfg.Genitals = Genitals;
         cfg.MinBust = MinBust;
         cfg.SkipUnknownRace = SkipUnknownRace;
         cfg.FailSafeFullBody = FailSafeFullBody;

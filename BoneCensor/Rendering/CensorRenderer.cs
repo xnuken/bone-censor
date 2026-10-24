@@ -15,6 +15,7 @@ internal sealed class CensorRenderer
     private readonly Occlusion occlusion;
     private readonly MeshCover meshCover;
     private readonly AutoFit autoFit;
+    private readonly Genitals genitals;
     private readonly EffectPainter painter;
     private readonly List<Vector2> coverScratch = new(32);
     private readonly List<Blob> blobs = new(16);
@@ -33,13 +34,14 @@ internal sealed class CensorRenderer
     /// Why censoring is enabled but drawing nothing right now, or empty.
     public string Paused { get; private set; } = string.Empty;
 
-    public CensorRenderer(Configuration cfg, Occlusion occlusion, MeshCover meshCover, AutoFit autoFit,
+    public CensorRenderer(Configuration cfg, Occlusion occlusion, MeshCover meshCover, AutoFit autoFit, Genitals genitals,
                           EffectPainter painter, FrameCost cost)
     {
         this.cfg = cfg;
         this.occlusion = occlusion;
         this.meshCover = meshCover;
         this.autoFit = autoFit;
+        this.genitals = genitals;
         this.painter = painter;
         this.cost = cost;
     }
@@ -82,6 +84,7 @@ internal sealed class CensorRenderer
         occlusion.BeginFrame();                                   // occlusion hook 1
         meshCover.BeginFrame();
         autoFit.BeginFrame();
+        genitals.BeginFrame();
 
         var useCover = cfg.MeshCover != MeshCoverMode.Off || cfg.SkipClothedRegions;
         var useMesh = useCover || anyAnchors;
@@ -104,6 +107,8 @@ internal sealed class CensorRenderer
 
             var traits = CharacterTraits.Read(chr);
             if (!traits.Passes(cfg)) continue;
+            if (cfg.Genitals != GenitalFilter.Any &&
+                !Genitals.Matches(cfg.Genitals, genitals.For(chr, traits))) continue;
 
             if (Vector3.DistanceSquared(chr.Position, me.Position) > cfg.MaxDistance * cfg.MaxDistance)
                 continue;
@@ -152,6 +157,8 @@ internal sealed class CensorRenderer
                 }
 
                 if (!bones.TryGetValue(rule.BoneA, out var a)) continue;
+                if (rule.OnlyIf != GenitalFilter.Any &&
+                    !Genitals.Matches(rule.OnlyIf, genitals.For(chr, traits))) continue;
 
                 var rr = RulePlacement.Resolve(rule, traits, who);
                 if (!rr.Enabled) continue;
@@ -391,11 +398,18 @@ internal sealed class CensorRenderer
         var half = (max - min) * 0.5f;
         var target = new PaintTarget((min + max) * 0.5f, MathF.Max(half.X, half.Y), bodyAngle,
                                      HashCode.Combine(chr.GameObjectId, rule.Id),
-                                     BodyPartMap.For(rule.Part, traits.Valid ? traits.Gender : -1), skin);
+                                     PartsFor(chr, rule.Part, traits), skin);
         cost.Regions++;
         cost.Blobs += blobs.Count;
         painter.Paint(dl, blobs, target, cfg.EffectsFor(rule));
     }
+
+    /// What sticker and caption layers should be meant for. Genitals go by
+    /// what the character has rather than their body type.
+    private BodyParts PartsFor(ICharacter chr, RulePart part, in CharacterTraits traits)
+        => part == RulePart.Genitals
+            ? BodyPartMap.ForGenitals(genitals.For(chr, traits))
+            : BodyPartMap.For(part, traits.Valid ? traits.Gender : -1);
 
     private void DrawFallback(ImDrawListPtr dl, ICharacter chr, List<CensorEffect> look)
     {

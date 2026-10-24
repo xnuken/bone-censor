@@ -232,6 +232,10 @@ public class Configuration : IPluginConfiguration
 
     public RaceMask Races = RaceMask.All;
     public GenderFilter Gender = GenderFilter.Any;
+
+    /// Censor only characters with this, read from their models. See Genitals.
+    public GenitalFilter Genitals = GenitalFilter.Any;
+
     public byte MinBust = 0;
 
     /// If the customize array can't be read, censor anyway (safe default).
@@ -415,6 +419,9 @@ public class CensorRule
     /// What this region covers, so sticker and caption layers can prefer
     /// the ones meant for it. Any = no preference.
     public RulePart Part = RulePart.Any;
+
+    /// Draw this region only on characters who have this. See Genitals.
+    public GenitalFilter OnlyIf = GenitalFilter.Any;
 
     /// Legacy (v2), only read by Migrate.
     public CensorMode Mode = CensorMode.Blur;

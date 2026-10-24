@@ -166,6 +166,7 @@ internal static class SetupShare
                 foreach (var (race, offset) in r.Overrides)
                     if (mine.Overrides.TryAdd(race, offset)) overrides++;
                 if (mine.Part == RulePart.Any) mine.Part = r.Part;
+                if (mine.OnlyIf == GenitalFilter.Any) mine.OnlyIf = r.OnlyIf;
                 continue;
             }
 

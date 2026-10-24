@@ -298,6 +298,7 @@ internal sealed partial class ConfigWindow
              "as they come into range, a couple at a time, and again when their outfit changes. The fits " +
              "are kept in memory only. Off: every region uses its own Offset and Radius.");
         ImGui.TextDisabled($"{autoFit.Fitted} fitted now, {autoFit.Running} measuring");
+        ImGui.TextDisabled($"Genitals read from the models of {genitals.Known} characters, {genitals.Running} reading");
 
         var fs = (int)cfg.FitSource;
         if (ImGui.Combo("Fit source", ref fs, "Auto\0Bone bounding box\0Mesh vertices\0"))

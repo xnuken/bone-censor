@@ -190,6 +190,19 @@ internal sealed partial class ConfigWindow
         ImGui.SameLine();
         Help("Censor only characters with this body type, as set in their appearance.");
 
+        var gen = (int)cfg.Genitals;
+        if (ImGui.Combo("Only if they have", ref gen, GenitalFilterNames))
+        {
+            cfg.Genitals = (GenitalFilter)gen;
+            Changed();
+        }
+
+        ImGui.SameLine();
+        Help("Censor only characters who have a penis, or a vagina. It's read from the genital mods in their " +
+             "models, whatever their body type, so a feminine body with Yet Another Hotdog has a penis. " +
+             "Without any, as on a vanilla body, it goes by body type. Each region can also have its own " +
+             "condition, in the Regions tab.");
+
         var mb = (int)cfg.MinBust;
         if (ImGui.SliderInt("Minimum bust slider", ref mb, 0, 100))
         {
