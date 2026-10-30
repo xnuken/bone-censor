@@ -139,8 +139,12 @@ public class ArmMaskTests
     /// against every cell tested against every triangle directly. Run with
     /// DOTNET_PreferredVectorBitWidth=256 or =128 to check the narrower
     /// paths alone.
-    [Fact]
-    public void ManyTrianglesGiveTheSameMaskAsCheckingEveryCell()
+    [Theory]
+    [InlineData(500f, 2f, 62f, 700, 900)]      // a mix
+    [InlineData(60f, 1f, 6f, 4000, 5000)]      // dense: mostly one cell middle each, or none
+    [InlineData(500f, 60f, 200f, 60, 80)]      // big: rows of 16 cells and more
+    public void ManyTrianglesGiveTheSameMaskAsCheckingEveryCell(float span, float minSize, float maxSize, int armCount,
+                                                                int bodyCount)
     {
         var rnd = new Random(3);
         ScreenTris RandomTris(int n, float z0, float z1)
@@ -148,8 +152,8 @@ public class ArmMaskTests
             var t = new ScreenTris();
             for (var i = 0; i < n; i++)
             {
-                var c = new Vector2(rnd.NextSingle() * 500f, rnd.NextSingle() * 500f);
-                var s = 2f + rnd.NextSingle() * 60f;
+                var c = new Vector2(rnd.NextSingle() * span, rnd.NextSingle() * span);
+                var s = minSize + rnd.NextSingle() * (maxSize - minSize);
                 Vector2 P() => c + new Vector2(rnd.NextSingle() - 0.5f, rnd.NextSingle() - 0.5f) * s;
                 float Z() => z0 + rnd.NextSingle() * (z1 - z0);
                 t.Add(new ScreenTri(P(), P(), P(), Z(), Z(), Z()));
@@ -157,10 +161,10 @@ public class ArmMaskTests
             return t;
         }
 
-        var arms = RandomTris(700, 1.0f, 1.6f);
-        var body = RandomTris(900, 1.2f, 2.2f);
+        var arms = RandomTris(armCount, 1.0f, 1.6f);
+        var body = RandomTris(bodyCount, 1.2f, 2.2f);
         var m = new ArmMask();
-        Assert.True(m.Build(new(50, 50), new(450, 450), arms, body, ViewMin, ViewMax));
+        Assert.True(m.Build(new Vector2(span * 0.1f), new Vector2(span * 0.9f), arms, body, ViewMin, ViewMax));
 
         // Nearest depth at each cell middle, from every triangle.
         float Nearest(ScreenTris tris, Vector2 p)
