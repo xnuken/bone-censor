@@ -1,10 +1,12 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Numerics;
 using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures;
 using Dalamud.Interface.Textures.TextureWraps;
+using Dalamud.Interface.Utility;
 using static BoneCensor.CensorMath;
 
 namespace BoneCensor;
@@ -49,6 +51,22 @@ internal sealed partial class EffectPainter
         }
 
         return screen.IsCompletedSuccessfully ? screen.Result : null;
+    }
+
+    /// Paints `rects` back from the game frame as it was before any censoring.
+    /// False, painting nothing, until the frame has been captured.
+    public bool Restore(ImDrawListPtr dl, List<Blob> rects)
+    {
+        var tex = ScreenTexture();
+        if (tex == null) return false;
+
+        var vpPos = ImGuiHelpers.MainViewport.Pos;
+        var vpSize = ImGuiHelpers.MainViewport.Size;
+        if (vpSize.X < 1f || vpSize.Y < 1f) return false;
+
+        foreach (var r in rects)
+            dl.AddImage(tex.Handle, r.Min, r.Max, (r.Min - vpPos) / vpSize, (r.Max - vpPos) / vpSize);
+        return true;
     }
 
     private void DropScreen()

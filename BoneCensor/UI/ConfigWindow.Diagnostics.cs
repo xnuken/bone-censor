@@ -31,6 +31,15 @@ internal sealed partial class ConfigWindow
         Help("Mesh + sphere draws both. Mesh only drops the sphere once the mesh cover is ready, " +
              "and falls back to it whenever the mesh can't be used.");
 
+        if (ImGui.Checkbox("Leave arms in front visible", ref cfg.MeshCoverShowArms)) Changed();
+        ImGui.SameLine();
+        Help("When a character's own arm or hand passes in front of a region, it's painted back over " +
+             "the censor from the game's frame, so only the skin around it stays censored. Works with " +
+             "every layer. Where the arm is, and whether it's in front of the rest of the body, comes " +
+             "from their equipped models; the arm's edge, a few pixels wide, stays censored. Other characters' arms " +
+             "aren't shown, and someone standing in front of the arm shows with it. Copies the game " +
+             "frame every frame while an arm is shown, like Pixelate.");
+
         if (Advanced)
         {
             if (ImGui.SliderFloat("Skin search radius (x rule radius)", ref cfg.MeshSelectScale, 0.8f, 3f)) Changed();

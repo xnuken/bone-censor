@@ -22,6 +22,10 @@ internal static unsafe class Projection
     private static Vector2 size;
     private static Vector2 viewportPos;
 
+    /// The game's view on screen, as of BeginFrame.
+    public static Vector2 ViewMin => viewportPos;
+    public static Vector2 ViewMax => viewportPos + size;
+
     // The frustum's left, right, bottom and top planes, normalised, facing in.
     private static readonly Vector4[] sides = new Vector4[4];
 
@@ -73,13 +77,34 @@ internal static unsafe class Projection
         depth = 0f;
         if (!valid) return false;
 
-        var p = Vector4.Transform(new Vector4(world, 1f), viewProj);
+        return ClipToScreen(Vector4.Transform(new Vector4(world, 1f), viewProj), out screen, out depth);
+    }
+
+    /// The view-projection matrix as of BeginFrame, for transforming many
+    /// points at once; ClipToScreen finishes each. Valid is false when the
+    /// camera couldn't be read.
+    public static bool Valid => valid;
+    public static Matrix4x4 ViewProj => viewProj;
+
+    /// A point already transformed by ViewProj, onto the screen.
+    public static bool ClipToScreen(Vector4 p, out Vector2 screen, out float depth)
+    {
+        screen = default;
         depth = p.W;
         if (p.W < MinDepth) return false;
 
         screen = new Vector2(viewportPos.X + 0.5f * size.X * (p.X / p.W + 1f),
                              viewportPos.Y + 0.5f * size.Y * (1f - p.Y / p.W));
         return float.IsFinite(screen.X) && float.IsFinite(screen.Y);
+    }
+
+    /// A camera without the game, for tests.
+    internal static void SetForTests(Matrix4x4 vp, Vector2 screenSize)
+    {
+        valid = true;
+        viewProj = vp;
+        size = screenSize;
+        viewportPos = Vector2.Zero;
     }
 
     /// World-space ray under a screen position, starting near the camera.

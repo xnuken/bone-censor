@@ -132,6 +132,10 @@ public class Configuration : IPluginConfiguration
     /// Added around the posed skin points, in metres.
     public float MeshCoverPadding = 0.015f;
 
+    /// Paint the character's own arms and hands back over a region they
+    /// pass in front of, so only the skin around them stays censored.
+    public bool MeshCoverShowArms = false;
+
     /// Don't censor a region when only visible, opaque cloth is under it.
     /// Off by default: it trades certainty for fewer blurs.
     public bool SkipClothedRegions = false;

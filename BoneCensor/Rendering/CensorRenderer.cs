@@ -18,6 +18,7 @@ internal sealed class CensorRenderer
     private readonly Genitals genitals;
     private readonly EffectPainter painter;
     private readonly List<Vector2> coverScratch = new(32);
+    private readonly ArmMask armMask = new();
     private readonly List<Blob> blobs = new(16);
     private readonly Dictionary<string, BoneXf> bones = new(256, StringComparer.Ordinal);
     private readonly FrameCost cost;
@@ -88,7 +89,8 @@ internal sealed class CensorRenderer
         autoFit.BeginFrame();
         genitals.BeginFrame();
 
-        var useCover = cfg.MeshCover != MeshCoverMode.Off || cfg.SkipClothedRegions || anySkinMin;
+        var useCover = cfg.MeshCover != MeshCoverMode.Off || cfg.SkipClothedRegions || anySkinMin ||
+                       cfg.MeshCoverShowArms;
         var useMesh = useCover || anyAnchors;
 
         // Everyone to censor, nearest the camera first: if the cap runs out,
@@ -221,6 +223,7 @@ internal sealed class CensorRenderer
 
                 var coverPx = 0f;
                 var coverAt = default(Vector2);
+                var armShown = false;
                 if (visible)
                 {
                     // Every screen piece of the region first, then the stack
@@ -244,6 +247,15 @@ internal sealed class CensorRenderer
 
                     ReportHuge(chr, rule, drewMesh, pa, radius, pb != null);
                     Paint(dl, chr, rule, frame, pa, traits, cover?.Exposure ?? Exposure.Unknown);
+
+                    // Their own arm passing in front, painted back over every
+                    // layer. A region on an arm is what's being censored.
+                    if (cfg.MeshCoverShowArms && blobs.Count > 0 && !MeshCover.IsArmBone(rule.BoneA))
+                    {
+                        PaintedArea(cfg.EffectsFor(rule), out var lo, out var hi);
+                        armShown = meshCover.TryArms(actor, cover, bones, lo, hi, armMask) &&
+                                   painter.Restore(dl, armMask.Rects);
+                    }
                 }
 
                 if (cfg.DebugMarkers)
@@ -256,6 +268,9 @@ internal sealed class CensorRenderer
                         foreach (var sp in coverScratch) dl.AddCircleFilled(sp, 2f, 0xFFFF00FFu);
                     }
 
+                    if (armShown)
+                        foreach (var r in armMask.Rects) dl.AddRect(r.Min, r.Max, 0x80FFFF00u);  // arm shown, cyan
+
                     if (Svc.GameGui.WorldToScreen(pa, out var sv))
                     {
                         dl.AddCircle(sv, 6f, visible ? 0xFF00FF00u : 0xFF0000FFu, 12, 1.5f);
@@ -266,6 +281,7 @@ internal sealed class CensorRenderer
                                        : clothed ? "clothed"
                                        : occlusion.ReasonFor(chr.GameObjectId, rule.Id);
                             if (cover != null && !clothed) reason += $" [{cover.Exposure.ToString().ToLowerInvariant()}]";
+                            if (armShown) reason += " [arm shown]";
                             if (reason.Length > 0)
                                 dl.AddText(sv + new Vector2(9f, -7f),
                                            visible ? 0xFF80FF80u : 0xFF8080FFu,
@@ -410,6 +426,23 @@ internal sealed class CensorRenderer
         cost.Regions++;
         cost.Blobs += blobs.Count;
         painter.Paint(dl, blobs, target, cfg.EffectsFor(rule));
+    }
+
+    /// The screen area the stack just painted over: the blobs, grown by the
+    /// largest layer size.
+    private void PaintedArea(List<CensorEffect> effects, out Vector2 lo, out Vector2 hi)
+    {
+        var size = 1f;
+        foreach (var e in effects)
+            if (e.Enabled) size = MathF.Max(size, Math.Clamp(e.Size, 0.1f, 4f));
+
+        lo = new Vector2(float.MaxValue);
+        hi = new Vector2(float.MinValue);
+        foreach (var b in blobs)
+        {
+            lo = Vector2.Min(lo, b.Centre - b.Half * size);
+            hi = Vector2.Max(hi, b.Centre + b.Half * size);
+        }
     }
 
     /// What sticker and caption layers should be meant for. Genitals go by
