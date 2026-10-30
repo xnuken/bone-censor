@@ -98,6 +98,11 @@ internal static unsafe class Projection
         return float.IsFinite(screen.X) && float.IsFinite(screen.Y);
     }
 
+    /// ClipToScreen as screen = Centre + Half * (x / w, -y / w), for doing
+    /// many points at once.
+    public static Vector2 ScreenCentre => viewportPos + 0.5f * size;
+    public static Vector2 ScreenHalf => 0.5f * size;
+
     /// A camera without the game, for tests.
     internal static void SetForTests(Matrix4x4 vp, Vector2 screenSize)
     {

@@ -127,7 +127,7 @@ internal sealed unsafe class MeshCover
         // The arms on screen, projected once a frame when a region needs
         // them; and where the arm bones say they can reach, every frame.
         public int ArmsFrame = -1;
-        public readonly List<ScreenTri> ArmScreen = new();
+        public readonly ScreenTris ArmScreen = new();
         public int ReachFrame = -1;
         public bool ReachKnown;
         public Vector2 ReachMin, ReachMax;
@@ -525,7 +525,7 @@ internal sealed unsafe class MeshCover
         return radius >= 1.5f;
     }
 
-    private readonly List<ScreenTri> nearScreen = new(4096);
+    private readonly ScreenTris nearScreen = new();
 
     /// Where this character's own arms and hands show inside [lo, hi] on
     /// screen, in front of what's near the region, into `mask`. False while
@@ -594,22 +594,24 @@ internal sealed unsafe class MeshCover
     }
 
     // Corners on screen, for Project. Framework thread only.
-    private Vector2[] cornerAt = Array.Empty<Vector2>();
+    private float[] cornerX = Array.Empty<float>();
+    private float[] cornerY = Array.Empty<float>();
     private float[] cornerDepth = Array.Empty<float>();
 
     /// The triangles posed and on screen, skipping any with a corner whose
     /// bone is missing. A corner that doesn't project skips its triangle, or
     /// with `unbounded` fails the lot.
-    private bool Project(PinnedTris tris, Dictionary<string, BoneXf> live, List<ScreenTri> into, bool unbounded)
+    private bool Project(PinnedTris tris, Dictionary<string, BoneXf> live, ScreenTris into, bool unbounded)
     {
         into.Clear();
-        if (cornerAt.Length < tris.Local.Length)
+        if (cornerX.Length < tris.Local.Length)
         {
-            cornerAt = new Vector2[tris.Local.Length];
+            cornerX = new float[tris.Local.Length];
+            cornerY = new float[tris.Local.Length];
             cornerDepth = new float[tris.Local.Length];
         }
 
-        if (tris.Project(live, cornerAt, cornerDepth) > 0 && unbounded) return false;
+        if (tris.Project(live, cornerX, cornerY, cornerDepth) > 0 && unbounded) return false;
 
         for (var t = 0; t < tris.Count; t++)
         {
@@ -618,8 +620,8 @@ internal sealed unsafe class MeshCover
             var ic = tris.Index[t * 3 + 2];
             if (cornerDepth[ia] <= 0f || cornerDepth[ib] <= 0f || cornerDepth[ic] <= 0f) continue;
 
-            into.Add(new ScreenTri(cornerAt[ia], cornerAt[ib], cornerAt[ic],
-                                   cornerDepth[ia], cornerDepth[ib], cornerDepth[ic]));
+            into.Add(cornerX[ia], cornerY[ia], cornerX[ib], cornerY[ib], cornerX[ic], cornerY[ic],
+                     cornerDepth[ia], cornerDepth[ib], cornerDepth[ic]);
         }
 
         return into.Count > 0;

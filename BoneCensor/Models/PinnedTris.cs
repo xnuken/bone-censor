@@ -1,7 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Numerics;
-using System.Threading.Tasks;
+using System.Runtime.Intrinsics;
 
 namespace BoneCensor;
 
@@ -11,20 +11,25 @@ namespace BoneCensor;
 /// one corner, which drops the triangles between them: the few-pixel grids
 /// these are drawn into don't need a dense body's detail. One bone per
 /// corner is close enough to see what is in front of what, as in Pick.
+///
+/// Corners are kept grouped by bone (bone b's are Runs[b] to Runs[b + 1]),
+/// with their coordinates also as separate X, Y and Z arrays, so Project can
+/// take one bone's matrix and run 16 corners at a time through AVX-512, or 8
+/// through AVX2, whichever the CPU has.
 internal sealed class PinnedTris
 {
     public string[] BoneNames = Array.Empty<string>();
     public short[] Bone = Array.Empty<short>();
     public Vector3[] Local = Array.Empty<Vector3>();
+    public int[] Runs = { 0 };
+    public float[] X = Array.Empty<float>();
+    public float[] Y = Array.Empty<float>();
+    public float[] Z = Array.Empty<float>();
 
     /// Three corners per triangle, into Bone and Local.
     public int[] Index = Array.Empty<int>();
 
     public int Count => Index.Length / 3;
-
-    /// Corners per worker when projecting; fewer than two batches' worth
-    /// stay on the calling thread.
-    private const int Batch = 4096;
 
     // Per bone: its live transform, times the camera when projecting.
     // Framework thread only.
@@ -40,11 +45,11 @@ internal sealed class PinnedTris
             world[v] = have[Bone[v]] ? Vector3.Transform(Local[v], boneMx[Bone[v]]) : new Vector3(float.NaN);
     }
 
-    /// Every corner posed and put on the screen, into `at` and `depth`
-    /// (Local.Length each). Depth is 0 where the bone isn't in `live` or
-    /// the corner is at or behind the camera plane. Returns how many posed
-    /// corners didn't project.
-    public int Project(Dictionary<string, BoneXf> live, Vector2[] at, float[] depth)
+    /// Every corner posed and put on the screen, into `sx`, `sy` and
+    /// `depth` (Local.Length each). Depth is 0 where the bone isn't in
+    /// `live` or the corner is at or behind the camera plane. Returns how
+    /// many posed corners didn't project.
+    public int Project(Dictionary<string, BoneXf> live, float[] sx, float[] sy, float[] depth)
     {
         if (!Projection.Valid)
         {
@@ -54,31 +59,109 @@ internal sealed class PinnedTris
 
         Matrices(live, Projection.ViewProj);
 
-        var n = Local.Length;
-        if (n < 2 * Batch) return ProjectRange(0, n, at, depth);
-
+        // On one thread: with AVX-512 a body's worth takes microseconds,
+        // less than handing it to others would.
+        var centre = Projection.ScreenCentre;
+        var half = Projection.ScreenHalf;
         var behind = 0;
-        Parallel.For(0, (n + Batch - 1) / Batch, b =>
+        for (var b = 0; b + 1 < Runs.Length; b++)
         {
-            var miss = ProjectRange(b * Batch, Math.Min((b + 1) * Batch, n), at, depth);
-            if (miss > 0) System.Threading.Interlocked.Add(ref behind, miss);
-        });
+            if (Runs[b] == Runs[b + 1]) continue;
+            if (!have[b])
+            {
+                Array.Clear(depth, Runs[b], Runs[b + 1] - Runs[b]);
+                continue;
+            }
+
+            behind += ProjectRun(boneMx[b], Runs[b], Runs[b + 1], centre, half, sx, sy, depth);
+        }
+
         return behind;
     }
 
-    private int ProjectRange(int from, int to, Vector2[] at, float[] depth)
+    /// One bone's corners [lo, hi) through `m`, 16 or 8 at a time where the
+    /// CPU can, the rest one by one. Each lane does what ClipToScreen does.
+    private int ProjectRun(in Matrix4x4 m, int lo, int hi, Vector2 centre, Vector2 half,
+                           float[] sx, float[] sy, float[] depth)
     {
         var behind = 0;
-        for (var v = from; v < to; v++)
-        {
-            depth[v] = 0f;
-            var b = Bone[v];
-            if (!have[b]) continue;
+        var v = lo;
 
-            if (Projection.ClipToScreen(Vector4.Transform(new Vector4(Local[v], 1f), boneMx[b]), out at[v], out var z))
+        if (Vector512.IsHardwareAccelerated && hi - v >= Vector512<float>.Count)
+        {
+            var m11 = Vector512.Create(m.M11); var m21 = Vector512.Create(m.M21);
+            var m31 = Vector512.Create(m.M31); var m41 = Vector512.Create(m.M41);
+            var m12 = Vector512.Create(m.M12); var m22 = Vector512.Create(m.M22);
+            var m32 = Vector512.Create(m.M32); var m42 = Vector512.Create(m.M42);
+            var m14 = Vector512.Create(m.M14); var m24 = Vector512.Create(m.M24);
+            var m34 = Vector512.Create(m.M34); var m44 = Vector512.Create(m.M44);
+            var cx = Vector512.Create(centre.X); var cy = Vector512.Create(centre.Y);
+            var hx = Vector512.Create(half.X); var hy = Vector512.Create(half.Y);
+            var minDepth = Vector512.Create(Projection.MinDepth);
+
+            for (; v + Vector512<float>.Count <= hi; v += Vector512<float>.Count)
+            {
+                var x = Vector512.Create(X.AsSpan(v));
+                var y = Vector512.Create(Y.AsSpan(v));
+                var z = Vector512.Create(Z.AsSpan(v));
+
+                var px = Vector512.FusedMultiplyAdd(x, m11, Vector512.FusedMultiplyAdd(y, m21, Vector512.FusedMultiplyAdd(z, m31, m41)));
+                var py = Vector512.FusedMultiplyAdd(x, m12, Vector512.FusedMultiplyAdd(y, m22, Vector512.FusedMultiplyAdd(z, m32, m42)));
+                var pw = Vector512.FusedMultiplyAdd(x, m14, Vector512.FusedMultiplyAdd(y, m24, Vector512.FusedMultiplyAdd(z, m34, m44)));
+
+                var ok = Vector512.GreaterThanOrEqual(pw, minDepth);       // NaN fails too
+                var inv = Vector512<float>.One / pw;
+                Vector512.FusedMultiplyAdd(hx, px * inv, cx).CopyTo(sx.AsSpan(v));
+                Vector512.FusedMultiplyAdd(-hy, py * inv, cy).CopyTo(sy.AsSpan(v));
+                Vector512.ConditionalSelect(ok, pw, Vector512<float>.Zero).CopyTo(depth.AsSpan(v));
+                behind += Vector512<float>.Count - BitOperations.PopCount(Vector512.ExtractMostSignificantBits(ok));
+            }
+        }
+
+        if (Vector256.IsHardwareAccelerated && hi - v >= Vector256<float>.Count)
+        {
+            var m11 = Vector256.Create(m.M11); var m21 = Vector256.Create(m.M21);
+            var m31 = Vector256.Create(m.M31); var m41 = Vector256.Create(m.M41);
+            var m12 = Vector256.Create(m.M12); var m22 = Vector256.Create(m.M22);
+            var m32 = Vector256.Create(m.M32); var m42 = Vector256.Create(m.M42);
+            var m14 = Vector256.Create(m.M14); var m24 = Vector256.Create(m.M24);
+            var m34 = Vector256.Create(m.M34); var m44 = Vector256.Create(m.M44);
+            var cx = Vector256.Create(centre.X); var cy = Vector256.Create(centre.Y);
+            var hx = Vector256.Create(half.X); var hy = Vector256.Create(half.Y);
+            var minDepth = Vector256.Create(Projection.MinDepth);
+
+            for (; v + Vector256<float>.Count <= hi; v += Vector256<float>.Count)
+            {
+                var x = Vector256.Create(X.AsSpan(v));
+                var y = Vector256.Create(Y.AsSpan(v));
+                var z = Vector256.Create(Z.AsSpan(v));
+
+                var px = Vector256.FusedMultiplyAdd(x, m11, Vector256.FusedMultiplyAdd(y, m21, Vector256.FusedMultiplyAdd(z, m31, m41)));
+                var py = Vector256.FusedMultiplyAdd(x, m12, Vector256.FusedMultiplyAdd(y, m22, Vector256.FusedMultiplyAdd(z, m32, m42)));
+                var pw = Vector256.FusedMultiplyAdd(x, m14, Vector256.FusedMultiplyAdd(y, m24, Vector256.FusedMultiplyAdd(z, m34, m44)));
+
+                var ok = Vector256.GreaterThanOrEqual(pw, minDepth);
+                var inv = Vector256<float>.One / pw;
+                Vector256.FusedMultiplyAdd(hx, px * inv, cx).CopyTo(sx.AsSpan(v));
+                Vector256.FusedMultiplyAdd(-hy, py * inv, cy).CopyTo(sy.AsSpan(v));
+                Vector256.ConditionalSelect(ok, pw, Vector256<float>.Zero).CopyTo(depth.AsSpan(v));
+                behind += Vector256<float>.Count - BitOperations.PopCount(Vector256.ExtractMostSignificantBits(ok));
+            }
+        }
+
+        for (; v < hi; v++)
+        {
+            if (Projection.ClipToScreen(Vector4.Transform(new Vector4(X[v], Y[v], Z[v], 1f), m), out var s, out var z))
+            {
+                sx[v] = s.X;
+                sy[v] = s.Y;
                 depth[v] = z;
+            }
             else
+            {
+                depth[v] = 0f;
                 behind++;
+            }
         }
 
         return behind;
@@ -187,23 +270,47 @@ internal sealed class PinnedTris
             return true;
         }
 
+        /// The triangles, corners grouped by bone.
         public PinnedTris Build()
         {
-            var local = new Vector3[bone.Count];
-            for (var i = 0; i < local.Length; i++)
+            var n = bone.Count;
+            var runs = new int[boneNames.Count + 1];
+            foreach (var b in bone) runs[b + 1]++;
+            for (var b = 0; b < boneNames.Count; b++) runs[b + 1] += runs[b];
+
+            // Where each corner goes: after the earlier bones' corners.
+            var next = (int[])runs.Clone();
+            var to = new int[n];
+            for (var i = 0; i < n; i++) to[i] = next[bone[i]]++;
+
+            var t = new PinnedTris
+            {
+                BoneNames = boneNames.ToArray(),
+                Bone = new short[n],
+                Local = new Vector3[n],
+                Runs = runs,
+                X = new float[n],
+                Y = new float[n],
+                Z = new float[n],
+                Index = new int[index.Count],
+            };
+
+            for (var i = 0; i < n; i++)
             {
                 var b = bind[boneNames[bone[i]]];
                 var p = sum[i] / Math.Max(count[i], 1);
-                local[i] = Vector3.Transform(p - b.Pos, Quaternion.Inverse(b.Rot)) / b.Scale;
+                var l = Vector3.Transform(p - b.Pos, Quaternion.Inverse(b.Rot)) / b.Scale;
+
+                var at = to[i];
+                t.Bone[at] = bone[i];
+                t.Local[at] = l;
+                t.X[at] = l.X;
+                t.Y[at] = l.Y;
+                t.Z[at] = l.Z;
             }
 
-            return new PinnedTris
-            {
-                BoneNames = boneNames.ToArray(),
-                Bone = bone.ToArray(),
-                Local = local,
-                Index = index.ToArray(),
-            };
+            for (var k = 0; k < index.Count; k++) t.Index[k] = to[index[k]];
+            return t;
         }
 
         /// A triangle's key in `seen`, its corners in order. Its last number

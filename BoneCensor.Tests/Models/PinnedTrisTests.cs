@@ -141,21 +141,102 @@ public class PinnedTrisTests
 
         var world = new Vector3[t.Local.Length];
         t.Pose(live, world);
-        var at = new Vector2[t.Local.Length];
+        var sx = new float[t.Local.Length];
+        var sy = new float[t.Local.Length];
         var depth = new float[t.Local.Length];
-        Assert.Equal(0, t.Project(live, at, depth));
+        Assert.Equal(0, t.Project(live, sx, sy, depth));
 
         for (var v = 0; v < world.Length; v++)
         {
             Assert.True(Projection.WorldToScreen(world[v], out var want, out var z));
-            Assert.True(Vector2.Distance(want, at[v]) < 0.01f, $"corner {v}: want {want}, got {at[v]}");
+            Assert.True(Vector2.Distance(want, new Vector2(sx[v], sy[v])) < 0.01f, $"corner {v}: want {want}");
             Assert.Equal(z, depth[v], 3);
         }
 
         // Bone b moved behind the camera: its corners don't project.
         live["b"] = Xf(new Vector3(0, 1, 10), Quaternion.Identity);
-        Assert.Equal(2, t.Project(live, at, depth));
+        Assert.Equal(2, t.Project(live, sx, sy, depth));
         Assert.Equal(0f, depth[2]);
+    }
+
+    /// Enough corners per bone (27: 16 + 8 + 3) that the AVX-512, AVX2 and
+    /// one-by-one paths all run, some of them behind the camera, against
+    /// posing then projecting each corner. Run with DOTNET_PreferredVectorBitWidth=256
+    /// or =128 to check the narrower paths alone.
+    [Fact]
+    public void ProjectingManyCornersMatchesOneAtATime()
+    {
+        var view = Matrix4x4.CreateLookAt(new Vector3(0, 1, 2), new Vector3(0, 1, 0), Vector3.UnitY);
+        Projection.SetForTests(view * Matrix4x4.CreatePerspectiveFieldOfView(1f, 16f / 9f, 0.1f, 100f),
+                               new Vector2(1920, 1080));
+
+        var rnd = new Random(7);
+        var bind = new Dictionary<string, BoneXf>(StringComparer.Ordinal);
+        var live = new Dictionary<string, BoneXf>(StringComparer.Ordinal);
+        var names = new[] { "a", "b", "c", "d" };
+        foreach (var name in names)
+        {
+            bind[name] = Xf(new Vector3(rnd.NextSingle(), rnd.NextSingle(), rnd.NextSingle()), Quaternion.Identity);
+            live[name] = new BoneXf(new Vector3(rnd.NextSingle() - 0.5f, 1f, rnd.NextSingle() * 3f - 1f),
+                                    Quaternion.CreateFromYawPitchRoll(rnd.NextSingle() * 6f, rnd.NextSingle(), 0.3f),
+                                    new Vector3(1f, 1.2f, 0.9f), Vector3.One);
+        }
+        live.Remove("d");                                   // its corners don't pose
+
+        const int PerBone = 27;
+        var n = names.Length * PerBone;
+        var geo = new MdlGeometry
+        {
+            Positions = new Vector3[n],
+            DominantBone = new short[n],
+            BoneNames = names,
+            Triangles = new int[n],
+        };
+        for (var i = 0; i < n; i++)
+        {
+            geo.Positions[i] = new Vector3(rnd.NextSingle(), rnd.NextSingle(), rnd.NextSingle()) * 2f - Vector3.One;
+            geo.DominantBone[i] = (short)(i % names.Length);
+        }
+
+        // Triangles of one bone's corners each, so every corner is used.
+        var b = new PinnedTris.Builder(bind);
+        var tris = new List<int>();
+        for (var k = 0; k < names.Length; k++)
+        {
+            var mine = new List<int>();
+            for (var i = k; i < n; i += names.Length) mine.Add(i);
+            for (var i = 0; i + 2 < mine.Count; i += 3) tris.AddRange(new[] { mine[i], mine[i + 1], mine[i + 2] });
+        }
+        geo.Triangles = tris.ToArray();
+        for (var t = 0; t < tris.Count / 3; t++) Assert.True(b.Add(0, geo, t));
+        var pinned = b.Build();
+        Assert.Equal(n, pinned.Local.Length);
+
+        var world = new Vector3[n];
+        pinned.Pose(live, world);
+        var sx = new float[n];
+        var sy = new float[n];
+        var depth = new float[n];
+        var behind = pinned.Project(live, sx, sy, depth);
+
+        var wantBehind = 0;
+        for (var v = 0; v < n; v++)
+        {
+            if (float.IsNaN(world[v].X)) { Assert.Equal(0f, depth[v]); continue; }
+
+            if (!Projection.WorldToScreen(world[v], out var want, out var z))
+            {
+                wantBehind++;
+                Assert.Equal(0f, depth[v]);
+                continue;
+            }
+
+            Assert.True(Vector2.Distance(want, new Vector2(sx[v], sy[v])) < 0.05f, $"corner {v}: want {want}, got {sx[v]}, {sy[v]}");
+            Assert.Equal(z, depth[v], 3);
+        }
+
+        Assert.True(wantBehind > 0, "some corners should be behind the camera");
+        Assert.Equal(wantBehind, behind);
     }
 
     private static void AssertNear(Vector3 want, Vector3 got)

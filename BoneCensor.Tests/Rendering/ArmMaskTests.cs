@@ -1,3 +1,4 @@
+﻿using System;
 using System.Collections.Generic;
 using System.Numerics;
 using Xunit;
@@ -12,17 +13,17 @@ public class ArmMaskTests
     private static readonly Vector2 Hi = new(300f, 300f);
 
     /// A screen rectangle as two triangles, all at one depth.
-    private static List<ScreenTri> Rect(float x0, float y0, float x1, float y1, float z) => new()
+    private static ScreenTris Rect(float x0, float y0, float x1, float y1, float z) => new()
     {
         new(new(x0, y0), new(x1, y0), new(x1, y1), z, z, z),
         new(new(x0, y0), new(x1, y1), new(x0, y1), z, z, z),
     };
 
-    private static readonly List<ScreenTri> None = new();
+    private static readonly ScreenTris None = new();
 
     // A torso filling the area at 2 m, and an arm strip down its middle.
-    private static List<ScreenTri> Body => Rect(50, 50, 350, 350, 2f);
-    private static List<ScreenTri> Arm(float z) => Rect(170, 0, 230, 400, z);
+    private static ScreenTris Body => Rect(50, 50, 350, 350, 2f);
+    private static ScreenTris Arm(float z) => Rect(170, 0, 230, 400, z);
 
     [Fact]
     public void AnArmInFrontShowsButNotItsEdge()
@@ -63,7 +64,7 @@ public class ArmMaskTests
     {
         // The body sloping from 1 m at the left to 3 m at the right, with an
         // arm at 2 m over all of it: in front of the right half only.
-        var body = new List<ScreenTri>
+        var body = new ScreenTris
         {
             new(new(100, 100), new(300, 100), new(300, 300), 1f, 3f, 3f),
             new(new(100, 100), new(300, 300), new(100, 300), 1f, 3f, 1f),
@@ -102,7 +103,7 @@ public class ArmMaskTests
     [Fact]
     public void RectanglesCoverExactlyTheShownCellsWithoutOverlapping()
     {
-        var arms = new List<ScreenTri>();
+        var arms = new ScreenTris();
         arms.AddRange(Rect(150, 0, 190, 400, 1f));
         arms.AddRange(Rect(0, 220, 400, 260, 1f));
         var m = new ArmMask();
@@ -133,6 +134,82 @@ public class ArmMaskTests
         // Runs with the same ends down the rows are one rectangle.
         Assert.True(m.Rects.Count < m.H);
     }
+
+    /// Hundreds of random triangles, so the 16- and 8-at-a-time checks run,
+    /// against every cell tested against every triangle directly. Run with
+    /// DOTNET_PreferredVectorBitWidth=256 or =128 to check the narrower
+    /// paths alone.
+    [Fact]
+    public void ManyTrianglesGiveTheSameMaskAsCheckingEveryCell()
+    {
+        var rnd = new Random(3);
+        ScreenTris RandomTris(int n, float z0, float z1)
+        {
+            var t = new ScreenTris();
+            for (var i = 0; i < n; i++)
+            {
+                var c = new Vector2(rnd.NextSingle() * 500f, rnd.NextSingle() * 500f);
+                var s = 2f + rnd.NextSingle() * 60f;
+                Vector2 P() => c + new Vector2(rnd.NextSingle() - 0.5f, rnd.NextSingle() - 0.5f) * s;
+                float Z() => z0 + rnd.NextSingle() * (z1 - z0);
+                t.Add(new ScreenTri(P(), P(), P(), Z(), Z(), Z()));
+            }
+            return t;
+        }
+
+        var arms = RandomTris(700, 1.0f, 1.6f);
+        var body = RandomTris(900, 1.2f, 2.2f);
+        var m = new ArmMask();
+        Assert.True(m.Build(new(50, 50), new(450, 450), arms, body, ViewMin, ViewMax));
+
+        // Nearest depth at each cell middle, from every triangle.
+        float Nearest(ScreenTris tris, Vector2 p)
+        {
+            var best = float.PositiveInfinity;
+            foreach (var t in tris)
+            {
+                var area = Cross(t.B - t.A, t.C - t.A);
+                if (MathF.Abs(area) < 1e-6f) continue;
+                var wa = Cross(t.B - p, t.C - p) / area;
+                var wb = Cross(t.C - p, t.A - p) / area;
+                var wc = 1f - wa - wb;
+                if (wa < 0f || wb < 0f || wc < 0f) continue;
+                best = MathF.Min(best, 1f / (wa / t.Za + wb / t.Zb + wc / t.Zc));
+            }
+            return best;
+        }
+
+        var shows = new bool[m.W * m.H];
+        for (var y = 0; y < m.H; y++)
+        for (var x = 0; x < m.W; x++)
+        {
+            var p = m.Origin + new Vector2((x + 0.5f) * m.Cell, (y + 0.5f) * m.Cell);
+            var a = Nearest(arms, p);
+            shows[y * m.W + x] = float.IsFinite(a) && a < Nearest(body, p) - ArmMask.InFront;
+        }
+
+        var mismatches = 0;
+        for (var y = 0; y < m.H; y++)
+        for (var x = 0; x < m.W; x++)
+        {
+            var on = shows[y * m.W + x];
+            for (var dy = -1; dy <= 1 && on; dy++)
+            for (var dx = -1; dx <= 1 && on; dx++)
+            {
+                var xx = x + dx;
+                var yy = y + dy;
+                on = xx < 0 || xx >= m.W || yy < 0 || yy >= m.H || shows[yy * m.W + xx];
+            }
+
+            if (on != m.On[y * m.W + x]) mismatches++;
+        }
+
+        // Rounding can flip a cell whose middle sits exactly on an edge.
+        Assert.True(mismatches <= m.W * m.H / 1000, $"{mismatches} of {m.W * m.H} cells differ");
+        Assert.Contains(true, m.On);
+    }
+
+    private static float Cross(Vector2 a, Vector2 b) => a.X * b.Y - a.Y * b.X;
 
     [Fact]
     public void ArmBonesAreArmsHandsAndFingersOnly()

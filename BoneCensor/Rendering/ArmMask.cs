@@ -1,12 +1,61 @@
 ﻿using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Numerics;
-using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace BoneCensor;
 
 /// A triangle on screen, with each corner's view depth in metres.
 internal readonly record struct ScreenTri(Vector2 A, Vector2 B, Vector2 C, float Za, float Zb, float Zc);
+
+/// Triangles on screen, each coordinate in its own array, so ArmMask can
+/// look at 16 of them at a time through AVX-512, or 8 through AVX2.
+internal sealed class ScreenTris : IEnumerable<ScreenTri>
+{
+    public float[] Ax = Array.Empty<float>(), Ay = Array.Empty<float>();
+    public float[] Bx = Array.Empty<float>(), By = Array.Empty<float>();
+    public float[] Cx = Array.Empty<float>(), Cy = Array.Empty<float>();
+    public float[] Za = Array.Empty<float>(), Zb = Array.Empty<float>(), Zc = Array.Empty<float>();
+    public int Count;
+
+    public void Clear() => Count = 0;
+
+    public void Add(in ScreenTri t)
+        => Add(t.A.X, t.A.Y, t.B.X, t.B.Y, t.C.X, t.C.Y, t.Za, t.Zb, t.Zc);
+
+    public void Add(float ax, float ay, float bx, float by, float cx, float cy, float za, float zb, float zc)
+    {
+        if (Count == Ax.Length) Grow();
+        var i = Count++;
+        Ax[i] = ax; Ay[i] = ay; Bx[i] = bx; By[i] = by; Cx[i] = cx; Cy[i] = cy;
+        Za[i] = za; Zb[i] = zb; Zc[i] = zc;
+    }
+
+    public void AddRange(IEnumerable<ScreenTri> tris)
+    {
+        foreach (var t in tris) Add(t);
+    }
+
+    public ScreenTri this[int i]
+        => new(new(Ax[i], Ay[i]), new(Bx[i], By[i]), new(Cx[i], Cy[i]), Za[i], Zb[i], Zc[i]);
+
+    public IEnumerator<ScreenTri> GetEnumerator()
+    {
+        for (var i = 0; i < Count; i++) yield return this[i];
+    }
+
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    private void Grow()
+    {
+        var n = Math.Max(Ax.Length * 2, 256);
+        Array.Resize(ref Ax, n); Array.Resize(ref Ay, n);
+        Array.Resize(ref Bx, n); Array.Resize(ref By, n);
+        Array.Resize(ref Cx, n); Array.Resize(ref Cy, n);
+        Array.Resize(ref Za, n); Array.Resize(ref Zb, n); Array.Resize(ref Zc, n);
+    }
+}
 
 /// Where a character's arm is what shows on screen, inside a region that was
 /// just censored, so it can be painted back from the game frame. The area is
@@ -54,7 +103,7 @@ internal sealed class ArmMask
 
     /// Starts the mask over [lo, hi], clamped to the view, with the arms.
     /// False when no arm lands there; then there's nothing to paint back.
-    public bool FindArms(Vector2 lo, Vector2 hi, List<ScreenTri> arms, Vector2 viewMin, Vector2 viewMax)
+    public bool FindArms(Vector2 lo, Vector2 hi, ScreenTris arms, Vector2 viewMin, Vector2 viewMax)
     {
         Rects.Clear();
         W = H = 0;
@@ -80,7 +129,7 @@ internal sealed class ArmMask
         if (On.Length != n) On = new bool[n];
 
         Array.Fill(arm, float.PositiveInfinity, 0, n);
-        foreach (ref readonly var t in CollectionsMarshal.AsSpan(arms)) Raster(t, arm, 0, 0, W - 1, H - 1, float.PositiveInfinity);
+        RasterAll(arms, arm, 0, 0, W - 1, H - 1, float.PositiveInfinity);
 
         ax0 = ay0 = int.MaxValue;
         ax1 = ay1 = -1;
@@ -100,7 +149,7 @@ internal sealed class ArmMask
 
     /// Finishes the mask with the rest of the body, after FindArms found an
     /// arm. False when none of it shows.
-    public bool Finish(List<ScreenTri> rest)
+    public bool Finish(ScreenTris rest)
     {
         Rects.Clear();
         if (ax1 < 0 || W == 0) return false;
@@ -110,7 +159,7 @@ internal sealed class ArmMask
 
         // Anything at least InFront behind the arm's farthest point can't
         // be in front of it anywhere.
-        foreach (ref readonly var t in CollectionsMarshal.AsSpan(rest)) Raster(t, body, ax0, ay0, ax1, ay1, armFar + InFront);
+        RasterAll(rest, body, ax0, ay0, ax1, ay1, armFar + InFront);
 
         for (var i = 0; i < n; i++)
             shows[i] = float.IsFinite(arm[i]) && arm[i] < body[i] - InFront;
@@ -137,7 +186,7 @@ internal sealed class ArmMask
     }
 
     /// Both steps at once.
-    public bool Build(Vector2 lo, Vector2 hi, List<ScreenTri> arms, List<ScreenTri> rest, Vector2 viewMin, Vector2 viewMax)
+    public bool Build(Vector2 lo, Vector2 hi, ScreenTris arms, ScreenTris rest, Vector2 viewMin, Vector2 viewMax)
         => FindArms(lo, hi, arms, viewMin, viewMax) && Finish(rest);
 
     /// Whether the cell under `p` is painted back.
@@ -149,21 +198,100 @@ internal sealed class ArmMask
         return x >= 0 && x < W && y >= 0 && y < H && On[y * W + x];
     }
 
-    /// The nearest depth of `t` at each cell middle it covers within cells
-    /// [cx0, cx1] x [cy0, cy1], kept in `depth` where nearer than what's
-    /// there. A triangle wholly at or beyond `far` is skipped. Depth is
-    /// interpolated as 1/z, which is what is linear across the screen.
-    private void Raster(in ScreenTri t, float[] depth, int cx0, int cy0, int cx1, int cy1, float far)
+    /// Every triangle of `tris` through Raster. Most of a body is elsewhere
+    /// on the screen, behind, or small enough to miss every cell middle, so
+    /// 16 or 8 triangles at a time are checked for that first, where the CPU
+    /// can, and only the rest are drawn one by one.
+    private void RasterAll(ScreenTris tris, float[] depth, int cx0, int cy0, int cx1, int cy1, float far)
     {
-        // Cheapest rejections first: most of a body is elsewhere or behind.
-        if (t.Za >= far && t.Zb >= far && t.Zc >= far) return;
+        var inv = 1f / Cell;
+        var i = 0;
+
+        if (Vector512.IsHardwareAccelerated)
+        {
+            var vInv = Vector512.Create(inv);
+            var ox = Vector512.Create(Origin.X * inv + 0.5f);
+            var oy = Vector512.Create(Origin.Y * inv + 0.5f);
+            var vx0 = Vector512.Create((float)cx0); var vx1 = Vector512.Create((float)cx1);
+            var vy0 = Vector512.Create((float)cy0); var vy1 = Vector512.Create((float)cy1);
+            var vFar = Vector512.Create(far);
+
+            for (; i + Vector512<float>.Count <= tris.Count; i += Vector512<float>.Count)
+            {
+                var ax = Vector512.Create(tris.Ax.AsSpan(i)); var bx = Vector512.Create(tris.Bx.AsSpan(i));
+                var cx = Vector512.Create(tris.Cx.AsSpan(i));
+                var ay = Vector512.Create(tris.Ay.AsSpan(i)); var by = Vector512.Create(tris.By.AsSpan(i));
+                var cy = Vector512.Create(tris.Cy.AsSpan(i));
+
+                // Cell indices whose middles the bounds reach, as in Raster.
+                var x0 = Vector512.Max(Vector512.Ceiling(Vector512.FusedMultiplyAdd(Vector512.Min(ax, Vector512.Min(bx, cx)), vInv, -ox)), vx0);
+                var x1 = Vector512.Min(Vector512.Floor(Vector512.FusedMultiplyAdd(Vector512.Max(ax, Vector512.Max(bx, cx)), vInv, -ox)), vx1);
+                var y0 = Vector512.Max(Vector512.Ceiling(Vector512.FusedMultiplyAdd(Vector512.Min(ay, Vector512.Min(by, cy)), vInv, -oy)), vy0);
+                var y1 = Vector512.Min(Vector512.Floor(Vector512.FusedMultiplyAdd(Vector512.Max(ay, Vector512.Max(by, cy)), vInv, -oy)), vy1);
+
+                var behind = Vector512.GreaterThanOrEqual(Vector512.Create(tris.Za.AsSpan(i)), vFar) &
+                             Vector512.GreaterThanOrEqual(Vector512.Create(tris.Zb.AsSpan(i)), vFar) &
+                             Vector512.GreaterThanOrEqual(Vector512.Create(tris.Zc.AsSpan(i)), vFar);
+                var keep = Vector512.LessThanOrEqual(x0, x1) & Vector512.LessThanOrEqual(y0, y1) & ~behind;
+
+                for (var bits = Vector512.ExtractMostSignificantBits(keep); bits != 0; bits &= bits - 1)
+                    Raster(tris, i + BitOperations.TrailingZeroCount(bits), depth, cx0, cy0, cx1, cy1, far);
+            }
+        }
+        else if (Vector256.IsHardwareAccelerated)
+        {
+            var vInv = Vector256.Create(inv);
+            var ox = Vector256.Create(Origin.X * inv + 0.5f);
+            var oy = Vector256.Create(Origin.Y * inv + 0.5f);
+            var vx0 = Vector256.Create((float)cx0); var vx1 = Vector256.Create((float)cx1);
+            var vy0 = Vector256.Create((float)cy0); var vy1 = Vector256.Create((float)cy1);
+            var vFar = Vector256.Create(far);
+
+            for (; i + Vector256<float>.Count <= tris.Count; i += Vector256<float>.Count)
+            {
+                var ax = Vector256.Create(tris.Ax.AsSpan(i)); var bx = Vector256.Create(tris.Bx.AsSpan(i));
+                var cx = Vector256.Create(tris.Cx.AsSpan(i));
+                var ay = Vector256.Create(tris.Ay.AsSpan(i)); var by = Vector256.Create(tris.By.AsSpan(i));
+                var cy = Vector256.Create(tris.Cy.AsSpan(i));
+
+                var x0 = Vector256.Max(Vector256.Ceiling(Vector256.FusedMultiplyAdd(Vector256.Min(ax, Vector256.Min(bx, cx)), vInv, -ox)), vx0);
+                var x1 = Vector256.Min(Vector256.Floor(Vector256.FusedMultiplyAdd(Vector256.Max(ax, Vector256.Max(bx, cx)), vInv, -ox)), vx1);
+                var y0 = Vector256.Max(Vector256.Ceiling(Vector256.FusedMultiplyAdd(Vector256.Min(ay, Vector256.Min(by, cy)), vInv, -oy)), vy0);
+                var y1 = Vector256.Min(Vector256.Floor(Vector256.FusedMultiplyAdd(Vector256.Max(ay, Vector256.Max(by, cy)), vInv, -oy)), vy1);
+
+                var behind = Vector256.GreaterThanOrEqual(Vector256.Create(tris.Za.AsSpan(i)), vFar) &
+                             Vector256.GreaterThanOrEqual(Vector256.Create(tris.Zb.AsSpan(i)), vFar) &
+                             Vector256.GreaterThanOrEqual(Vector256.Create(tris.Zc.AsSpan(i)), vFar);
+                var keep = Vector256.LessThanOrEqual(x0, x1) & Vector256.LessThanOrEqual(y0, y1) & ~behind;
+
+                for (var bits = Vector256.ExtractMostSignificantBits(keep); bits != 0; bits &= bits - 1)
+                    Raster(tris, i + BitOperations.TrailingZeroCount(bits), depth, cx0, cy0, cx1, cy1, far);
+            }
+        }
+
+        for (; i < tris.Count; i++) Raster(tris, i, depth, cx0, cy0, cx1, cy1, far);
+    }
+
+    /// The nearest depth of triangle `i` at each cell middle it covers
+    /// within cells [cx0, cx1] x [cy0, cy1], kept in `depth` where nearer
+    /// than what's there. A triangle wholly at or beyond `far` is skipped.
+    /// Depth is interpolated as 1/z, which is what is linear across the
+    /// screen.
+    private void Raster(ScreenTris tris, int i, float[] depth, int cx0, int cy0, int cx1, int cy1, float far)
+    {
+        float za = tris.Za[i], zb = tris.Zb[i], zc = tris.Zc[i];
+        if (za >= far && zb >= far && zc >= far) return;
+
+        var a = new Vector2(tris.Ax[i], tris.Ay[i]);
+        var b = new Vector2(tris.Bx[i], tris.By[i]);
+        var c = new Vector2(tris.Cx[i], tris.Cy[i]);
 
         // Cell indices whose middles the triangle's bounds reach.
         var inv = 1f / Cell;
-        var lx = (MathF.Min(t.A.X, MathF.Min(t.B.X, t.C.X)) - Origin.X) * inv - 0.5f;
-        var hx = (MathF.Max(t.A.X, MathF.Max(t.B.X, t.C.X)) - Origin.X) * inv - 0.5f;
-        var ly = (MathF.Min(t.A.Y, MathF.Min(t.B.Y, t.C.Y)) - Origin.Y) * inv - 0.5f;
-        var hy = (MathF.Max(t.A.Y, MathF.Max(t.B.Y, t.C.Y)) - Origin.Y) * inv - 0.5f;
+        var lx = (MathF.Min(a.X, MathF.Min(b.X, c.X)) - Origin.X) * inv - 0.5f;
+        var hx = (MathF.Max(a.X, MathF.Max(b.X, c.X)) - Origin.X) * inv - 0.5f;
+        var ly = (MathF.Min(a.Y, MathF.Min(b.Y, c.Y)) - Origin.Y) * inv - 0.5f;
+        var hy = (MathF.Max(a.Y, MathF.Max(b.Y, c.Y)) - Origin.Y) * inv - 0.5f;
         if (!(hx >= cx0 && lx <= cx1 && hy >= cy0 && ly <= cy1)) return;          // also NaN
 
         var x0 = Math.Max((int)MathF.Ceiling(lx), cx0);
@@ -172,9 +300,9 @@ internal sealed class ArmMask
         var y1 = Math.Min((int)MathF.Floor(hy), cy1);
         if (x0 > x1 || y0 > y1) return;                     // small, between cell middles
 
-        var area = Cross(t.B - t.A, t.C - t.A);
+        var area = Cross(b - a, c - a);
         if (MathF.Abs(area) < 1e-6f) return;
-        if (!(t.Za > 0f && t.Zb > 0f && t.Zc > 0f)) return;
+        if (!(za > 0f && zb > 0f && zc > 0f)) return;
 
         var ia = 1f / area;
 
@@ -182,14 +310,14 @@ internal sealed class ArmMask
         for (var x = x0; x <= x1; x++)
         {
             var p = Origin + new Vector2((x + 0.5f) * Cell, (y + 0.5f) * Cell);
-            var wa = Cross(t.B - p, t.C - p) * ia;
-            var wb = Cross(t.C - p, t.A - p) * ia;
+            var wa = Cross(b - p, c - p) * ia;
+            var wb = Cross(c - p, a - p) * ia;
             var wc = 1f - wa - wb;
             if (wa < 0f || wb < 0f || wc < 0f) continue;
 
-            var z = 1f / (wa / t.Za + wb / t.Zb + wc / t.Zc);
-            var i = y * W + x;
-            if (z < depth[i]) depth[i] = z;
+            var z = 1f / (wa / za + wb / zb + wc / zc);
+            var k = y * W + x;
+            if (z < depth[k]) depth[k] = z;
         }
     }
 
