@@ -216,6 +216,38 @@ public class ArmMaskTests
     private static float Cross(Vector2 a, Vector2 b) => a.X * b.Y - a.Y * b.X;
 
     [Fact]
+    public void ArmsOfSeveralCharactersAllShow()
+    {
+        // Two people's arms, at different depths, both in front of the body.
+        var m = new ArmMask();
+        Assert.True(m.FindArms(Lo, Hi, new[] { Rect(120, 0, 160, 400, 1.5f), Rect(240, 0, 280, 400, 1.8f) },
+                               ViewMin, ViewMax));
+        Assert.True(m.Finish(new[] { Body }));
+
+        Assert.True(m.Covers(new Vector2(140, 200)));
+        Assert.True(m.Covers(new Vector2(260, 200)));
+        Assert.False(m.Covers(new Vector2(200, 200)));
+    }
+
+    [Fact]
+    public void WhatIsNearAnyRegionCanHideAnArm()
+    {
+        // Another region's body, at 1.2 m, is in front of the arm's right
+        // half; this region's at 2 m is behind all of it.
+        var m = new ArmMask();
+        Assert.True(m.FindArms(Lo, Hi, new[] { Rect(150, 0, 250, 400, 1.5f) }, ViewMin, ViewMax));
+        Assert.True(m.Finish(new[] { Body, Rect(200, 0, 400, 400, 1.2f) }));
+
+        Assert.True(m.Covers(new Vector2(170, 200)));
+        Assert.False(m.Covers(new Vector2(230, 200)));
+
+        // And with nothing near at all, the whole arm shows.
+        Assert.True(m.FindArms(Lo, Hi, new[] { Rect(150, 0, 250, 400, 1.5f) }, ViewMin, ViewMax));
+        Assert.True(m.Finish(Array.Empty<ScreenTris>()));
+        Assert.True(m.Covers(new Vector2(230, 200)));
+    }
+
+    [Fact]
     public void ArmBonesAreArmsHandsAndFingersOnly()
     {
         foreach (var b in new[] { "j_ude_a_l", "j_ude_b_r", "j_te_l", "j_oya_a_r", "j_hito_b_l", "j_naka_a_r",

@@ -18,9 +18,27 @@ internal sealed class CensorRenderer
     private readonly Genitals genitals;
     private readonly EffectPainter painter;
     private readonly List<Vector2> coverScratch = new(32);
-    private readonly ArmMask armMask = new();
     private readonly List<Blob> blobs = new(16);
-    private readonly Dictionary<string, BoneXf> bones = new(256, StringComparer.Ordinal);
+
+    // Each character's bones this frame, kept until the arm pass is done.
+    private readonly List<Dictionary<string, BoneXf>> bonePool = new();
+    private int bonesUsed;
+
+    // For the arm pass: every region painted, whose arms might be over it,
+    // and the whole-body boxes, where nothing is known to show an arm.
+    private readonly record struct Painted(ulong Owner, CensorRule Rule, RegionCover? Cover,
+                                           Dictionary<string, BoneXf> Bones, Vector2 Lo, Vector2 Hi);
+    private readonly List<Painted> painted = new(64);
+    private readonly List<(object Actor, ulong Id, Dictionary<string, BoneXf> Bones)> armOwners = new(16);
+    private readonly List<(Vector2 Lo, Vector2 Hi)> boxes = new(8);
+    private readonly HashSet<ulong> targetIds = new();
+    private readonly List<ScreenTris> armSets = new(8);
+    private readonly List<ScreenTris> nearSets = new(16);
+    private readonly ArmMask armMask = new();
+
+    /// How close (metres) someone who isn't censored has to be to someone
+    /// who is for their arms to be shown over that person's regions.
+    private const float ArmOwnerReach = 3f;
     private readonly FrameCost cost;
     private readonly PlayerCopies copies = new();
     private readonly List<(ICharacter Chr, ICharacter? Player, CharacterTraits Traits, float Depth)> targets = new(64);
@@ -124,6 +142,11 @@ internal sealed class CensorRenderer
 
         targets.Sort((x, y) => x.Depth.CompareTo(y.Depth));
 
+        bonesUsed = 0;
+        painted.Clear();
+        armOwners.Clear();
+        boxes.Clear();
+
         foreach (var (chr, player, traits, _) in targets)
         {
             var who = anyPlayerOverrides ? NameCache.Key(player ?? chr) : null;
@@ -138,6 +161,7 @@ internal sealed class CensorRenderer
                 continue;
             }
 
+            var bones = Bones();
             if (!SkeletonReader.TryGetBones(chr.Address, bones))
             {
                 if (cfg.FailSafeFullBody && CoverFor(traits, who) is { } safeLook) DrawFallback(dl, chr, safeLook);
@@ -149,6 +173,7 @@ internal sealed class CensorRenderer
             var frame  = BodyFrame.Build(bones, yawFwd);
             var actor  = useMesh ? meshCover.Actor(chr) : null;
             cutShort = false;
+            if (cfg.MeshCoverShowArms && actor != null) armOwners.Add((actor, chr.GameObjectId, bones));
 
             foreach (var rule in cfg.Rules)
             {
@@ -223,7 +248,6 @@ internal sealed class CensorRenderer
 
                 var coverPx = 0f;
                 var coverAt = default(Vector2);
-                var armShown = false;
                 if (visible)
                 {
                     // Every screen piece of the region first, then the stack
@@ -248,13 +272,10 @@ internal sealed class CensorRenderer
                     ReportHuge(chr, rule, drewMesh, pa, radius, pb != null);
                     Paint(dl, chr, rule, frame, pa, traits, cover?.Exposure ?? Exposure.Unknown);
 
-                    // Their own arm passing in front, painted back over every
-                    // layer. A region on an arm is what's being censored.
-                    if (cfg.MeshCoverShowArms && blobs.Count > 0 && !MeshCover.IsArmBone(rule.BoneA))
+                    if (cfg.MeshCoverShowArms && blobs.Count > 0)
                     {
                         PaintedArea(cfg.EffectsFor(rule), out var lo, out var hi);
-                        armShown = meshCover.TryArms(actor, cover, bones, lo, hi, armMask) &&
-                                   painter.Restore(dl, armMask.Rects);
+                        painted.Add(new Painted(chr.GameObjectId, rule, cover, bones, lo, hi));
                     }
                 }
 
@@ -268,9 +289,6 @@ internal sealed class CensorRenderer
                         foreach (var sp in coverScratch) dl.AddCircleFilled(sp, 2f, 0xFFFF00FFu);
                     }
 
-                    if (armShown)
-                        foreach (var r in armMask.Rects) dl.AddRect(r.Min, r.Max, 0x80FFFF00u);  // arm shown, cyan
-
                     if (Svc.GameGui.WorldToScreen(pa, out var sv))
                     {
                         dl.AddCircle(sv, 6f, visible ? 0xFF00FF00u : 0xFF0000FFu, 12, 1.5f);
@@ -281,7 +299,6 @@ internal sealed class CensorRenderer
                                        : clothed ? "clothed"
                                        : occlusion.ReasonFor(chr.GameObjectId, rule.Id);
                             if (cover != null && !clothed) reason += $" [{cover.Exposure.ToString().ToLowerInvariant()}]";
-                            if (armShown) reason += " [arm shown]";
                             if (reason.Length > 0)
                                 dl.AddText(sv + new Vector2(9f, -7f),
                                            visible ? 0xFF80FF80u : 0xFF8080FFu,
@@ -294,6 +311,98 @@ internal sealed class CensorRenderer
             // Some of this character's regions didn't fit under the cap.
             if (cutShort && cfg.CoverPastCap && CoverFor(traits, who) is { } cutLook) DrawCapCover(dl, chr, cutLook);
         }
+
+        if (cfg.MeshCoverShowArms) ShowArms(dl, useMesh);
+    }
+
+    private Dictionary<string, BoneXf> Bones()
+    {
+        if (bonesUsed == bonePool.Count) bonePool.Add(new Dictionary<string, BoneXf>(256, StringComparer.Ordinal));
+        return bonePool[bonesUsed++];
+    }
+
+    // --- arms in front ----------------------------------------------------
+
+    /// Paints arms and hands back over the regions they pass in front of,
+    /// once every region is drawn: the censored characters' own, and those
+    /// of anyone near them, censored or not.
+    ///
+    /// What's painted back is the game frame, so it must never be censored
+    /// skin. An arm cell shows only where the arm is in front of what's
+    /// near every painted region overlapping it, whoever's region that is,
+    /// and all censored skin is near its own region. Where one of those
+    /// isn't known yet, or a whole-body box was drawn, nothing shows. A
+    /// region on an arm doesn't show its own character's arms: that arm is
+    /// what's censored there.
+    private void ShowArms(ImDrawListPtr dl, bool useMesh)
+    {
+        if (painted.Count == 0 || !useMesh) return;
+
+        AddNearbyArmOwners();
+
+        foreach (var p in painted)
+        {
+            if (Overlaps(p.Lo, p.Hi, boxes)) continue;
+
+            armSets.Clear();
+            var onArm = MeshCover.IsArmBone(p.Rule.BoneA);
+            foreach (var o in armOwners)
+            {
+                if (onArm && o.Id == p.Owner) continue;
+                if (!meshCover.ArmsCanReach(o.Actor, o.Bones, p.Lo, p.Hi)) continue;
+                if (meshCover.ArmsOnScreen(o.Actor, o.Bones) is { Count: > 0 } arms) armSets.Add(arms);
+            }
+
+            if (armSets.Count == 0) continue;
+            if (!armMask.FindArms(p.Lo, p.Hi, armSets, Projection.ViewMin, Projection.ViewMax)) continue;
+
+            nearSets.Clear();
+            var known = true;
+            foreach (var q in painted)
+            {
+                if (q.Hi.X < p.Lo.X || q.Lo.X > p.Hi.X || q.Hi.Y < p.Lo.Y || q.Lo.Y > p.Hi.Y) continue;
+                if (meshCover.NearOnScreen(q.Cover, q.Bones) is not { } near) { known = false; break; }
+                nearSets.Add(near);
+            }
+
+            if (!known || !armMask.Finish(nearSets) || !painter.Restore(dl, armMask.Rects)) continue;
+
+            if (cfg.DebugMarkers)
+                foreach (var r in armMask.Rects) dl.AddRect(r.Min, r.Max, 0x80FFFF00u);   // arm shown, cyan
+        }
+    }
+
+    /// Adds everyone within ArmOwnerReach of a censored character who
+    /// isn't censored themselves, so their arms can show too: you, with
+    /// "everyone but me", or a friend left off the list.
+    private void AddNearbyArmOwners()
+    {
+        targetIds.Clear();
+        foreach (var t in targets) targetIds.Add(t.Chr.GameObjectId);
+
+        foreach (var obj in Svc.Objects)
+        {
+            if (obj is not ICharacter chr || targetIds.Contains(chr.GameObjectId)) continue;
+            if (chr.ObjectKind is not (ObjectKind.Pc or ObjectKind.BattleNpc
+                                       or ObjectKind.EventNpc or ObjectKind.Cutscene)) continue;
+
+            var near = false;
+            foreach (var t in targets)
+                near |= Vector3.DistanceSquared(t.Chr.Position, chr.Position) <= ArmOwnerReach * ArmOwnerReach;
+            if (!near) continue;
+
+            if (meshCover.Actor(chr) is not { } actor) continue;
+            var bones = Bones();
+            if (!SkeletonReader.TryGetBones(chr.Address, bones)) continue;
+            armOwners.Add((actor, chr.GameObjectId, bones));
+        }
+    }
+
+    private static bool Overlaps(Vector2 lo, Vector2 hi, List<(Vector2 Lo, Vector2 Hi)> rects)
+    {
+        foreach (var r in rects)
+            if (!(r.Hi.X < lo.X || r.Lo.X > hi.X || r.Hi.Y < lo.Y || r.Lo.Y > hi.Y)) return true;
+        return false;
     }
 
     /// The look of the first region that's on for this character, after
@@ -521,6 +630,7 @@ internal sealed class CensorRenderer
 
         blobs.Clear();
         blobs.Add(new Blob(c - new Vector2(r * 0.55f, r), c + new Vector2(r * 0.55f, r), r * 0.3f));
+        boxes.Add((blobs[0].Min, blobs[0].Max));
         ReportHuge(chr, null, false, centre, 0.9f, false);
         cost.Blobs += blobs.Count;
         painter.Paint(dl, blobs, new PaintTarget(c, r * 0.55f, 0f, (int)chr.GameObjectId), effects);

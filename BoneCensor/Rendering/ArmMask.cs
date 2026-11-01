@@ -107,16 +107,20 @@ internal sealed class ArmMask
     private readonly Dictionary<(int X0, int X1), int> above = new();
     private readonly Dictionary<(int X0, int X1), int> row = new();
 
-    /// Starts the mask over [lo, hi], clamped to the view, with the arms.
-    /// False when no arm lands there; then there's nothing to paint back.
-    public bool FindArms(Vector2 lo, Vector2 hi, ScreenTris arms, Vector2 viewMin, Vector2 viewMax)
+    /// Starts the mask over [lo, hi], clamped to the view, with the arms,
+    /// of one character or several. False when no arm lands there; then
+    /// there's nothing to paint back.
+    public bool FindArms(Vector2 lo, Vector2 hi, IReadOnlyList<ScreenTris> arms, Vector2 viewMin, Vector2 viewMax)
     {
         Rects.Clear();
         W = H = 0;
 
+        var count = 0;
+        foreach (var a in arms) count += a.Count;
+
         lo = Vector2.Max(lo, viewMin);
         hi = Vector2.Min(hi, viewMax);
-        if (!(hi.X - lo.X >= 1f && hi.Y - lo.Y >= 1f) || arms.Count == 0) return false;     // also NaN
+        if (!(hi.X - lo.X >= 1f && hi.Y - lo.Y >= 1f) || count == 0) return false;     // also NaN
 
         var size = hi - lo;
         Cell = MathF.Max(MinCell, MathF.Sqrt(size.X * size.Y / MaxCells));
@@ -141,7 +145,7 @@ internal sealed class ArmMask
         if (On.Length != n) On = new bool[n];
 
         Array.Fill(arm, float.PositiveInfinity, 0, n);
-        RasterAll(arms, arm, 0, 0, W - 1, H - 1, float.PositiveInfinity);
+        foreach (var a in arms) RasterAll(a, arm, 0, 0, W - 1, H - 1, float.PositiveInfinity);
 
         ax0 = ay0 = int.MaxValue;
         ax1 = ay1 = -1;
@@ -157,9 +161,9 @@ internal sealed class ArmMask
         return ax1 >= 0;
     }
 
-    /// Finishes the mask with the rest of the body, after FindArms found an
-    /// arm. False when none of it shows.
-    public bool Finish(ScreenTris rest)
+    /// Finishes the mask with what can be in front of the arms, after
+    /// FindArms found one. False when none of them shows.
+    public bool Finish(IReadOnlyList<ScreenTris> rest)
     {
         Rects.Clear();
         if (ax1 < 0 || W == 0) return false;
@@ -169,7 +173,7 @@ internal sealed class ArmMask
 
         // Anything at least InFront behind the arm's farthest point can't
         // be in front of it anywhere.
-        RasterAll(rest, body, ax0, ay0, ax1, ay1, armFar + InFront);
+        foreach (var r in rest) RasterAll(r, body, ax0, ay0, ax1, ay1, armFar + InFront);
 
         // Where the arm shows, then shrunk by a cell: sideways along each
         // row, then down the columns. An infinite arm (none) never shows.
@@ -194,9 +198,9 @@ internal sealed class ArmMask
         return Rects.Count > 0;
     }
 
-    /// Both steps at once.
+    /// Both steps at once, for one set of arms and one of the rest.
     public bool Build(Vector2 lo, Vector2 hi, ScreenTris arms, ScreenTris rest, Vector2 viewMin, Vector2 viewMax)
-        => FindArms(lo, hi, arms, viewMin, viewMax) && Finish(rest);
+        => FindArms(lo, hi, new[] { arms }, viewMin, viewMax) && Finish(new[] { rest });
 
     /// Whether the cell under `p` is painted back.
     public bool Covers(Vector2 p)

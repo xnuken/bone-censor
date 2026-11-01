@@ -48,6 +48,11 @@ internal sealed class RegionCover
     /// be in front of an arm passing over it. Null when there's none.
     public PinnedTris? Near;
 
+    // Near on screen this frame, from MeshCover.NearOnScreen; null when it
+    // couldn't be known. Framework thread only.
+    internal int NearFrame = -1;
+    internal ScreenTris? NearScreen;
+
     public string Note = string.Empty;
 }
 
@@ -525,35 +530,51 @@ internal sealed unsafe class MeshCover
         return radius >= 1.5f;
     }
 
-    private readonly ScreenTris nearScreen = new();
+    private static readonly ScreenTris NoTris = new();
 
-    /// Where this character's own arms and hands show inside [lo, hi] on
-    /// screen, in front of what's near the region, into `mask`. False while
-    /// the models load or the region's cover builds, or when no arm shows.
-    /// The arm bones are checked first; the arms are only posed when they
-    /// can reach the region, and what's near it only when they do.
-    public bool TryArms(object? actor, RegionCover? cover, Dictionary<string, BoneXf> live, Vector2 lo, Vector2 hi,
-                        ArmMask mask)
+    /// Whether this character's arms can reach [lo, hi] on screen, from
+    /// where six arm bones are; true when that can't be told. False while
+    /// their models load, or when they have no arms.
+    public bool ArmsCanReach(object? actor, Dictionary<string, BoneXf> live, Vector2 lo, Vector2 hi)
     {
-        if (actor is not ActorState a || a.Models?.Arms is not { } arms) return false;
+        if (actor is not ActorState a || a.Models?.Arms == null) return false;
 
         ArmReach(a, live);
-        if (a.ReachKnown && (a.ReachMax.X < lo.X || a.ReachMin.X > hi.X || a.ReachMax.Y < lo.Y || a.ReachMin.Y > hi.Y))
-            return false;
+        return !a.ReachKnown ||
+               !(a.ReachMax.X < lo.X || a.ReachMin.X > hi.X || a.ReachMax.Y < lo.Y || a.ReachMin.Y > hi.Y);
+    }
+
+    /// This character's arms and hands on screen, posed and projected once
+    /// a frame. An arm reaching behind the camera just shows less. Empty
+    /// while their models load.
+    public ScreenTris ArmsOnScreen(object? actor, Dictionary<string, BoneXf> live)
+    {
+        if (actor is not ActorState a || a.Models?.Arms is not { } arms) return NoTris;
 
         if (a.ArmsFrame != frame)
         {
             a.ArmsFrame = frame;
-            Project(arms, live, a.ArmScreen, unbounded: false);       // behind the camera just shows less
+            Project(arms, live, a.ArmScreen, unbounded: false);
         }
 
-        if (!mask.FindArms(lo, hi, a.ArmScreen, Projection.ViewMin, Projection.ViewMax)) return false;
+        return a.ArmScreen;
+    }
 
-        // Without knowing what's near, an arm can't be shown safely. Any of
-        // it at or behind the camera plane could be in front of the arm
-        // anywhere, so then no arm shows.
-        if (cover?.Near is not { } near) return false;
-        return Project(near, live, nearScreen, unbounded: true) && mask.Finish(nearScreen);
+    /// What's near the region on screen, which an arm has to be in front
+    /// of to show, posed and projected once a frame. Null when it can't be
+    /// known: the region's cover isn't built yet, none was found (a region
+    /// always has its own skin near, so none means the models didn't
+    /// decode), or some of it is at or behind the camera plane, where it
+    /// could be in front of an arm anywhere.
+    public ScreenTris? NearOnScreen(RegionCover? cover, Dictionary<string, BoneXf> live)
+    {
+        if (cover?.Near is not { } near) return null;
+        if (cover.NearFrame == frame) return cover.NearScreen;
+
+        cover.NearFrame = frame;
+        cover.NearScreen ??= new ScreenTris();
+        if (!Project(near, live, cover.NearScreen, unbounded: true)) return cover.NearScreen = null;
+        return cover.NearScreen;
     }
 
     /// The bones the arm meshes hang from, and how far past them (metres)
@@ -600,7 +621,7 @@ internal sealed unsafe class MeshCover
 
     /// The triangles posed and on screen, skipping any with a corner whose
     /// bone is missing. A corner that doesn't project skips its triangle, or
-    /// with `unbounded` fails the lot.
+    /// with `unbounded` fails the lot: then false.
     private bool Project(PinnedTris tris, Dictionary<string, BoneXf> live, ScreenTris into, bool unbounded)
     {
         into.Clear();
@@ -624,7 +645,7 @@ internal sealed unsafe class MeshCover
                      cornerDepth[ia], cornerDepth[ib], cornerDepth[ic]);
         }
 
-        return into.Count > 0;
+        return true;
     }
 
     /// Ritter's bounding circle: within a few percent of minimal, one pass.

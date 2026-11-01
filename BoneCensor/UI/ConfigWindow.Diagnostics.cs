@@ -33,12 +33,13 @@ internal sealed partial class ConfigWindow
 
         if (ImGui.Checkbox("Leave arms in front visible", ref cfg.MeshCoverShowArms)) Changed();
         ImGui.SameLine();
-        Help("When a character's own arm or hand passes in front of a region, it's painted back over " +
-             "the censor from the game's frame, so only the skin around it stays censored. Works with " +
-             "every layer. Where the arm is, and whether it's in front of the rest of the body, comes " +
-             "from their equipped models; the arm's edge, a few pixels wide, stays censored. Other characters' arms " +
-             "aren't shown, and someone standing in front of the arm shows with it. Copies the game " +
-             "frame every frame while an arm is shown, like Pixelate.");
+        Help("When an arm or hand passes in front of a region, the character's own or anyone's " +
+             "within 3 m (you too, if you aren't censored), it's painted back over the censor from " +
+             "the game's frame, so only the skin around it stays censored. Works with every layer. " +
+             "Where the arm is, and whether it's in front, comes from the equipped models; the arm's " +
+             "edge, a few pixels wide, stays censored, and nothing shows where something censored " +
+             "could be in front of it. Copies the game frame every frame while an arm is shown, " +
+             "like Pixelate.");
 
         if (Advanced)
         {
