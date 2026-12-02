@@ -4,7 +4,7 @@ using Dalamud.Bindings.ImGui;
 
 namespace BoneCensor;
 
-/// Who tab: who gets censored, when, and which bodies.
+/// Scope tab: who gets censored, when, and which bodies.
 internal sealed partial class ConfigWindow
 {
     // ================= targets =================
@@ -59,7 +59,7 @@ internal sealed partial class ConfigWindow
         {
             if (ImGui.SliderInt("Max regions per frame", ref own.MaxRegionsPerFrame, 4, 256)) Changed();
             ImGui.SameLine();
-            Help("Hard cap on the pieces drawn per frame, so crowds can't stall the game. Tools > Debug " +
+            Help("Hard cap on the pieces drawn per frame, so crowds can't stall the game. Lab > Debug " +
                  "shows how often it's reached.");
 
             if (ImGui.Checkbox("Cover characters past the cap", ref own.CoverPastCap)) Changed();

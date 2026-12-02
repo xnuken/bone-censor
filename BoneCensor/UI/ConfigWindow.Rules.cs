@@ -69,7 +69,7 @@ internal sealed partial class ConfigWindow
         ImGui.SameLine();
         if (ImGui.Checkbox("Show markers", ref own.DebugMarkers)) Changed();
         Tip("Draws each region's bone and offset point on screen while you place it. The Debug tab " +
-            "under Tools explains the colours.");
+            "under Lab explains the colours.");
 
         if (deletedRule is { } dr && !Locked(ControlAreas.Regions))
         {
@@ -286,7 +286,7 @@ internal sealed partial class ConfigWindow
     {
         if (ImGui.InputText("Bone A", ref rule.BoneA, 64)) Changed();
         ImGui.SameLine();
-        Help("The skeleton bone the region follows, such as j_mune_l. Tools > Bones lists your target's " +
+        Help("The skeleton bone the region follows, such as j_mune_l. Lab > Bones lists your target's " +
              "bones; click one there to copy its name.");
         if (ImGui.InputText("Bone B (optional)", ref rule.BoneB, 64)) Changed();
         ImGui.SameLine();
@@ -327,9 +327,9 @@ internal sealed partial class ConfigWindow
              "above, larger or smaller, so Radius still sets the size. Until a character is " +
              "measured, or if they can't be, Offset and Radius above are used. A player override still " +
              "wins, and the fits aren't saved. Not for capsules (with a Bone B), since it measures Bone A " +
-             "only. Tools > Debug can turn it off for every rule.");
+             "only. Lab > Debug can turn it off for every rule.");
         if (rule.AutoFit && !cfg.AutoFitEveryone)
-            ImGui.TextDisabled("Fitting to each character is turned off for every rule in Tools > Debug.");
+            ImGui.TextDisabled("Fitting to each character is turned off for every rule in Lab > Debug.");
         else if (rule.AutoFit && !string.IsNullOrEmpty(rule.BoneB))
             ImGui.TextDisabled("Capsules aren't fitted to each character; Offset and Radius above are used.");
 

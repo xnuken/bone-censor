@@ -4,6 +4,7 @@ using System.Linq;
 using System.Numerics;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Interface.ImGuiFileDialog;
+using Dalamud.Interface.Utility;
 using Dalamud.Interface.Windowing;
 using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
@@ -67,6 +68,9 @@ internal sealed partial class ConfigWindow : Window
 
     private bool dirty;
 
+    private readonly ThemeFonts? themeFonts;
+    private string activeTab = "Scope";
+
     private static readonly (string Label, TargetFilter Value)[] FilterOptions =
     {
         ("Everyone",                             TargetFilter.Everyone),
@@ -77,7 +81,7 @@ internal sealed partial class ConfigWindow : Window
 
     public ConfigWindow(Configuration cfg, Occlusion occlusion, MeshCover meshCover, AutoFit autoFit, Genitals genitals,
                         EffectPainter painter,
-                        FrameCost cost, CensorRenderer renderer, LiveControl live)
+                        FrameCost cost, CensorRenderer renderer, LiveControl live, ThemeFonts? themeFonts)
         : base("BoneCensor###bonecensor")
     {
         own = this.cfg = cfg;
@@ -89,6 +93,7 @@ internal sealed partial class ConfigWindow : Window
         this.cost = cost;
         this.renderer = renderer;
         this.live = live;
+        this.themeFonts = themeFonts;
         Size = new Vector2(860, 720);
         SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(560, 420), MaximumSize = new Vector2(float.MaxValue) };
@@ -96,6 +101,8 @@ internal sealed partial class ConfigWindow : Window
 
     public override void Draw()
     {
+        Ui.Fonts = themeFonts;
+        Reveal.Mode = own.Reveal;
         PollFit();
         PollPick();
         PollImport();
@@ -104,11 +111,7 @@ internal sealed partial class ConfigWindow : Window
 
         if (editing != null) DrawEditingBar();
 
-        if (ImGui.BeginTabBar("##tabs"))
-        {
-            DrawTabs();
-            ImGui.EndTabBar();
-        }
+        DrawTabs();
 
         // Sliders and drags report a change every frame while held; write the
         // file once the user lets go instead of ~60 times a second.
@@ -144,27 +147,48 @@ internal sealed partial class ConfigWindow : Window
             live.SettingsChanged(MyKey(make: false), mySecret);
     }
 
-    /// On/off, what censoring is doing right now, and the Advanced switch.
+    /// The name, on/off, what censoring is doing right now, profiles, and at
+    /// the right the Advanced switch and the look's settings.
     private void DrawTopBar()
     {
-        if (ImGui.Checkbox("Enabled", ref own.Enabled)) Changed();
+        DrawWordmark();
+        ImGui.SameLine(0f, 16f * ImGuiHelpers.GlobalScale);
+        var short_ = ImGui.GetContentRegionAvail().X < 520f * ImGuiHelpers.GlobalScale;
+        var text = (own.Enabled, short_) switch
+        {
+            (true, true) => "Live",
+            (false, true) => "Off",
+            (true, false) => "Censoring live",
+            (false, false) => "Censoring off",
+        };
+        if (Ui.Pill("power", own.Enabled, text))
+        {
+            own.Enabled = !own.Enabled;
+            Changed();
+        }
+
         Tip("Turns all censoring on or off. The server info bar entry does the same.");
 
         ImGui.SameLine();
         var (status, colour) = Status();
+        ImGui.AlignTextToFramePadding();
         ImGui.TextColored(colour, status);
 
         DrawProfileSwitch();
 
-        // The Advanced switch sits at the right edge.
+        // The Advanced switch and the look's settings sit at the right edge.
         const string Label = "Advanced settings";
         var style = ImGui.GetStyle();
-        var width = ImGui.GetFrameHeight() + style.ItemInnerSpacing.X + ImGui.CalcTextSize(Label).X;
+        var scale = ImGuiHelpers.GlobalScale;
+        var width = 34f * scale + style.ItemInnerSpacing.X + ImGui.CalcTextSize(Label).X + style.ItemSpacing.X + 30f * scale;
         var right = ImGui.GetWindowContentRegionMax().X - width;
+        // Too narrow for them at the right: they go on a line of their own.
         if (right > ImGui.GetCursorPosX() + style.ItemSpacing.X) ImGui.SameLine(right);
-        if (ImGui.Checkbox(Label, ref own.ShowAdvanced)) Changed();
+        if (Ui.Switch(Label, ref own.ShowAdvanced)) Changed();
         Tip("Shows the settings most setups never need: offset spaces and mirroring, mesh cover and " +
             "occlusion tuning, auto-fit tuning and logging. Hidden settings keep working as set.");
+        ImGui.SameLine();
+        DrawLookButton();
 
         ImGui.Spacing();
     }
@@ -189,43 +213,57 @@ internal sealed partial class ConfigWindow : Window
                 new Vector4(0.45f, 0.9f, 0.5f, 1f));
     }
 
+    /// The tabs: a strip across the top, the page's title and its settings below.
     private void DrawTabs()
+    {
+        var tabs = BuildTabs();
+        var names = new string[tabs.Count];
+        for (var i = 0; i < names.Length; i++) names[i] = tabs[i].Name;
+        if (Array.IndexOf(names, activeTab) < 0) activeTab = names[0];
+
+        if (Ui.TabStrip(names, ref activeTab)) Reveal.Restart();
+        ImGui.Spacing();
+        DrawPageHeader(activeTab);
+        foreach (var (name, draw) in tabs)
+            if (name == activeTab)
+                Pane(draw);
+    }
+
+    private List<(string Name, Action Draw)> BuildTabs()
     {
         // A profile has only these parts.
         if (editing != null)
         {
-            Tab("Who", () =>
+            return new List<(string, Action)>
             {
-                DrawTargets();
-                Heading("Bodies");
-                DrawBodies();
-            });
-            Tab("Regions", DrawRules);
-            Tab("Presets", DrawStyle);
-            return;
+                ("Scope", () =>
+                {
+                    DrawTargets();
+                    Heading("Bodies");
+                    DrawBodies();
+                }),
+                ("Regions", DrawRules),
+                ("Looks", DrawStyle),
+            };
         }
 
-        Tab("Who", () =>
+        return new List<(string, Action)>
         {
-            LockBanner(ControlAreas.Who, "Who is censored");
-            DrawTargets();
-            Heading("Bodies");
-            var locked = BeginLock(ControlAreas.Who);
-            DrawBodies();
-            EndLock(locked);
-        });
-        Tab("Regions", DrawRules);
-        Tab("Presets", DrawStyle);
-        Tab("Accuracy", () => SubTabs("##accuracy", ("Mesh cover", DrawCoverage), ("Occlusion", DrawOcclusion)));
-        Tab("Control", DrawControl);
-        Tab("Tools", () => SubTabs("##tools", ("Profiles", DrawProfiles), ("Bones", DrawBoneBrowser), ("Debug", DrawDebug)));
-    }
-
-    private void Tab(string name, Action draw)
-    {
-        if (!ImGui.BeginTabItem(name)) return;
-        Pane(draw);
-        ImGui.EndTabItem();
+            ("Scope", () =>
+            {
+                LockBanner(ControlAreas.Who, "Who is censored");
+                DrawTargets();
+                Heading("Bodies");
+                var locked = BeginLock(ControlAreas.Who);
+                DrawBodies();
+                EndLock(locked);
+            }),
+            ("Regions", DrawRules),
+            ("Looks", DrawStyle),
+            ("Accuracy", () => SubTabs("##accuracy", ("Mesh cover", DrawCoverage), ("Occlusion", DrawOcclusion))),
+            ("Control", DrawControl),
+            ("Lab", () => SubTabs("##lab", ("Profiles", DrawProfiles), ("Bones", DrawBoneBrowser), ("Debug", DrawDebug))),
+        };
     }
 
     private void SubTabs(string id, params (string Name, Action Draw)[] tabs)
@@ -252,15 +290,8 @@ internal sealed partial class ConfigWindow : Window
         finally { ImGui.PopItemWidth(); }
     }
 
-    /// A section title with a rule under it.
-    private static void Heading(string title)
-    {
-        ImGui.Spacing();
-        ImGui.Spacing();
-        ImGui.TextUnformatted(title);
-        ImGui.Separator();
-        ImGui.Spacing();
-    }
+    /// A section title with a line beside it.
+    private static void Heading(string title) => Ui.Heading(title);
 
     private bool Advanced => own.ShowAdvanced;
 

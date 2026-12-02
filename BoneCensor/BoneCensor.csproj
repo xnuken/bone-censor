@@ -24,6 +24,10 @@ Rules support per-race and per-player offsets, auto-fitting from the character's
   <ItemGroup>
     <Content Include="images\icon.png" CopyToOutputDirectory="PreserveNewest" Link="images\icon.png" />
   </ItemGroup>
+  <!-- The window's typefaces and their licences (SIL Open Font License). -->
+  <ItemGroup>
+    <Content Include="Fonts\*.ttf;Fonts\*.txt" CopyToOutputDirectory="PreserveNewest" Link="Fonts\%(Filename)%(Extension)" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
   </ItemGroup>

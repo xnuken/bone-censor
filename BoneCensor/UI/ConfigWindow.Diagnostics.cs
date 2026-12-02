@@ -7,7 +7,7 @@ using Dalamud.Bindings.ImGui;
 
 namespace BoneCensor;
 
-/// Accuracy (mesh cover, occlusion) and Tools (bones, debug) tabs.
+/// Accuracy (mesh cover, occlusion) and Lab (profiles, bones, debug) tabs.
 internal sealed partial class ConfigWindow
 {
     // ================= coverage =================
@@ -442,6 +442,6 @@ internal sealed partial class ConfigWindow
                               (cfg.CoverPastCap
                                   ? "Characters past it got a full-body blur instead of their regions. "
                                   : "Regions past it weren't drawn at all. ") +
-                              "Raise it in the Who tab (with Advanced settings on), or lower Max distance.");
+                              "Raise it in the Scope tab (with Advanced settings on), or lower Max distance.");
     }
 }

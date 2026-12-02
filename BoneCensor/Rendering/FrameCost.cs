@@ -3,7 +3,7 @@
 namespace BoneCensor;
 
 /// What censoring costs: counted while the renderer draws each frame, and
-/// summed up over each second for Tools > Debug, the top of the settings and the status bar. The
+/// summed up over each second for Lab > Debug, the top of the settings and the status bar. The
 /// time is CPU time spent building the draw; the blur passes and pixel
 /// quads are what the GPU then has to draw.
 internal sealed class FrameCost

@@ -15,13 +15,13 @@ internal sealed partial class ConfigWindow
 
     private static readonly (string Label, ControlAreas Area, string About)[] AreaOptions =
     {
-        ("Who", ControlAreas.Who,
+        ("Scope", ControlAreas.Who,
          "Who is censored and when: the filter and name list, players only, races, body type and bust, " +
          "whole-body cover, cutscenes and group pose."),
         ("Regions", ControlAreas.Regions,
          "Which regions there are, whether each is on, and its body part. Placement, auto-fit and " +
          "overrides always stay yours, so regions keep fitting the bodies you see."),
-        ("Presets", ControlAreas.Looks,
+        ("Looks", ControlAreas.Looks,
          "The default style, every style, and each region's shape and style."),
     };
 
@@ -402,12 +402,12 @@ internal sealed partial class ConfigWindow
         if (from != null)
         {
             if (ImGui.Button("Edit##codeprofile")) StartEditing(from);
-            Tip("Opens this profile in the Who, Regions and Presets tabs, so you can set up theirs without " +
+            Tip("Opens this profile in the Scope, Regions and Looks tabs, so you can set up theirs without " +
                 "changing your own. With \"Send when my settings change\", edits go out as you make them.");
             ImGui.SameLine();
         }
 
-        Help("What your codes set their settings to: your own, or a profile from Tools > Profiles. " +
+        Help("What your codes set their settings to: your own, or a profile from Lab > Profiles. " +
              "A profile lets you give them a different setup from yours.");
     }
 

@@ -17,7 +17,7 @@ public enum Genitalia : byte
     Vagina = 1 << 1,
 }
 
-/// "Only if they have": a region's or the Who tab's condition on Genitalia.
+/// "Only if they have": a region's or the Scope tab's condition on Genitalia.
 /// Values are fixed so saved configs keep their meaning; append only.
 public enum GenitalFilter { Any, Penis, Vagina }
 

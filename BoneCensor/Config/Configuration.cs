@@ -77,6 +77,17 @@ public class Configuration : IPluginConfiguration
     /// changes what's shown; hidden settings still apply.
     public bool ShowAdvanced = false;
 
+    /// The settings window's look (see Palette): a built-in theme's name,
+    /// "file:NAME" for a theme file in the themes folder, or "custom" for the
+    /// two colours below.
+    public string Theme = "redaction";
+    public Vector3 CustomBackground = new(0.082f, 0.075f, 0.11f);
+    public Vector3 CustomAccent = new(1f, 0.29f, 0.17f);
+
+    /// The typeface of the window's titles, and how a page's title appears.
+    public TitleFont TitleFont = TitleFont.Serif;
+    public RevealMode Reveal = RevealMode.Ascii;
+
 
     // ================= debug / logging =================
 

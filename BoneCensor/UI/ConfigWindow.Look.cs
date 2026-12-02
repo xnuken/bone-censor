@@ -1,0 +1,241 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Numerics;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Utility;
+
+namespace BoneCensor;
+
+/// The look of the window: its theme and typefaces, the name and page titles
+/// at the top, and the popup the cog opens.
+internal sealed partial class ConfigWindow
+{
+    private const string LookPopup = "##look";
+
+    private Palette palette = Palette.Redaction;
+    private (string Name, Vector3 Background, Vector3 Accent)? paletteFor;
+    private string themeNote = string.Empty;
+
+    private static string ThemesDir => Path.Combine(Svc.Pi.ConfigDirectory.FullName, "themes");
+
+    /// The palette the settings name, worked out again only when they change
+    /// (a theme file is read from disk, not every frame).
+    private Palette CurrentPalette()
+    {
+        var key = (own.Theme, own.CustomBackground, own.CustomAccent);
+        if (paletteFor != key)
+        {
+            palette = Palette.Resolve(own.Theme, own.CustomBackground, own.CustomAccent, ThemesDir);
+            paletteFor = key;
+        }
+
+        return palette;
+    }
+
+    public override void PreDraw() => ThemeStyle.Push(CurrentPalette());
+
+    public override void PostDraw() => ThemeStyle.Pop();
+
+    public override void OnOpen() => Reveal.Restart();
+
+    private static uint U(Vector4 c) => ImGui.GetColorU32(c);
+
+    /// A small bar in the text colour with a stub of the accent (a censor bar
+    /// being drawn), and the name in the titles' typeface.
+    private void DrawWordmark()
+    {
+        var p = ThemeStyle.P;
+        var s = ImGuiHelpers.GlobalScale;
+        using (ThemeFonts.Use(themeFonts?.Mark(own.TitleFont)))
+        {
+            const string Name = "BoneCensor";
+            var text = ImGui.CalcTextSize(Name);
+            var height = MathF.Max(text.Y, 28f * s);
+            var pos = ImGui.GetCursorScreenPos();
+            ImGui.Dummy(new Vector2(22f * s + 10f * s + text.X, height));
+            var dl = ImGui.GetWindowDrawList();
+            var bar = new Vector2(pos.X, pos.Y + height / 2f - 5.5f * s);
+            dl.AddRectFilled(bar, bar + new Vector2(22f * s, 11f * s), U(p.Paper), 1f);
+            dl.AddRectFilled(bar + new Vector2(19f * s, 0f), bar + new Vector2(27f * s, 11f * s), U(p.Signal));
+            dl.AddText(new Vector2(pos.X + 22f * s + 10f * s, pos.Y + (height - text.Y) / 2f), U(p.Paper), Name);
+        }
+    }
+
+    /// A page's title and the line under it, by its tab's name.
+    private static (string Lead, string Last, string About) PageTitle(string tab) => tab switch
+    {
+        "Scope" => ("Who gets", "censored", "Who is censored, where, and how far away; and the bodies that count."),
+        "Regions" => ("Where it", "covers", "The regions drawn on each body, anchored to its bones or to spots on its mesh."),
+        "Looks" => ("How it", "looks", "Styles: stacks of effects that any number of regions can share."),
+        "Accuracy" => ("How", "exact", "Mesh cover and occlusion: finding the real skin, and what's hidden from view."),
+        "Control" => ("Letting someone else", "decide", "Pair with a controller who can set who is censored, the regions and the looks."),
+        "Lab" => ("Tools for", "tinkering", "Profiles, your target's bones, and the debug and tuning settings."),
+        _ => (tab, "", ""),
+    };
+
+    /// The page's title in the titles' typeface, a line of explanation, and a
+    /// rule across, with the reveal playing when the tab opened.
+    private void DrawPageHeader(string tab)
+    {
+        var p = ThemeStyle.P;
+        var (lead, last, about) = PageTitle(tab);
+        using (ThemeFonts.Use(themeFonts?.Title(own.TitleFont)))
+        {
+            var full = last.Length > 0 ? lead + " " + last : lead;
+            var shown = Reveal.Text(full);
+            var split = Math.Min(lead.Length + 1, shown.Length);
+            var (a, b) = (shown[..split], shown[split..]);
+            var size = ImGui.CalcTextSize(full);
+            var pos = ImGui.GetCursorScreenPos();
+            var dl = ImGui.GetWindowDrawList();
+            dl.AddText(pos, U(p.Paper), a);
+            dl.AddText(pos + new Vector2(ImGui.CalcTextSize(a).X, 0f), U(p.Paper2), b);
+            var open = Reveal.BarOpen();
+            if (open < 1f)
+            {
+                var pad = 6f * ImGuiHelpers.GlobalScale;
+                dl.AddRectFilled(new Vector2(pos.X - pad + (size.X + 2f * pad) * open, pos.Y + 4f), new Vector2(pos.X + size.X + pad, pos.Y + size.Y - 2f), U(p.Paper3), 1f);
+            }
+
+            ImGui.Dummy(size);
+        }
+
+        if (about.Length > 0)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, p.Paper2);
+            ImGui.TextWrapped(about);
+            ImGui.PopStyleColor();
+        }
+
+        using (ThemeFonts.Use(themeFonts?.Caps))
+        {
+            var width = ImGui.CalcTextSize("─").X;
+            var n = Math.Max(10, (int)(ImGui.GetContentRegionAvail().X / MathF.Max(1f, width)));
+            var (line, head, pad) = Reveal.Rule(n);
+            var pos = ImGui.GetCursorScreenPos();
+            var dl = ImGui.GetWindowDrawList();
+            dl.AddText(pos, U(p.Line), line);
+            var x = pos.X + ImGui.CalcTextSize(line).X;
+            dl.AddText(new Vector2(x, pos.Y), U(p.Signal), head);
+            _ = pad;
+            ImGui.Dummy(new Vector2(width * n, ImGui.GetTextLineHeight()));
+        }
+
+        ImGui.Spacing();
+    }
+
+    /// The cog at the top right, and the popup with the look's settings.
+    private void DrawLookButton()
+    {
+        var scale = ImGuiHelpers.GlobalScale;
+        if (Ui.Gear(ImGui.IsPopupOpen(LookPopup))) ImGui.OpenPopup(LookPopup);
+        Tip("The window's theme and typefaces.");
+        var (min, max) = (ImGui.GetItemRectMin(), ImGui.GetItemRectMax());
+        ImGui.SetNextWindowPos(new Vector2(max.X, max.Y + 6f * scale), ImGuiCond.Appearing, new Vector2(1f, 0f));
+        ImGui.SetNextWindowSizeConstraints(new Vector2(320f * scale, 0f), new Vector2(460f * scale, float.MaxValue));
+        if (!ImGui.BeginPopup(LookPopup)) return;
+        _ = min;
+        DrawLookSettings();
+        ImGui.EndPopup();
+    }
+
+    private void DrawLookSettings()
+    {
+        var p = ThemeStyle.P;
+        Ui.Caps("Look", p.Paper3);
+        ImGui.Spacing();
+
+        var themes = Palette.Available(ThemesDir);
+        var shown = themes.Find(t => t.Id == own.Theme).Label ?? "Redaction";
+        ImGui.SetNextItemWidth(200f * ImGuiHelpers.GlobalScale);
+        if (ImGui.BeginCombo("Theme", shown))
+        {
+            foreach (var (id, label) in themes)
+            {
+                if (!ImGui.Selectable(label, id == own.Theme)) continue;
+                own.Theme = id;
+                Changed();
+            }
+
+            ImGui.EndCombo();
+        }
+
+        if (own.Theme == Palette.Custom)
+        {
+            if (ImGui.ColorEdit3("Background", ref own.CustomBackground, ImGuiColorEditFlags.NoInputs)) Changed();
+            ImGui.SameLine();
+            if (ImGui.ColorEdit3("Accent", ref own.CustomAccent, ImGuiColorEditFlags.NoInputs)) Changed();
+        }
+
+        ImGui.TextUnformatted("Titles");
+        ImGui.SameLine();
+        if (Ui.Segmented("titles", ref own.TitleFont, (TitleFont.Serif, "Serif"), (TitleFont.Mono, "Mono"), (TitleFont.Terminal, "Terminal"))) Changed();
+        ImGui.TextUnformatted("Reveal");
+        ImGui.SameLine();
+        if (Ui.Segmented("reveal", ref own.Reveal, (RevealMode.Ascii, "ASCII"), (RevealMode.Bar, "Bar"), (RevealMode.Off, "Off")))
+        {
+            Changed();
+            Reveal.Mode = own.Reveal;
+            Reveal.Restart();
+        }
+
+        ImGui.Spacing();
+        if (ImGui.Button("Copy this theme"))
+        {
+            ImGui.SetClipboardText(p.ToJson(themes.Find(t => t.Id == own.Theme).Label ?? "My theme"));
+            themeNote = "Copied. The same text works in the screen-censor app.";
+        }
+
+        Tip("As the text of a theme file, to keep or share. screen-censor's themes use the same text.");
+        ImGui.SameLine();
+        if (ImGui.Button("Paste a theme")) PasteTheme();
+        Tip("Adds the theme file copied to the clipboard, from here or from screen-censor, and uses it.");
+        ImGui.SameLine();
+        if (ImGui.Button("Folder")) OpenThemesFolder();
+        Tip("A theme file dropped in this folder shows in the list.");
+        if (themeNote.Length > 0) ImGui.TextDisabled(themeNote);
+    }
+
+    /// Saves the theme on the clipboard as a file and uses it.
+    private void PasteTheme()
+    {
+        try
+        {
+            var (name, _) = Palette.FromJson(ImGui.GetClipboardText());
+            var stem = SafeFileName(name);
+            Directory.CreateDirectory(ThemesDir);
+            File.WriteAllText(Path.Combine(ThemesDir, stem + ".json"), ImGui.GetClipboardText());
+            own.Theme = "file:" + stem;
+            Changed();
+            themeNote = $"Added \"{name}\".";
+        }
+        catch (Exception ex) when (ex is Newtonsoft.Json.JsonException or IOException or UnauthorizedAccessException)
+        {
+            themeNote = "The clipboard doesn't hold a theme file.";
+        }
+    }
+
+    /// A file name from a theme's name: letters, digits, dashes and underscores.
+    private static string SafeFileName(string name)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var c in name)
+            sb.Append(char.IsLetterOrDigit(c) ? char.ToLowerInvariant(c) : c is '-' or '_' ? c : '-');
+        var stem = sb.ToString().Trim('-');
+        return stem.Length == 0 ? "theme" : stem;
+    }
+
+    private void OpenThemesFolder()
+    {
+        try
+        {
+            Directory.CreateDirectory(ThemesDir);
+            Process.Start(new ProcessStartInfo { FileName = ThemesDir, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            themeNote = "Couldn't open it: " + ex.Message;
+        }
+    }
+}

@@ -19,6 +19,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly StatusEntry status;
     private readonly WindowSystem windows = new("BoneCensor");
     private readonly ConfigWindow window;
+    private readonly ThemeFonts? themeFonts;
     private readonly LiveControl live;
     private readonly PlayerMenu menu;
 
@@ -40,7 +41,8 @@ public sealed class Plugin : IDalamudPlugin
 
         live      = new LiveControl(cfg);
 
-        window = new ConfigWindow(cfg, occlusion, meshCover, autoFit, genitals, painter, cost, renderer, live);
+        themeFonts = MakeFonts(pi);
+        window = new ConfigWindow(cfg, occlusion, meshCover, autoFit, genitals, painter, cost, renderer, live, themeFonts);
         windows.AddWindow(window);
         status = new StatusEntry(cfg, renderer, cost, OpenUi);
         menu   = new PlayerMenu(cfg, OpenUi);
@@ -57,6 +59,21 @@ public sealed class Plugin : IDalamudPlugin
                           "/censor recal - recalibrate the camera matrix. " +
                           "/censor release - end control by someone else and unlock everything.",
         });
+    }
+
+    /// The window's decorative typefaces; without them the default font is
+    /// used, so a failure here never stops the plugin loading.
+    private static ThemeFonts? MakeFonts(IDalamudPluginInterface pi)
+    {
+        try
+        {
+            return new ThemeFonts(pi.AssemblyLocation.Directory!.FullName);
+        }
+        catch (Exception ex)
+        {
+            Svc.Log.Warning(ex, "[BoneCensor] Couldn't set up the window's fonts; using the default.");
+            return null;
+        }
     }
 
     /// Keeps the settings file as it was before Migrate rewrites it, once
@@ -166,6 +183,7 @@ public sealed class Plugin : IDalamudPlugin
         Svc.Pi.UiBuilder.OpenConfigUi -= OpenUi;
         Svc.Pi.UiBuilder.OpenMainUi   -= OpenUi;
         windows.RemoveAllWindows();
+        themeFonts?.Dispose();
         status.Dispose();
         menu.Dispose();
         live.Dispose();

@@ -117,7 +117,7 @@ internal sealed partial class ConfigWindow
                 Tip("Makes your settings this profile's. Parts a controller sets stay as they are.");
                 ImGui.SameLine();
                 if (ImGui.SmallButton("Edit")) StartEditing(p);
-                Tip("Opens this profile in the Who, Regions and Presets tabs without changing what's censored now.");
+                Tip("Opens this profile in the Scope, Regions and Looks tabs without changing what's censored now.");
                 ImGui.SameLine();
                 if (ImGui.SmallButton("Update"))
                 {
