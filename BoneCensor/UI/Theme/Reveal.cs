@@ -9,8 +9,8 @@ namespace BoneCensor;
 /// under it. It runs for well under a second and nothing else animates.
 internal static class Reveal
 {
-    private const float Title = 0.65f;
-    private static readonly char[] Glyphs = "█▓▒░#%&@/<>=+*".ToCharArray();
+    private static readonly float Title = (float)Palette.Tokens["reveal"]!["title"]!;
+    private static readonly char[] Glyphs = ((string)Palette.Tokens["reveal"]!["glyphs"]!).ToCharArray();
 
     private static double start = double.NegativeInfinity;
     public static RevealMode Mode { get; set; } = RevealMode.Ascii;

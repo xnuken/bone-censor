@@ -148,7 +148,7 @@ internal sealed partial class ConfigWindow : Window
     }
 
     /// The name, on/off, what censoring is doing right now, profiles, and at
-    /// the right the Advanced switch and the look's settings.
+    /// the right the Advanced switch.
     private void DrawTopBar()
     {
         DrawWordmark();
@@ -176,19 +176,17 @@ internal sealed partial class ConfigWindow : Window
 
         DrawProfileSwitch();
 
-        // The Advanced switch and the look's settings sit at the right edge.
+        // The Advanced switch sits at the right edge.
         const string Label = "Advanced settings";
         var style = ImGui.GetStyle();
         var scale = ImGuiHelpers.GlobalScale;
-        var width = 34f * scale + style.ItemInnerSpacing.X + ImGui.CalcTextSize(Label).X + style.ItemSpacing.X + 30f * scale;
+        var width = 34f * scale + style.ItemInnerSpacing.X + ImGui.CalcTextSize(Label).X;
         var right = ImGui.GetWindowContentRegionMax().X - width;
         // Too narrow for them at the right: they go on a line of their own.
         if (right > ImGui.GetCursorPosX() + style.ItemSpacing.X) ImGui.SameLine(right);
         if (Ui.Switch(Label, ref own.ShowAdvanced)) Changed();
         Tip("Shows the settings most setups never need: offset spaces and mirroring, mesh cover and " +
             "occlusion tuning, auto-fit tuning and logging. Hidden settings keep working as set.");
-        ImGui.SameLine();
-        DrawLookButton();
 
         ImGui.Spacing();
     }
@@ -263,6 +261,7 @@ internal sealed partial class ConfigWindow : Window
             ("Accuracy", () => SubTabs("##accuracy", ("Mesh cover", DrawCoverage), ("Occlusion", DrawOcclusion))),
             ("Control", DrawControl),
             ("Lab", () => SubTabs("##lab", ("Profiles", DrawProfiles), ("Bones", DrawBoneBrowser), ("Debug", DrawDebug))),
+            ("Settings", DrawSettings),
         };
     }
 

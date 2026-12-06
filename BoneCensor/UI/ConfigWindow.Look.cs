@@ -8,11 +8,9 @@ using Dalamud.Interface.Utility;
 namespace BoneCensor;
 
 /// The look of the window: its theme and typefaces, the name and page titles
-/// at the top, and the popup the cog opens.
+/// at the top, and the Settings tab that sets them.
 internal sealed partial class ConfigWindow
 {
-    private const string LookPopup = "##look";
-
     private Palette palette = Palette.Redaction;
     private (string Name, Vector3 Background, Vector3 Accent)? paletteFor;
     private string themeNote = string.Empty;
@@ -71,6 +69,7 @@ internal sealed partial class ConfigWindow
         "Accuracy" => ("How", "exact", "Mesh cover and occlusion: finding the real skin, and what's hidden from view."),
         "Control" => ("Letting someone else", "decide", "Pair with a controller who can set who is censored, the regions and the looks."),
         "Lab" => ("Tools for", "tinkering", "Profiles, your target's bones, and the debug and tuning settings."),
+        "Settings" => ("The plugin's", "settings", "How this window looks, and where the plugin keeps its settings."),
         _ => (tab, "", ""),
     };
 
@@ -125,27 +124,24 @@ internal sealed partial class ConfigWindow
         ImGui.Spacing();
     }
 
-    /// The cog at the top right, and the popup with the look's settings.
-    private void DrawLookButton()
+    /// The Settings tab: the look's controls, and where the plugin's settings are kept.
+    /// (They were a popup behind a cog; a combo's list is a window of its own, and
+    /// choosing from one counted as a click outside the popup and closed it.)
+    private void DrawSettings()
     {
-        var scale = ImGuiHelpers.GlobalScale;
-        if (Ui.Gear(ImGui.IsPopupOpen(LookPopup))) ImGui.OpenPopup(LookPopup);
-        Tip("The window's theme and typefaces.");
-        var (min, max) = (ImGui.GetItemRectMin(), ImGui.GetItemRectMax());
-        ImGui.SetNextWindowPos(new Vector2(max.X, max.Y + 6f * scale), ImGuiCond.Appearing, new Vector2(1f, 0f));
-        ImGui.SetNextWindowSizeConstraints(new Vector2(320f * scale, 0f), new Vector2(460f * scale, float.MaxValue));
-        if (!ImGui.BeginPopup(LookPopup)) return;
-        _ = min;
+        Heading("Look");
         DrawLookSettings();
-        ImGui.EndPopup();
+
+        Heading("Where it's kept");
+        ImGui.PushStyleColor(ImGuiCol.Text, ThemeStyle.P.Paper2);
+        ImGui.TextWrapped("Settings file: " + Svc.Pi.ConfigFile.FullName);
+        ImGui.TextWrapped("Theme files: " + ThemesDir);
+        ImGui.PopStyleColor();
     }
 
     private void DrawLookSettings()
     {
         var p = ThemeStyle.P;
-        Ui.Caps("Look", p.Paper3);
-        ImGui.Spacing();
-
         var themes = Palette.Available(ThemesDir);
         var shown = themes.Find(t => t.Id == own.Theme).Label ?? "Redaction";
         ImGui.SetNextItemWidth(200f * ImGuiHelpers.GlobalScale);

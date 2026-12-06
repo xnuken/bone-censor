@@ -1,3 +1,4 @@
+using System;
 using System.Linq;
 using System.IO;
 using System.Numerics;
@@ -129,5 +130,28 @@ public class RevealTests
         }
 
         Assert.Equal(new string('─', 40), Reveal.RuleAt(40, 1f).Line);
+    }
+
+    [Fact]
+    public void TheTokensMatchScreenCensorsCopy()
+    {
+        // screen-censor's assets/tokens.json is the source of truth; its checkout sits next to this one.
+        // Tests run from BoneCensor.Tests/bin/<config>/<tfm>, so walk up to the repo's parent.
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+        {
+            var theirs = Path.Combine(dir.FullName, "screen-censor", "assets", "tokens.json");
+            if (!File.Exists(theirs)) continue;
+            var ours = Path.Combine(dir.FullName, "bone-censor", "BoneCensor", "UI", "Theme", "tokens.json");
+            Assert.True(File.Exists(ours), "the plugin's copy wasn't found");
+            Assert.True(File.ReadAllText(theirs) == File.ReadAllText(ours), "run screen-censor's tools/sync-tokens.sh");
+            return;
+        }
+    }
+
+    [Fact]
+    public void TheTokensHoldEveryBuiltInTheme()
+    {
+        Assert.Equal(new[] { "redaction", "phosphor", "amber", "cold", "paper" }, Palette.BuiltIn.Select(t => t.Id));
+        Assert.Equal(0.65f, (float)Palette.Tokens["reveal"]!["title"]!);
     }
 }

@@ -102,7 +102,7 @@ You can also do it by hand: bump the version, commit, tag the commit `build-<sho
 | `/censor recal` | Recalibrate the camera (if occlusion misbehaves) |
 | `/censor release` | End control by someone else and unlock everything |
 
-The top of the settings window turns censoring on or off (the pill) and says what it's doing right now (how many characters and regions, or why it's paused). **Advanced settings**, at the top right, shows the settings most setups never need; while it's off they're hidden but still apply. The cog beside it sets the window's look (see below). The tabs, named the same as in the screen-censor app where they do the same thing:
+The top of the settings window turns censoring on or off (the pill) and says what it's doing right now (how many characters and regions, or why it's paused). **Advanced settings**, at the top right, shows the settings most setups never need; while it's off they're hidden but still apply. The last tab, **Settings**, sets the window's look (see below). The tabs, named the same as in the screen-censor app where they do the same thing:
 
 - **Scope** – who gets censored (everyone, everyone but you, a whitelist or blacklist, players only), max distance, cutscene and gpose behaviour, and the race, body type and bust filters.
 - **Regions** – your rules in a list, with the selected one's settings beside it: a **Your target** box (auto-fit, picking a spot, saving an offset for their race or just for them), **Placement**, **Look** (shape, body part and style) and **Overrides**. Also copying and importing whole setups.
@@ -110,12 +110,13 @@ The top of the settings window turns censoring on or off (the pill) and says wha
 - **Accuracy** – **Mesh cover** (mesh cover, clothing detection, and what they find on your target) and **Occlusion** (occlusion mode and camera status).
 - **Control** – letting someone set parts of your settings with signed control codes, and making codes to set someone else's.
 - **Lab** – **Profiles** (save, switch to, edit and update profiles), **Bones** (the targeted character's bones; click a name to copy it) and **Debug** (what censoring costs per frame, on-screen markers and their legend, and logging; with Advanced settings on, also the model cache and auto-fit tuning).
+- **Settings** – the window's look (see below), and where the plugin keeps its settings file and its theme files.
 
 Three default rules (left chest, right chest, groin) are created on first run.
 
 ### The window's look
 
-The cog at the top right of the settings window picks a theme: Redaction (the default), Phosphor, Amber, Cold, Paper (light), two colours of your own (a background and an accent), or a theme file. It also sets the typeface of the page titles (serif, mono or terminal) and how a title appears when a tab opens (resolving out of block characters, a bar wiping off, or at once). A theme is a small JSON file of colours; **Copy this theme** puts one on the clipboard, **Paste a theme** adds one (from here or from the screen-censor app, which uses the same files) and **Folder** opens the folder where a file dropped in shows in the list. Only titles and small labels use the plugin's own fonts (Fraunces, Martian Mono, VT323 and Noto Sans Mono's box characters, all under the SIL Open Font License, licences in `Fonts/`); the rest of the text stays in Dalamud's font so names in any script show.
+The **Settings** tab (the last one) picks a theme: Redaction (the default), Phosphor, Amber, Cold, Paper (light), two colours of your own (a background and an accent), or a theme file. It also sets the typeface of the page titles (serif, mono or terminal) and how a title appears when a tab opens (resolving out of block characters, a bar wiping off, or at once). A theme is a small JSON file of colours; **Copy this theme** puts one on the clipboard, **Paste a theme** adds one (from here or from the screen-censor app, which uses the same files) and **Folder** opens the folder where a file dropped in shows in the list. Only titles and small labels use the plugin's own fonts (Fraunces, Martian Mono, VT323 and Noto Sans Mono's box characters, all under the SIL Open Font License, licences in `Fonts/`); the rest of the text stays in Dalamud's font so names in any script show.
 
 ### Tips
 

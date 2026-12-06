@@ -28,6 +28,10 @@ Rules support per-race and per-player offsets, auto-fitting from the character's
   <ItemGroup>
     <Content Include="Fonts\*.ttf;Fonts\*.txt" CopyToOutputDirectory="PreserveNewest" Link="Fonts\%(Filename)%(Extension)" />
   </ItemGroup>
+  <!-- The look shared with screen-censor: its themes and the numbers the rest is worked out from. -->
+  <ItemGroup>
+    <EmbeddedResource Include="UI\Theme\tokens.json" LogicalName="BoneCensor.tokens.json" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
   </ItemGroup>

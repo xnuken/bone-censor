@@ -246,34 +246,4 @@ internal static class Ui
         dl.AddText(pos + new Vector2(6f, 1f) * S, U(colour), text);
         ImGui.Dummy(size);
     }
-
-    // ---- icon buttons ------------------------------------------------------
-
-    private static bool IconButton(string id, bool lit, Action<ImDrawListPtr, Vector2, Vector4> draw)
-    {
-        var size = new Vector2(30f, 30f) * S;
-        var pos = ImGui.GetCursorScreenPos();
-        var clicked = ImGui.InvisibleButton("##" + id, size);
-        var hovered = ImGui.IsItemHovered();
-        var dl = ImGui.GetWindowDrawList();
-        var colour = lit || hovered ? P.Paper : P.Paper2;
-        dl.AddRectFilled(pos, pos + size, U(P.Ink2), 6f * S);
-        dl.AddRect(pos, pos + size, U(lit ? P.Signal : hovered ? P.Paper3 : P.Line), 6f * S, ImDrawFlags.None, 1f);
-        draw(dl, pos + size / 2f, colour);
-        return clicked;
-    }
-
-    /// The settings button: a cog.
-    public static bool Gear(bool open) => IconButton("gear", open, (dl, c, colour) =>
-    {
-        var col = U(colour);
-        dl.AddCircle(c, 2.4f * S, col, 0, 1.4f * S);
-        dl.AddCircle(c, 5f * S, col, 0, 1.4f * S);
-        for (var i = 0; i < 8; i++)
-        {
-            var a = i * MathF.PI / 4f;
-            var d = new Vector2(MathF.Cos(a), MathF.Sin(a));
-            dl.AddLine(c + d * 5f * S, c + d * 7.5f * S, col, 1.4f * S);
-        }
-    });
 }

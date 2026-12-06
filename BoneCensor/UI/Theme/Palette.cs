@@ -27,40 +27,44 @@ internal readonly record struct Palette(
 {
     private static Vector4 Hex(uint v) => new(((v >> 16) & 255) / 255f, ((v >> 8) & 255) / 255f, (v & 255) / 255f, 1f);
 
-    public static readonly Palette Redaction = new(
-        Hex(0x0c0c0e), Hex(0x121215), Hex(0x19191d), Hex(0x222227), Hex(0x2c2c33),
-        Hex(0xece6d8), Hex(0xa8a295), Hex(0x6f6b61),
-        Hex(0xff4a2b), Hex(0x6fd08c), Hex(0xf2b544), Hex(0xff6b7a), false);
+    /// tokens.json: the built-in themes and the numbers the rest of the look is worked
+    /// out from. It is a copy of screen-censor's file, so changing it there changes both.
+    internal static readonly JObject Tokens = LoadTokens();
 
-    private static readonly Palette Phosphor = new(
-        Hex(0x040905), Hex(0x08110a), Hex(0x0d1a10), Hex(0x142619), Hex(0x1f3a26),
-        Hex(0xc9f7d2), Hex(0x7fbf8d), Hex(0x4b7a58),
-        Hex(0x39ff7a), Hex(0x39ff7a), Hex(0xe6d34a), Hex(0xff6b7a), false);
-
-    private static readonly Palette Amber = new(
-        Hex(0x0a0703), Hex(0x110c05), Hex(0x1a130a), Hex(0x261b0e), Hex(0x3a2a14),
-        Hex(0xffe2a8), Hex(0xc79a4d), Hex(0x7d6130),
-        Hex(0xffb000), Hex(0x9be36a), Hex(0xff8a3d), Hex(0xff6b7a), false);
-
-    private static readonly Palette Cold = new(
-        Hex(0x070a0f), Hex(0x0c1118), Hex(0x121923), Hex(0x1a2431), Hex(0x263243),
-        Hex(0xe4ecf5), Hex(0x97a8bd), Hex(0x5f7088),
-        Hex(0x5cc8ff), Hex(0x6fe0b0), Hex(0xf2c66b), Hex(0xff6b7a), false);
-
-    private static readonly Palette PaperTheme = new(
-        Hex(0xd6cfbe), Hex(0xebe5d6), Hex(0xf6f1e5), Hex(0xe0d9c8), Hex(0xc2baa6),
-        Hex(0x1b1a17), Hex(0x55514a), Hex(0x8a857a),
-        Hex(0xd93a1c), Hex(0x1f8a45), Hex(0xa86a00), Hex(0xc4243a), true);
+    private static JObject LoadTokens()
+    {
+        using var stream = typeof(Palette).Assembly.GetManifestResourceStream("BoneCensor.tokens.json")
+                           ?? throw new InvalidOperationException("tokens.json isn't embedded");
+        using var reader = new StreamReader(stream);
+        return JObject.Parse(reader.ReadToEnd());
+    }
 
     /// The themes that come with the plugin: the name saved, and the name shown.
-    public static readonly (string Id, string Label, Palette Palette)[] BuiltIn =
+    public static readonly (string Id, string Label, Palette Palette)[] BuiltIn = ReadBuiltIn();
+
+    private static (string, string, Palette)[] ReadBuiltIn()
     {
-        ("redaction", "Redaction", Redaction),
-        ("phosphor", "Phosphor", Phosphor),
-        ("amber", "Amber", Amber),
-        ("cold", "Cold", Cold),
-        ("paper", "Paper", PaperTheme),
-    };
+        var list = new List<(string, string, Palette)>();
+        foreach (var t in (JArray)Tokens["themes"]!)
+        {
+            var o = (JObject)t;
+            // Every token is given, so the placeholder basis never shows.
+            list.Add(((string)o["id"]!, (string)o["label"]!, FromObject(o, default)));
+        }
+
+        return list.ToArray();
+    }
+
+    private static Palette Named(string id)
+    {
+        foreach (var (name, _, palette) in BuiltIn)
+            if (name == id) return palette;
+        throw new InvalidOperationException($"tokens.json has no theme {id}");
+    }
+
+    public static readonly Palette Redaction = Named("redaction");
+
+    private static Palette LightBase => Named((string)Tokens["derive"]!["base"]!["light"]!);
 
     /// The name Configuration.Theme has for the one made from two colours.
     public const string Custom = "custom";
@@ -69,17 +73,17 @@ internal readonly record struct Palette(
     private static Vector4 Mix(Vector4 a, Vector4 b, float t) => new(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t, a.Z + (b.Z - a.Z) * t, 1f);
 
     /// A control under the pointer: a step toward the text colour.
-    public Vector4 Hover => Mix(Ink3, Paper, 0.08f);
+    public Vector4 Hover => Mix(Ink3, Paper, (float)Tokens["control"]!["hover"]!);
 
     /// A control held down.
-    public Vector4 Pressed => Mix(Ink3, Paper, 0.15f);
+    public Vector4 Pressed => Mix(Ink3, Paper, (float)Tokens["control"]!["pressed"]!);
 
     /// Text on something filled with the accent: near-black or white, whichever reads better.
     public Vector4 OnSignal
     {
         get
         {
-            var dark = Hex(0x16110d);
+            var dark = ParseHex((string?)Tokens["control"]!["onSignalDark"]) ?? new Vector4(0f, 0f, 0f, 1f);
             return Contrast(dark, Signal) >= Contrast(Vector4.One, Signal) ? dark : Vector4.One;
         }
     }
@@ -101,22 +105,24 @@ internal readonly record struct Palette(
     /// are the built-in ones for its lightness.
     public static Palette Derive(Vector3 background, Vector3 accent)
     {
+        var d = Tokens["derive"]!;
+        float Pick(string key, bool dark) => (float)d[key]![dark ? "dark" : "light"]!;
         var bg = new Vector4(background, 1f);
-        var dark = Luminance(bg) < 0.18f;
+        var dark = Luminance(bg) < (float)d["darkBelow"]!;
         var hi = dark ? Vector4.One : new Vector4(0f, 0f, 0f, 1f);
         var black = new Vector4(0f, 0f, 0f, 1f);
-        var basis = dark ? Redaction : PaperTheme;
-        var paper = dark ? Mix(bg, Vector4.One, 0.92f) : Mix(bg, black, 0.90f);
+        var basis = Named((string)d["base"]![dark ? "dark" : "light"]!);
+        var paper = Mix(bg, hi, Pick("paperMix", dark));
         return basis with
         {
-            Ink = Mix(bg, black, dark ? 0.45f : 0.12f),
+            Ink = Mix(bg, black, Pick("inkMix", dark)),
             Ink1 = bg,
-            Ink2 = Mix(bg, hi, 0.05f),
-            Ink3 = Mix(bg, hi, 0.10f),
-            Line = Mix(bg, hi, 0.16f),
+            Ink2 = Mix(bg, hi, (float)d["stepInk2"]!),
+            Ink3 = Mix(bg, hi, (float)d["stepInk3"]!),
+            Line = Mix(bg, hi, (float)d["stepLine"]!),
             Paper = paper,
-            Paper2 = Mix(bg, paper, 0.76f),
-            Paper3 = Mix(bg, paper, 0.50f),
+            Paper2 = Mix(bg, paper, (float)d["paper2Mix"]!),
+            Paper3 = Mix(bg, paper, (float)d["paper3Mix"]!),
             Signal = new Vector4(accent, 1f),
             Light = !dark,
         };
@@ -187,13 +193,18 @@ internal readonly record struct Palette(
     {
         var o = JObject.Parse(text);
         var light = o["light"]?.Type == JTokenType.Boolean && (bool)o["light"]!;
-        var basis = light ? PaperTheme : Redaction;
+        var basis = light ? LightBase : Redaction;
+        return (o["name"]?.Type == JTokenType.String ? (string)o["name"]! : "Unnamed", FromObject(o, basis));
+    }
+
+    private static Palette FromObject(JObject o, Palette basis)
+    {
+        var light = o["light"]?.Type == JTokenType.Boolean && (bool)o["light"]!;
         Vector4 Token(string key, Vector4 fallback) => ParseHex(o[key]?.Type == JTokenType.String ? (string?)o[key] : null) ?? fallback;
-        var palette = new Palette(
+        return new Palette(
             Token("ink", basis.Ink), Token("ink1", basis.Ink1), Token("ink2", basis.Ink2), Token("ink3", basis.Ink3), Token("line", basis.Line),
             Token("paper", basis.Paper), Token("paper2", basis.Paper2), Token("paper3", basis.Paper3),
             Token("signal", basis.Signal), Token("live", basis.Live), Token("warn", basis.Warn), Token("bad", basis.Bad), light);
-        return (o["name"]?.Type == JTokenType.String ? (string)o["name"]! : "Unnamed", palette);
     }
 
     /// The palette as the text of a theme file.
