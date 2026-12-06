@@ -1,5 +1,5 @@
-// The relay itself, shared by the Cloudflare Worker (worker/) and the
-// self-hosted server (server/). It is a set of mailboxes:
+// The relay itself, with no storage of its own; server/ runs it over HTTP
+// and keeps the mailboxes. It is a set of mailboxes:
 //
 //   PUT /v1/box/<id>              store the latest message
 //   GET /v1/box/<id>?since=<ts>   200 with it if newer than ts, 204 if not,
@@ -27,6 +27,8 @@ const BOX = /^\/v1\/box\/([0-9a-f]{64})$/;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 /// store: { get(id) -> {key, ts, data} | null, put(id, value, ttlSeconds) }
+/// The caller must run PUTs to one mailbox one at a time: a PUT reads the
+/// mailbox, checks against it, then writes.
 export async function handle(request, store, now = Date.now()) {
   const url = new URL(request.url);
   if (url.pathname === '/' || url.pathname === '/v1/health') return text(200, 'BoneCensor relay');

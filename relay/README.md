@@ -22,42 +22,13 @@ What it can see is limited by design:
 
 Like any server, it does see the IP addresses that connect to it.
 
-The protocol is described at the top of [core.js](core.js), which both
-versions below share. `npm test` runs its tests (Node 22 or later).
+The protocol is described at the top of [core.js](core.js), and
+[server/server.js](server/server.js) serves it. `npm test` runs its tests
+(Node 22 or later).
 
-## Cloudflare Worker
+## Running it
 
-Each mailbox is a Durable Object, so a new message is seen at once from
-anywhere. The free plan allows 100,000 requests a day. A player checking
-every 5 seconds (the plugin's default) makes 720 an hour while logged in,
-so it's enough for a group of 20 or so playing a few hours a day; checking
-less often stretches it.
-
-1. Log in to Cloudflare (opens a browser). The first time, Cloudflare also
-   asks you to choose a workers.dev subdomain, which becomes part of the
-   relay's address; it's under Workers & Pages in the dashboard.
-
-   ```sh
-   cd relay/worker
-   npx wrangler login
-   ```
-
-2. Deploy:
-
-   ```sh
-   npx wrangler deploy
-   ```
-
-   It prints the Worker's address, like
-   `https://bonecensor-relay.<you>.workers.dev`. Opening it in a browser
-   shows `BoneCensor relay`.
-
-3. Put that address in the plugin's **Control > Live control > Relay**, and
-   give it to the people you control to put in theirs.
-
-`npx wrangler dev` runs it locally, with local storage, for testing.
-
-## Self-hosted (Docker)
+With Docker:
 
 ```sh
 cd relay
@@ -65,6 +36,9 @@ docker compose up -d --build
 ```
 
 It listens on port 8080 and keeps mailboxes in the `relay-data` volume.
+Without Docker: `PORT=8080 DATA_DIR=./data node server/server.js`, with
+Node 22 or later.
+
 Put it behind a reverse proxy that does TLS, and set `TRUST_PROXY: "1"` in
 `docker-compose.yml` so its rate limit (60 requests a minute per address,
 `RATE_LIMIT`) sees players' addresses rather than the proxy's. With
@@ -76,8 +50,13 @@ relay.example.com {
 }
 ```
 
-Without Docker: `PORT=8080 DATA_DIR=./data node server/server.js`, with
-Node 22 or later.
+Then put its address, like `https://relay.example.com`, in the plugin's
+**Control > Live control > Relay**, and give it to the people you control
+to put in theirs.
+
+A player checking every 5 seconds (the plugin's default) makes 720 requests
+an hour while logged in. Each is a small file read, so even a small VPS
+serves a large group.
 
 ## Testing the plugin against a relay
 

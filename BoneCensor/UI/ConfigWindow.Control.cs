@@ -343,9 +343,9 @@ internal sealed partial class ConfigWindow
         if (ImGui.SliderInt("Check every (seconds)", ref c.PollSeconds, LiveControl.MinPollSeconds, LiveControl.MaxPollSeconds))
             Changed();
         ImGui.SameLine();
-        Help("How long a new code can take to reach you. Each check is one request to the relay: a " +
-             "Cloudflare relay on the free plan allows 100,000 a day for everyone using it, and checking " +
-             "every 5 seconds makes 720 an hour while you're logged in.");
+        Help("How long a new code can take to reach you. Each check is one request to the relay: " +
+             "checking every 5 seconds makes 720 an hour while you're logged in. Checking less often " +
+             "is lighter on the relay.");
 
         if (live.Relay.Length == 0)
         {
@@ -417,7 +417,7 @@ internal sealed partial class ConfigWindow
         if (ImGui.InputTextWithHint("Relay", "https://your-relay.example", ref c.RelayUrl, 256)) Changed();
         ImGui.SameLine();
         Help("The server live codes pass through. BoneCensor doesn't run one: the controller sets one " +
-             "up, free on Cloudflare or on their own server (see the relay folder in the BoneCensor " +
+             "up on their own server (see the relay folder in the BoneCensor " +
              "repository), and gives the people they control its address. Everyone in a pairing must " +
              "use the same one. It only stores the latest code for each pairing, encrypted, for up to " +
              "a week.");

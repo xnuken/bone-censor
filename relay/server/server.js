@@ -1,4 +1,4 @@
-// The relay as a small self-hosted server, with mailboxes as files in
+// The relay as a small server, with mailboxes as files in
 // DATA_DIR. See ../README.md. Put it behind a reverse proxy that does TLS
 // (Caddy, nginx, ...), and set TRUST_PROXY=1 there so rate limits see the
 // player's address rather than the proxy's.
@@ -61,6 +61,21 @@ function limited(req) {
   return n > RATE_LIMIT;
 }
 
+// Writes to one mailbox run one at a time. core.js reads the mailbox, checks
+// the new message against it and then writes, so two overlapping writes
+// could otherwise both pass the check and let the older one land last.
+const queues = new Map();
+
+function oneAtATime(key, fn) {
+  const run = (queues.get(key) ?? Promise.resolve()).then(fn);
+  const tail = run.catch(() => {});
+  queues.set(key, tail);
+  tail.then(() => {
+    if (queues.get(key) === tail) queues.delete(key);
+  });
+  return run;
+}
+
 async function readBody(req) {
   const chunks = [];
   let size = 0;
@@ -86,7 +101,9 @@ createServer(async (req, res) => {
     }
 
     const request = new Request(`http://relay${req.url}`, { method: req.method, headers: req.headers, body });
-    const response = await handle(request, store);
+    const response = req.method === 'PUT'
+      ? await oneAtATime(req.url.split('?')[0], () => handle(request, store))
+      : await handle(request, store);
     res.writeHead(response.status, Object.fromEntries(response.headers));
     res.end(Buffer.from(await response.arrayBuffer()));
   } catch (err) {
