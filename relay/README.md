@@ -22,9 +22,8 @@ What it can see is limited by design:
 
 Like any server, it does see the IP addresses that connect to it.
 
-The protocol is described at the top of [core.js](core.js), and
-[server/server.js](server/server.js) serves it. `npm test` runs its tests
-(Node 22 or later).
+The protocol is described at the top of [src/relay.rs](src/relay.rs). It's a
+small Rust server; `cargo test` runs its tests.
 
 ## Running it
 
@@ -36,8 +35,15 @@ docker compose up -d --build
 ```
 
 It listens on port 8080 and keeps mailboxes in the `relay-data` volume.
-Without Docker: `PORT=8080 DATA_DIR=./data node server/server.js`, with
-Node 22 or later.
+The image is just the relay, a few megabytes.
+
+Without Docker, build it with [Rust](https://rustup.rs) and run the binary
+it makes, which needs nothing else installed:
+
+```sh
+cargo build --release
+PORT=8080 DATA_DIR=./data ./target/release/bonecensor-relay
+```
 
 Put it behind a reverse proxy that does TLS, and set `TRUST_PROXY: "1"` in
 `docker-compose.yml` so its rate limit (60 requests a minute per address,
@@ -55,7 +61,7 @@ Then put its address, like `https://relay.example.com`, in the plugin's
 to put in theirs.
 
 A player checking every 5 seconds (the plugin's default) makes 720 requests
-an hour while logged in. Each is a small file read, so even a small VPS
+an hour while logged in. Each is a small file read, so even the smallest VPS
 serves a large group.
 
 ## Testing the plugin against a relay

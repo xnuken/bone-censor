@@ -6,6 +6,6 @@ bin/
 .idea/**/workspace.xml
 # Sample .pstp sticker packs, kept out of the repo
 purify-examples/
-# Relay: Node packages, the server's mailboxes
-node_modules/
+# Relay: build output, the server's mailboxes
+relay/target/
 relay/data/
