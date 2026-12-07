@@ -117,7 +117,7 @@ internal sealed partial class ConfigWindow
             ImGui.TextDisabled("Target a character to add it quickly.");
         }
 
-        ImGui.SetNextItemWidth(240f);
+        ImGui.SetNextItemWidth(Px(240f));
         ImGui.InputText("##nameinput", ref nameInput, 64);
         ImGui.SameLine();
 

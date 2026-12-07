@@ -78,18 +78,12 @@ internal sealed partial class ConfigWindow
 
     private void DrawControlled()
     {
-        ImGui.TextUnformatted("Let someone control your settings");
-        ImGui.SameLine();
-        Help("Your controller sends you control codes as text, any way you like, or live through a " +
-             "relay. Only codes made with the key you paired with are applied, and only to the parts you " +
-             "chose. Codes hold settings, never who either of you is. Turning censoring on or off is " +
-             "always yours, and Release, or /censor release, ends it at any time.");
-        ImGui.Separator();
-        ImGui.Spacing();
+        Heading("Let someone control your settings");
 
         var c = cfg.Control;
         var paired = ControlCodes.Paired(cfg);
 
+        ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted(paired ? "They set:" : "They can set:");
         foreach (var (label, area, about) in AreaOptions)
         {
@@ -106,6 +100,12 @@ internal sealed partial class ConfigWindow
             if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
                 WrappedTooltip(about + (paired ? "\n\nRelease, then pair again, to change this." : ""));
         }
+
+        ImGui.SameLine();
+        Help("Your controller sends you control codes as text, any way you like, or live through a " +
+             "relay. Only codes made with the key you paired with are applied, and only to the parts you " +
+             "chose. Codes hold settings, never who either of you is. Turning censoring on or off is " +
+             "always yours, and Release, or /censor release, ends it at any time.");
 
         if (!paired)
         {
@@ -135,6 +135,7 @@ internal sealed partial class ConfigWindow
         }
         else
         {
+            ImGui.AlignTextToFramePadding();
             ImGui.TextUnformatted($"Paired with {ControlCodes.Who(cfg)}");
             ImGui.SameLine();
             ImGui.TextDisabled($"key {ControlCodes.Fingerprint(c.ControllerKey)}");
@@ -144,7 +145,7 @@ internal sealed partial class ConfigWindow
             if (c.Until > 0)
             {
                 var left = DateTimeOffset.FromUnixTimeMilliseconds(c.Until) - DateTimeOffset.UtcNow;
-                ImGui.TextDisabled($"Their control ends at {DateTimeOffset.FromUnixTimeMilliseconds(c.Until).ToLocalTime():MMM d HH:mm}" +
+                DisabledWrapped($"Their control ends at {DateTimeOffset.FromUnixTimeMilliseconds(c.Until).ToLocalTime():MMM d HH:mm}" +
                                    (left > TimeSpan.Zero ? $" (in {Duration(left)})." : "."));
                 ImGui.SameLine();
                 Help("The time their last code set. Then everything unlocks by itself, as if you'd pressed " +
@@ -213,7 +214,15 @@ internal sealed partial class ConfigWindow
              "never make them, and holds the secret only their live codes are locked with, so the people " +
              "you control can't read or block each other's. Give each key only to the person it's for.");
 
-        ImGui.SetNextItemWidth(200f);
+        if (key != null)
+        {
+            ImGui.SameLine(0f, Px(16f));
+            ImGui.TextDisabled($"key {ControlCodes.Fingerprint(key)}");
+            ImGui.SameLine();
+            Help("Your key's fingerprint, the same for everyone you control. Their Control tab shows it " +
+                 "once they've paired, so you can check it's yours.");
+        }
+
         ImGui.InputTextWithHint("##newperson", "Their name, for you", ref newPerson, 32);
         ImGui.SameLine();
         var full = people.Count >= MaxPeople;
@@ -243,16 +252,7 @@ internal sealed partial class ConfigWindow
         if (full) ImGui.EndDisabled();
         Tip("Makes a key for one more person and copies it. The name is only shown to you.");
 
-        if (key != null)
-        {
-            ImGui.SameLine();
-            ImGui.TextDisabled($"key {ControlCodes.Fingerprint(key)}");
-            ImGui.SameLine();
-            Help("Your key's fingerprint, the same for everyone you control. Their Control tab shows it " +
-                 "once they've paired, so you can check it's yours.");
-        }
-
-        if (myKeyFailed) ImGui.TextDisabled("Your key couldn't be made or read; the Dalamud log says why.");
+        if (myKeyFailed) DisabledWrapped("Your key couldn't be made or read; the Dalamud log says why.");
         if (key == null)
         {
             if (sendNote.Length > 0) ImGui.TextWrapped(sendNote);
@@ -260,6 +260,7 @@ internal sealed partial class ConfigWindow
         }
 
         DrawPeople(key);
+        ImGui.Spacing();
 
         if (ImGui.InputTextWithHint("Your name", "What they see you as", ref c.MyName, 32)) Changed();
         ImGui.SameLine();
@@ -268,6 +269,7 @@ internal sealed partial class ConfigWindow
 
         DrawCodeSource();
 
+        ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("Codes set:");
         foreach (var (label, area, about) in AreaOptions)
         {
@@ -284,7 +286,6 @@ internal sealed partial class ConfigWindow
 
         var lasts = Array.IndexOf(DurationMinutes, c.SendMinutes);
         if (lasts < 0) lasts = 0;
-        ImGui.SetNextItemWidth(160f);
         if (ImGui.Combo("Control lasts", ref lasts, DurationNames))
         {
             c.SendMinutes = DurationMinutes[lasts];
@@ -313,7 +314,7 @@ internal sealed partial class ConfigWindow
 
         if ((c.Send & ControlAreas.Who) != 0 && cfg.NameList.Count > 0 &&
             cfg.Filter is TargetFilter.Whitelist or TargetFilter.Blacklist)
-            ImGui.TextDisabled($"Codes include your name list ({cfg.NameList.Count} names).");
+            DisabledWrapped($"Codes include your name list ({cfg.NameList.Count} names).");
 
         var canSend = c.Send != ControlAreas.None && live.Relay.Length > 0 && people.Count > 0;
         if (!canSend) ImGui.BeginDisabled();
@@ -332,13 +333,13 @@ internal sealed partial class ConfigWindow
         Tip("Sends a live code a few seconds after you change any of the parts ticked above, so " +
             "they follow along as you edit.");
 
-        if (live.SendStatus.Length > 0) ImGui.TextDisabled(live.SendStatus);
+        if (live.SendStatus.Length > 0) DisabledWrapped(live.SendStatus);
         if (sendNote.Length > 0) ImGui.TextWrapped(sendNote);
 
         ImGui.Spacing();
         var ctrl = ImGui.GetIO().KeyCtrl;
         if (!ctrl) ImGui.BeginDisabled();
-        if (ImGui.SmallButton("Make a new key")) NewKey();
+        if (ImGui.Button("Make a new key")) NewKey();
         if (!ctrl) ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             WrappedTooltip("Hold Ctrl and click. Replaces your key and forgets everyone above, so " +
@@ -352,7 +353,7 @@ internal sealed partial class ConfigWindow
     {
         if (people.Count == 0)
         {
-            ImGui.TextDisabled("Nobody yet. Pasted codes still work for anyone paired with an older key of yours.");
+            DisabledWrapped("Nobody yet. Pasted codes still work for anyone paired with an older key of yours.");
             return;
         }
 
@@ -399,7 +400,7 @@ internal sealed partial class ConfigWindow
         var c = cfg.Control;
         if (c.ControllerSecret.Length == 0)
         {
-            ImGui.TextDisabled("For live codes, they copy a key for you from their list (it starts with " +
+            DisabledWrapped("For live codes, they copy a key for you from their list (it starts with " +
                                ControlCodes.LiveKeyPrefix + "), and you release and pair with it.");
             return;
         }
@@ -421,7 +422,6 @@ internal sealed partial class ConfigWindow
              "live, so they know it worked. It tells them when you were online. Off by default.");
         if (c.Receipts)
         {
-            ImGui.SetNextItemWidth(200f);
             if (ImGui.InputTextWithHint("Name on receipts", "None", ref c.ReceiptName, 32)) Changed();
             Tip("Shown to them with each receipt. Anything you like.");
         }
@@ -437,7 +437,7 @@ internal sealed partial class ConfigWindow
 
         if (live.Relay.Length == 0)
         {
-            ImGui.TextDisabled("Set a relay under Live control below.");
+            DisabledWrapped("Set a relay under Live control below.");
             return;
         }
 
@@ -462,7 +462,6 @@ internal sealed partial class ConfigWindow
     {
         var c = own.Control;
         var from = Profiles.Find(own, c.SendProfile);
-        ImGui.SetNextItemWidth(220f);
         if (ImGui.BeginCombo("Codes carry", from?.Name ?? "My settings"))
         {
             if (ImGui.Selectable("My settings", from == null))
@@ -511,10 +510,10 @@ internal sealed partial class ConfigWindow
              "a week.");
 
         if (c.RelayUrl.Length == 0)
-            ImGui.TextDisabled("No relay set, so live control is off. Pasting codes works without one.");
+            DisabledWrapped("No relay set, so live control is off. Pasting codes works without one.");
 
         if (c.RelayUrl.Length > 0 && c.RelayUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
-            ImGui.TextDisabled("Without https, others on the network can see when you check, though not the codes.");
+            DisabledWrapped("Without https, others on the network can see when you check, though not the codes.");
     }
 
     /// This player's signing key, kept in its own file beside the settings

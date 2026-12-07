@@ -183,10 +183,14 @@ internal sealed partial class ConfigWindow : Window
 
         Tip("Turns all censoring on or off. The server info bar entry does the same.");
 
-        ImGui.SameLine();
-        var (status, colour) = Status();
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextColored(colour, status);
+        // The pill already says when censoring is off.
+        if (own.Enabled)
+        {
+            ImGui.SameLine();
+            var (status, colour) = Status();
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextColored(colour, status);
+        }
 
         DrawProfileSwitch();
 
@@ -298,9 +302,21 @@ internal sealed partial class ConfigWindow : Window
     /// Each child window needs its own, since widths don't carry into them.
     private static void Pane(Action draw)
     {
-        ImGui.PushItemWidth(MathF.Min(ImGui.GetContentRegionAvail().X * 0.55f, 340f));
+        ImGui.PushItemWidth(MathF.Min(ImGui.GetContentRegionAvail().X * 0.55f, Px(340f)));
         try { draw(); }
         finally { ImGui.PopItemWidth(); }
+    }
+
+    /// `px` design pixels in screen pixels, at Dalamud's UI scale, the way
+    /// the font is scaled. Fixed widths that skip this clip their text.
+    private static float Px(float px) => px * ImGuiHelpers.GlobalScale;
+
+    /// Greyed text that wraps at the window edge instead of running past it.
+    private static void DisabledWrapped(string text)
+    {
+        ImGui.PushStyleColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]);
+        ImGui.TextWrapped(text);
+        ImGui.PopStyleColor();
     }
 
     /// A section title with a line beside it.

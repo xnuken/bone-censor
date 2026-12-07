@@ -144,7 +144,7 @@ internal sealed partial class ConfigWindow
         var p = ThemeStyle.P;
         var themes = Palette.Available(ThemesDir);
         var shown = themes.Find(t => t.Id == own.Theme).Label ?? "Redaction";
-        ImGui.SetNextItemWidth(200f * ImGuiHelpers.GlobalScale);
+        ImGui.SetNextItemWidth(Px(200f));
         if (ImGui.BeginCombo("Theme", shown))
         {
             foreach (var (id, label) in themes)

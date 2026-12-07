@@ -170,7 +170,7 @@ internal sealed partial class ConfigWindow
     private static bool DrawChoiceMeta(string what, ref float chance, ref PartFit fit)
     {
         var changed = false;
-        ImGui.SetNextItemWidth(160f);
+        ImGui.SetNextItemWidth(Px(160f));
         changed |= ImGui.SliderFloat("Chance", ref chance, 0f, 1f, "%.2f");
         ImGui.SameLine();
         Help($"How likely this {what} is next to the others when picked at random. 0 = never; " +

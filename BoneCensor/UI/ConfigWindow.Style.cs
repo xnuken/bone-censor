@@ -306,7 +306,7 @@ internal sealed partial class ConfigWindow
         ImGui.SameLine();
         var presets = StylePresets.All;
         presetPick = Math.Clamp(presetPick, 0, presets.Length - 1);
-        ImGui.SetNextItemWidth(180f);
+        ImGui.SetNextItemWidth(Px(180f));
         if (ImGui.BeginCombo("##preset", presets[presetPick].Name))
         {
             for (var i = 0; i < presets.Length; i++)
@@ -507,7 +507,7 @@ internal sealed partial class ConfigWindow
         if (up is { } u) { (stack[u - 1], stack[u]) = (stack[u], stack[u - 1]); Changed(); }
         if (down is { } d) { (stack[d + 1], stack[d]) = (stack[d], stack[d + 1]); Changed(); }
 
-        ImGui.SetNextItemWidth(140f);
+        ImGui.SetNextItemWidth(Px(140f));
         ImGui.Combo("##addkind", ref addKind, KindNames);
         ImGui.SameLine();
         if (ImGui.Button("Add layer"))
