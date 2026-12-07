@@ -13,7 +13,7 @@ on:
 jobs:
 
   build:
-    runs-on: runner-amd64
+    runs-on: ubuntu-latest
     container:
       image: mcr.microsoft.com/dotnet/sdk:10.0
     env:
@@ -41,7 +41,7 @@ jobs:
       run: dotnet test --configuration Release --no-build
 
   relay:
-    runs-on: runner-amd64
+    runs-on: ubuntu-latest
     container:
       image: rust:1
 
