@@ -10,13 +10,16 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 here=$(cd "$(dirname "$0")" && pwd)
-dir=/usr/local/libexec/bonecensor-relay-update
-install -d -m 0755 "$dir"
-install -m 0755 "$here/update.sh" "$here/install-built.sh" "$dir/"
+install -m 0755 "$here/update.sh" /usr/local/sbin/bonecensor-relay-update
+install -m 0755 "$here/install-built.sh" /usr/local/sbin/bonecensor-relay-install-update
 install -m 0644 "$here/bonecensor-relay-update.service" "$here/bonecensor-relay-update.timer" /etc/systemd/system/
 if command -v restorecon >/dev/null; then
-    restorecon -R "$dir" /etc/systemd/system/bonecensor-relay-update.service /etc/systemd/system/bonecensor-relay-update.timer
+    restorecon /usr/local/sbin/bonecensor-relay-update /usr/local/sbin/bonecensor-relay-install-update \
+        /etc/systemd/system/bonecensor-relay-update.service /etc/systemd/system/bonecensor-relay-update.timer
 fi
+
+# Where an earlier version of this installed them.
+rm -rf /usr/local/libexec/bonecensor-relay-update
 
 systemctl daemon-reload
 systemctl enable --now bonecensor-relay-update.timer
