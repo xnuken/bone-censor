@@ -124,7 +124,7 @@ downloads each new release from the public repository and, when the relay
 changed, runs its tests and builds it as a throwaway user with no other
 rights. Only the last step runs as root: it installs the binary, restarts
 the relay, and puts the old binary back if the new one doesn't answer
-within 10 seconds. It needs Rust (`cargo`), `curl`, `jq` and `tar`, and
+within 10 seconds. It needs Rust (`cargo`), `curl`, `jq` and `python3`, and
 the server must be able to reach the repository.
 
 Copy that folder to the server and, in it:

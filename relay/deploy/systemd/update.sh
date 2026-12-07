@@ -4,6 +4,8 @@
 # can only write its own state and cache folders; the service's root step,
 # install-built.sh, then installs what it built. Nothing logs in anywhere:
 # the release is downloaded from the public repository.
+#
+# Needs cargo, curl, jq and python3.
 set -eu
 
 api=${RELEASES_API:-https://git.ishgard.net/api/v1/repos/julie/bone-censor}
@@ -23,9 +25,24 @@ if [ "$(cat "$state/tag" 2>/dev/null)" = "$tag" ]; then
 fi
 
 src="$cache/src"
-rm -rf "$src"
-mkdir -p "$src"
-curl -fsSL --max-time 300 "$api/archive/$tag.tar.gz" | tar -xz -C "$src" --strip-components=1
+rm -rf "$src" "$cache/release.tar.gz"
+curl -fsSL --max-time 300 "$api/archive/$tag.tar.gz" -o "$cache/release.tar.gz"
+
+# Unpacked with Python, not tar: the sandbox's RestrictSUIDSGID (which a
+# DynamicUser always gets) blocks the openat2 call GNU tar 1.35 extracts
+# with, so it fails with "Function not implemented".
+python3 - "$cache/release.tar.gz" "$src" <<'PY'
+import sys, tarfile
+with tarfile.open(sys.argv[1]) as archive:
+    members = []
+    for m in archive.getmembers():
+        top, _, rest = m.name.partition("/")
+        if rest:
+            m.name = rest
+            members.append(m)
+    archive.extractall(sys.argv[2], members=members, filter="data")
+PY
+rm -f "$cache/release.tar.gz"
 cd "$src/relay"
 
 hash=$(find src Cargo.toml Cargo.lock -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)
