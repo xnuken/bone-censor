@@ -9,3 +9,4 @@ purify-examples/
 # Relay: build output, the server's mailboxes
 relay/target/
 relay/data/
+relay/docker-compose.override.yml

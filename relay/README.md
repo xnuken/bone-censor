@@ -78,6 +78,43 @@ A player checking every 5 seconds (the plugin's default) makes 720 requests
 an hour while logged in. Each is a small file read, so even the smallest VPS
 serves a large group.
 
+## Updating by itself
+
+The relay can keep itself up to date: a timer on its server checks this
+repository every 15 minutes and, when there's a new release that changed
+the relay, rebuilds and restarts it. The server only pulls the public
+repository, so nothing logs in to it and Forgejo holds no keys for it.
+
+It follows releases (`build-*` tags), not every commit, so the relay
+changes when the plugin players get does; the two have to speak the same
+protocol. Releases are only tagged once the build and tests pass.
+
+On the server, run the relay from a clone of the repository, with Docker
+Compose and as a user who can run `docker`:
+
+```sh
+git clone https://git.ishgard.net/julie/bone-censor.git
+cd bone-censor
+relay/deploy/update.sh --build      # start it at the latest release
+sudo relay/deploy/install.sh        # check for updates every 15 minutes
+```
+
+Put your own settings in `relay/docker-compose.override.yml` rather than
+editing `docker-compose.yml`, which the update would refuse to overwrite.
+Docker Compose reads it by itself. Behind a proxy on the same machine:
+
+```yaml
+services:
+  relay:
+    ports: !override
+      - "127.0.0.1:8080:8080"
+    environment:
+      TRUST_PROXY: "1"
+```
+
+`journalctl -u bonecensor-relay-update` shows what each check did, and
+`relay/deploy/update.sh` updates at once.
+
 ## Testing the plugin against a relay
 
 With a relay running locally, the plugin's tests include one that sends and
