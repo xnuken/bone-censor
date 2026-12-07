@@ -77,7 +77,9 @@ The plugin's source in `BoneCensor/` is split by topic; `BoneCensor.Tests/` uses
 ### From the releases
 
 1. Type `/xlsettings` in chat, open the **Experimental** tab, and add this under **Custom Plugin Repositories**, then tick it and save:
-   `https://git.ishgard.net/julie/bone-censor/releases/download/latest/repo.json`
+   `https://git.ishgard.net/julie/dalamud-plugins/raw/branch/main/repo.json`
+
+   That's [our plugin repository](https://git.ishgard.net/julie/dalamud-plugins), which lists all of our plugins. To get only BoneCensor, use `https://git.ishgard.net/julie/bone-censor/releases/download/latest/repo.json` instead.
 2. Type `/xlplugins`, search for **BoneCensor** and install it. Dalamud offers updates as new releases come out.
 
 ### As a dev plugin
