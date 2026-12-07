@@ -7,10 +7,19 @@ namespace BoneCensor;
 /// Lays a palette over ImGui's style for the settings window: its colours, the
 /// roundness and the padding. Pushed in the window's PreDraw and popped in its
 /// PostDraw, so nothing outside the window changes.
+///
+/// The padding is pushed separately, inside Draw (PushContent/PopContent), so
+/// the title bar is laid out with Dalamud's own. ImGui puts its close and
+/// collapse buttons FramePadding.X in from the right, while Dalamud places its
+/// title bar buttons (the ≡ options menu) as if that were ItemInnerSpacing.X;
+/// with a wider FramePadding they overlapped.
 internal static class ThemeStyle
 {
+    private static readonly Vector2 FramePadding = new(9f, 4f);
+
     private static int colours;
     private static int vars;
+    private static bool contentPushed;
 
     /// The palette in use, for the widgets that draw themselves.
     public static Palette P { get; private set; } = Palette.Redaction;
@@ -96,8 +105,21 @@ internal static class ThemeStyle
         V(ImGuiStyleVar.TabRounding, 5f);
         V(ImGuiStyleVar.WindowBorderSize, 1f);
         V(ImGuiStyleVar.FrameBorderSize, 1f);
-        V(ImGuiStyleVar.FramePadding, new Vector2(9f, 4f));
         V(ImGuiStyleVar.ItemSpacing, new Vector2(8f, 6f));
+    }
+
+    /// The window's contents' padding, from the start of Draw to its end.
+    public static void PushContent()
+    {
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, FramePadding * ImGuiHelpers.GlobalScale);
+        contentPushed = true;
+    }
+
+    public static void PopContent()
+    {
+        if (!contentPushed) return;
+        ImGui.PopStyleVar();
+        contentPushed = false;
     }
 
     public static void Pop()

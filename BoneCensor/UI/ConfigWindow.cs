@@ -101,6 +101,20 @@ internal sealed partial class ConfigWindow : Window
 
     public override void Draw()
     {
+        // The theme's padding applies to the contents only; see ThemeStyle.
+        ThemeStyle.PushContent();
+        try
+        {
+            DrawContents();
+        }
+        finally
+        {
+            ThemeStyle.PopContent();
+        }
+    }
+
+    private void DrawContents()
+    {
         Ui.Fonts = themeFonts;
         Reveal.Mode = own.Reveal;
         PollFit();
