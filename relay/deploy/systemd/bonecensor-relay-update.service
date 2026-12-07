@@ -1,0 +1,30 @@
+# Updates the BoneCensor relay to the latest release. See README.md here.
+[Unit]
+Description=Update the BoneCensor relay to the latest release
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# The download and build run as a throwaway user; only the step marked +
+# runs as root, to install the binary and restart the relay.
+DynamicUser=yes
+StateDirectory=bonecensor-relay-update
+CacheDirectory=bonecensor-relay-update
+ExecStart=/usr/local/libexec/bonecensor-relay-update/update.sh
+ExecStartPost=+/usr/local/libexec/bonecensor-relay-update/install-built.sh
+TimeoutStartSec=45min
+Nice=10
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+RestrictRealtime=yes
+CapabilityBoundingSet=
