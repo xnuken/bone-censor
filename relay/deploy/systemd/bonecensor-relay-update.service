@@ -11,8 +11,11 @@ Type=oneshot
 DynamicUser=yes
 StateDirectory=bonecensor-relay-update
 CacheDirectory=bonecensor-relay-update
-ExecStart=/usr/local/libexec/bonecensor-relay-update/update.sh
-ExecStartPost=+/usr/local/libexec/bonecensor-relay-update/install-built.sh
+# Started through sh: files in /usr/local/libexec are labeled usr_t, and on
+# SELinux systems (Fedora) a service started straight from one can't run
+# the build scripts cargo compiles into its cache.
+ExecStart=/usr/bin/sh /usr/local/libexec/bonecensor-relay-update/update.sh
+ExecStartPost=+/usr/bin/sh /usr/local/libexec/bonecensor-relay-update/install-built.sh
 TimeoutStartSec=45min
 Nice=10
 
