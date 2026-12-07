@@ -1,0 +1,58 @@
+name: Build BoneCensor
+
+# Forgejo uses .forgejo/workflows instead of .github/workflows when this
+# folder exists; GitHub keeps running its own. The jobs run in containers and
+# use no JavaScript actions, so they don't depend on what the runner has.
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+
+jobs:
+
+  build:
+    runs-on: runner-amd64
+    container:
+      image: mcr.microsoft.com/dotnet/sdk:10.0
+    env:
+      DALAMUD_HOME: /opt/dalamud
+
+    steps:
+    - name: Checkout
+      run: |
+        git init -q .
+        git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+        git fetch -q origin "+$GITHUB_SHA:refs/remotes/origin/checkout" || git fetch -q origin "+$GITHUB_REF:refs/remotes/origin/checkout"
+        git checkout -q --detach origin/checkout
+        git log --oneline -1
+
+    - name: Download Dalamud
+      run: |
+        apt-get update -qq && apt-get install -qq -y --no-install-recommends unzip > /dev/null
+        curl -fsSL -o /tmp/dalamud.zip https://goatcorp.github.io/dalamud-distrib/latest.zip
+        unzip -q -o /tmp/dalamud.zip -d "$DALAMUD_HOME"
+
+    - name: Build with dotnet
+      run: dotnet build --configuration Release
+
+    - name: Test
+      run: dotnet test --configuration Release --no-build
+
+  relay:
+    runs-on: runner-amd64
+    container:
+      image: rust:1
+
+    steps:
+    - name: Checkout
+      run: |
+        git init -q .
+        git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+        git fetch -q origin "+$GITHUB_SHA:refs/remotes/origin/checkout" || git fetch -q origin "+$GITHUB_REF:refs/remotes/origin/checkout"
+        git checkout -q --detach origin/checkout
+
+    - name: Test the relay
+      working-directory: relay
+      run: cargo test --locked

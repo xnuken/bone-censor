@@ -40,7 +40,7 @@ This plugin is **not** on the official Dalamud repository and isn't intended to 
 ### Build
 
 ```sh
-git clone https://github.com/xnuken/bone-censor.git
+git clone https://git.ishgard.net/julie/bone-censor.git
 cd bone-censor
 dotnet build -c Release
 ```
@@ -77,7 +77,9 @@ The plugin's source in `BoneCensor/` is split by topic; `BoneCensor.Tests/` uses
 ### From the releases
 
 1. Type `/xlsettings` in chat, open the **Experimental** tab, and add this under **Custom Plugin Repositories**, then tick it and save:
-   `https://github.com/xnuken/bone-censor/releases/latest/download/repo.json`
+   `https://git.ishgard.net/julie/bone-censor/releases/download/latest/repo.json`
+
+   If you added the old GitHub address (`https://github.com/xnuken/bone-censor/releases/latest/download/repo.json`), replace it with this one.
 2. Type `/xlplugins`, search for **BoneCensor** and install it. Dalamud offers updates as new releases come out.
 
 ### As a dev plugin
@@ -89,7 +91,7 @@ You only need to add the path once. After rebuilding, reload the plugin from the
 
 ## Releasing
 
-On GitHub, open **Actions > Release BoneCensor > Run workflow**, pick which part of the version to raise (minor, patch or major) and run it. It bumps `<Version>` in `BoneCensor/BoneCensor.csproj` and builds and tests that; only if they pass does it commit the new version to `master`, tag the commit `build-<short hash>` and publish a GitHub release with the plugin zip and a `repo.json` for the custom repository above. Tick **Dry run** to stop before pushing anything: the built plugin, `repo.json` and release notes are kept on the run as a downloadable artifact for a week.
+Releases are made on [Forgejo](https://git.ishgard.net/julie/bone-censor). Open **Actions > release.yml > Run workflow**, pick which part of the version to raise (minor, patch or major) and run it. It bumps `<Version>` in `BoneCensor/BoneCensor.csproj` and builds and tests that; only if they pass does it commit the new version to `master`, tag the commit `build-<short hash>` and publish a release with the plugin zip and a `repo.json` for the custom repository above. Tick **Dry run** to build and test without pushing or releasing anything.
 
 You can also do it by hand: bump the version, commit, tag the commit `build-<short hash>` and push the tag; the same workflow releases it. Either way, the release notes and the plugin's in-game changelog list the commits since the previous `build-` tag, leaving out version bumps.
 

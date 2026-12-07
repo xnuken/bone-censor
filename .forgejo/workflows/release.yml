@@ -1,0 +1,141 @@
+name: Release BoneCensor
+
+# Publishes a build as a Forgejo release: the plugin zip, its manifest, and a
+# repo.json that Dalamud can use as a custom plugin repository (the latest
+# release's copy is always at releases/download/latest/repo.json).
+#
+# Either push a build-<hash> tag yourself, or run this workflow from the
+# Actions tab: it bumps <Version>, builds and tests that, and only then
+# commits it to master, tags it and releases it. A dry run does everything
+# but those last steps.
+
+on:
+  push:
+    tags: [ 'build-*' ]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to raise
+        type: choice
+        options: [ minor, patch, major ]
+        default: minor
+      dry_run:
+        description: Dry run (build and test only; push, tag and release nothing)
+        type: boolean
+        default: false
+
+jobs:
+
+  release:
+    runs-on: runner-amd64
+    container:
+      image: mcr.microsoft.com/dotnet/sdk:10.0
+    defaults:
+      run:
+        shell: bash
+    env:
+      DALAMUD_HOME: /opt/dalamud
+      MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+      BUMP: ${{ inputs.bump }}
+      TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+    - name: Install tools
+      run: apt-get update -qq && apt-get install -qq -y --no-install-recommends jq unzip > /dev/null
+
+    # A manual run builds master; a tag push builds the tag. Full history and
+    # tags, for the changelog.
+    - name: Checkout
+      run: |
+        ref=$([ "$MANUAL" = true ] && echo refs/heads/master || echo "$GITHUB_REF")
+        git init -q .
+        git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+        git fetch -q --tags origin "+$ref:refs/remotes/origin/checkout"
+        git checkout -q --detach origin/checkout
+        git log --oneline -1
+
+    - name: Download Dalamud
+      run: |
+        curl -fsSL -o /tmp/dalamud.zip https://goatcorp.github.io/dalamud-distrib/latest.zip
+        unzip -q -o /tmp/dalamud.zip -d "$DALAMUD_HOME"
+
+    # A manual run commits the new version and tags it here, locally; they
+    # are pushed only after the build and tests pass.
+    - name: Bump version
+      if: env.MANUAL == 'true'
+      run: |
+        csproj=BoneCensor/BoneCensor.csproj
+        old=$(sed -n 's|.*<Version>\([0-9.]*\)</Version>.*|\1|p' "$csproj")
+        IFS=. read -r major minor patch _ <<< "$old"
+        case "$BUMP" in
+          major) new="$((major + 1)).0.0.0" ;;
+          minor) new="$major.$((minor + 1)).0.0" ;;
+          patch) new="$major.$minor.$((patch + 1)).0" ;;
+          *) echo "Unknown bump: $BUMP"; exit 1 ;;
+        esac
+        sed -i "s|<Version>$old</Version>|<Version>$new</Version>|" "$csproj"
+        grep -q "<Version>$new</Version>" "$csproj"
+        echo "Version $old -> $new"
+
+        git config user.name 'Forgejo Actions'
+        git config user.email 'actions@noreply.git.ishgard.net'
+        git commit -qam "Version $new"
+        tag="build-$(git rev-parse --short=7 HEAD)"
+        git tag -a "$tag" -m "$tag"
+        echo "TAG=$tag" >> "$GITHUB_ENV"
+
+    - name: Use the pushed tag
+      if: env.MANUAL != 'true'
+      run: echo "TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+
+    # Commit subjects since the previous build tag, without the version
+    # bumps. MSBuild reads the Changelog environment variable as the
+    # property DalamudPackager puts in the manifest.
+    - name: Write changelog
+      run: |
+        prev=$(git describe --tags --abbrev=0 --match 'build-*' "$TAG^" 2>/dev/null || true)
+        git log --no-merges --format='- %s' "${prev:+$prev..}$TAG" \
+          | grep -v -E '^- Version [0-9.]+$' > changelog.md || true
+        [ -s changelog.md ] || echo '- Maintenance' > changelog.md
+        cat changelog.md
+        { echo 'Changelog<<CHANGELOG_END'; cat changelog.md; echo 'CHANGELOG_END'; } >> "$GITHUB_ENV"
+
+    - name: Build with dotnet
+      run: dotnet build --configuration Release
+
+    - name: Test
+      run: dotnet test --configuration Release --no-build
+
+    - name: Write repo.json
+      run: |
+        out=BoneCensor/bin/x64/Release/BoneCensor
+        zip="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/latest.zip"
+        jq --arg zip "$zip" --argjson now "$(date +%s)" \
+          '[. + { DownloadLinkInstall: $zip, DownloadLinkTesting: $zip, DownloadLinkUpdate: $zip,
+                  LastUpdate: $now, IsHide: false, IsTestingExclusive: false }]' \
+          "$out/BoneCensor.json" > repo.json
+        cat repo.json
+
+    - name: Push version and tag
+      if: env.MANUAL == 'true' && env.DRY_RUN != 'true'
+      run: |
+        remote="${GITHUB_SERVER_URL/:\/\//://actions:$TOKEN@}/$GITHUB_REPOSITORY.git"
+        git push -q "$remote" HEAD:refs/heads/master "refs/tags/$TAG"
+
+    - name: Publish release
+      if: env.DRY_RUN != 'true'
+      run: |
+        api="$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY"
+        out=BoneCensor/bin/x64/Release/BoneCensor
+        version=$(jq -r .AssemblyVersion "$out/BoneCensor.json")
+        id=$(jq -n --arg tag "$TAG" --arg name "BoneCensor $version ($TAG)" --rawfile body changelog.md \
+               '{tag_name: $tag, name: $name, body: $body}' \
+             | curl -fsS -X POST -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' \
+                 --data-binary @- "$api/releases" \
+             | jq -e .id)
+        for f in "$out/latest.zip" "$out/BoneCensor.json" repo.json; do
+          curl -fsS -o /dev/null -X POST -H "Authorization: token $TOKEN" \
+            -F "attachment=@$f" "$api/releases/$id/assets?name=$(basename "$f")"
+        done
+        echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"

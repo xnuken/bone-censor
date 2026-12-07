@@ -10,8 +10,8 @@
 Each region is painted with a stack of effects: blur, real pixelation, mosaic, box, bars, stickers (including animated GIFs), noise, captions or a wall of text, and glitch, with feathered edges. Named styles let many rules share a look, and styles or a whole setup can be shared as text.
 Sticker packs (.pstp) and caption collections import with their chances and body parts: a region set to a body part uses the stickers and captions meant for it, bare or clothed. Sticker folders show as a grid to switch images on and off.
 Rules support per-race and per-player offsets, auto-fitting from the character's model, mesh cover that follows the real skin, optional clothing detection, and optional occlusion so hidden regions aren't drawn. Can censor only other players, including in cutscenes.</Description>
-    <RepoUrl>https://github.com/xnuken/bone-censor</RepoUrl>
-    <IconUrl>https://raw.githubusercontent.com/xnuken/bone-censor/master/BoneCensor/images/icon.png</IconUrl>
+    <RepoUrl>https://git.ishgard.net/julie/bone-censor</RepoUrl>
+    <IconUrl>https://git.ishgard.net/julie/bone-censor/raw/branch/master/BoneCensor/images/icon.png</IconUrl>
     <Tags>censor;blur;pixelate;overlay</Tags>
   </PropertyGroup>
 
