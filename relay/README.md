@@ -115,6 +115,27 @@ services:
 `journalctl -u bonecensor-relay-update` shows what each check did, and
 `relay/deploy/update.sh` updates at once.
 
+### Without Docker
+
+For a relay run by systemd straight from the binary, as
+`bonecensor-relay.service` running `/usr/local/bin/bonecensor-relay`,
+`relay/deploy/systemd/` does the same without git or Docker. Its timer
+downloads each new release from the public repository and, when the relay
+changed, runs its tests and builds it as a throwaway user with no other
+rights. Only the last step runs as root: it installs the binary, restarts
+the relay, and puts the old binary back if the new one doesn't answer
+within 10 seconds. It needs Rust (`cargo`), `curl`, `jq` and `tar`, and
+the server must be able to reach the repository.
+
+Copy that folder to the server and, in it:
+
+```sh
+sudo sh install.sh
+```
+
+It checks for an update straight away; `journalctl -fu bonecensor-relay-update`
+follows it.
+
 ## Testing the plugin against a relay
 
 With a relay running locally, the plugin's tests include one that sends and
