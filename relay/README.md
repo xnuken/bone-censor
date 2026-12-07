@@ -143,6 +143,23 @@ sudo sh install.sh
 journalctl -fu bonecensor-relay-update     # what was built, and failures
 ```
 
+## Checking it
+
+`GET /v2/health` says what the relay is and how it's doing:
+
+```sh
+curl https://your-relay.example/v2/health
+{"build":"build-1ee64d6","full":false,"protocol":2,"service":"bonecensor-relay","storage":"ok","uptime":5025,"version":"0.1.0"}
+```
+
+`build` is the release it was built from (null when built by hand without
+`RELAY_BUILD` set), `uptime` is in seconds, `storage` turns to `"failing"`
+(with status 503) when it can't save messages, and `full` means it's
+holding `MAX_MAILBOXES` and refuses new pairings until old ones expire.
+BoneCensor's Control tab shows this under Live control, and says when the
+relay's protocol doesn't match its own. The updates above use it to tell
+whether a new relay came up.
+
 ## Testing the plugin against a relay
 
 With a relay running locally, the plugin's tests include one that sends and

@@ -4,7 +4,7 @@ name: Release BoneCensor
 # repo.json that Dalamud can use as a custom plugin repository (the latest
 # release's copy is always at releases/download/latest/repo.json).
 #
-# Every push to master that changes the plugin is released by itself: the
+# Every push to master that changes the plugin or the relay is released by itself: the
 # commit is built and tested, then tagged build-<hash> and released. Pushing
 # a build-<hash> tag yourself releases that commit the same way (not one
 # master already released: the tag would exist). Or run this workflow from
@@ -15,11 +15,13 @@ name: Release BoneCensor
 on:
   push:
     branches: [ master ]
-    # Relay-only, docs-only and CI-only commits don't need a plugin release.
+    # The plugin, and the relay, which updates itself from releases. Commits
+    # touching only docs or CI don't release.
     paths:
       - 'BoneCensor/**'
       - 'BoneCensor.Tests/**'
       - 'BoneCensor.slnx'
+      - 'relay/**'
     tags: [ 'build-*' ]
   workflow_dispatch:
     inputs:

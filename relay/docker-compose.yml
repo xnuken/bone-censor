@@ -1,7 +1,11 @@
 # Self-hosted BoneCensor relay. See README.md.
 services:
   relay:
-    build: .
+    build:
+      context: .
+      args:
+        # The release being built, shown by /v2/health; deploy/update.sh sets it.
+        RELAY_BUILD: ${RELAY_BUILD:-}
     restart: unless-stopped
     ports:
       # With TRUST_PROXY on, use "127.0.0.1:8080:8080" so only the proxy on

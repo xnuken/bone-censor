@@ -25,7 +25,7 @@ RELAY_BIN=${RELAY_BIN:-/opt/bonecensor-relay/bin}
 # What bonecensor-relay.service runs, and how to tell it's up.
 RELAY_INSTALL=${RELAY_INSTALL:-/usr/local/bin/bonecensor-relay}
 RELAY_SERVICE=${RELAY_SERVICE:-bonecensor-relay}
-HEALTH=${HEALTH:-http://127.0.0.1:8080/v1/health}
+HEALTH=${HEALTH:-http://127.0.0.1:8080/v2/health}
 API=${RELEASES_API:-https://git.ishgard.net/api/v1/repos/julie/bone-censor}
 
 STAMPS=$RELAY_DIR/.deployed
@@ -120,6 +120,8 @@ if [ "$hash" = "$(cat "$STAMPS/relay-hash" 2>/dev/null)" ]; then
 fi
 
 echo "building the relay from $tag"
+# The relay's health answer names the release it was built from.
+export RELAY_BUILD="$tag"
 cargo test --release --locked --quiet
 cargo build --release --locked --quiet
 echo "$hash" > "$STAMPS/relay-hash"

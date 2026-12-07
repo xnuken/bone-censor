@@ -81,6 +81,30 @@ public class LiveControlTests
         Assert.False(ControlCodes.TryReadKey(code[..^4], out _, out _, out _));
     }
 
+    private static LiveControl.HealthAnswer Answer(int protocol = LiveControl.Protocol, string storage = "ok",
+                                                   bool full = false, string? build = "build-1234567")
+        => new() { Service = "bonecensor-relay", Protocol = protocol, Version = "0.1.0", Build = build,
+                   Uptime = 90_000, Storage = storage, Full = full };
+
+    [Fact]
+    public void AHealthyRelayIsWorkingAndSaysItsBuild()
+    {
+        var h = LiveControl.Describe(Answer(), 42);
+        Assert.Equal(HealthState.Ok, h.State);
+        Assert.Equal("Working: build-1234567, up 1d 1h, answered in 42 ms.", h.Text);
+        Assert.Contains("version 0.1.0", LiveControl.Describe(Answer(build: null), 42).Text);
+    }
+
+    [Fact]
+    public void ARelayOnAnotherProtocolOrThatCantSaveFails()
+    {
+        Assert.Contains("Update BoneCensor", LiveControl.Describe(Answer(protocol: LiveControl.Protocol + 1), 1).Text);
+        Assert.Contains("update it", LiveControl.Describe(Answer(protocol: LiveControl.Protocol - 1), 1).Text);
+        Assert.Equal(HealthState.Failed, LiveControl.Describe(Answer(protocol: 1), 1).State);
+        Assert.Equal(HealthState.Failed, LiveControl.Describe(Answer(storage: "failing"), 1).State);
+        Assert.Equal(HealthState.Warning, LiveControl.Describe(Answer(full: true), 1).State);
+    }
+
     /// Against a running relay, when BONECENSOR_RELAY names one, e.g.
     /// http://localhost:8080 after `cargo run` in relay/.
     [Fact]
@@ -107,5 +131,7 @@ public class LiveControlTests
         await LiveControl.Put(relay, secret, "receipt", first + 2, CancellationToken.None, Channel.Receipts);
         Assert.Equal("receipt", (await LiveControl.Fetch(relay, secret, 0, CancellationToken.None, Channel.Receipts))?.Text);
         Assert.Equal("BCCTRL1:second", (await LiveControl.Fetch(relay, secret, 0, CancellationToken.None))?.Text);
+
+        Assert.Equal(HealthState.Ok, (await LiveControl.CheckHealth(relay, CancellationToken.None)).State);
     }
 }

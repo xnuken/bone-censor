@@ -511,9 +511,38 @@ internal sealed partial class ConfigWindow
 
         if (c.RelayUrl.Length == 0)
             DisabledWrapped("No relay set, so live control is off. Pasting codes works without one.");
+        else
+            DrawRelayHealth();
 
         if (c.RelayUrl.Length > 0 && c.RelayUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
             DisabledWrapped("Without https, others on the network can see when you check, though not the codes.");
+    }
+
+    /// Whether the relay answers, its version, and whether live control
+    /// works through it.
+    private void DrawRelayHealth()
+    {
+        live.WatchHealth();
+        var checking = live.CheckingHealth;
+        if (checking) ImGui.BeginDisabled();
+        if (ImGui.Button("Check relay")) live.CheckHealthNow();
+        if (checking) ImGui.EndDisabled();
+        Tip("Asks the relay how it's doing. It's asked again every minute while this tab is open.");
+        ImGui.SameLine();
+
+        var p = ThemeStyle.P;
+        var h = live.Health;
+        var (colour, text) = h switch
+        {
+            null => (ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled], "Checking the relay..."),
+            { State: HealthState.Ok } => (p.Live, h.Text),
+            { State: HealthState.Warning } => (p.Warn, h.Text),
+            _ => (p.Bad, h.Text),
+        };
+        ImGui.AlignTextToFramePadding();
+        ImGui.PushStyleColor(ImGuiCol.Text, colour);
+        ImGui.TextWrapped(text);
+        ImGui.PopStyleColor();
     }
 
     /// This player's signing key, kept in its own file beside the settings

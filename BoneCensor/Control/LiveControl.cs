@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -35,6 +36,12 @@ namespace BoneCensor;
 /// Which mailbox of a pairing: codes from the controller, or receipts back.
 internal enum Channel { Codes, Receipts }
 
+/// How the relay is doing, from its health answer: whether live control
+/// works through it, and what to do if not.
+internal enum HealthState { Ok, Warning, Failed }
+
+internal sealed record RelayHealth(HealthState State, string Text);
+
 /// Someone this player controls, and the pairing secret made for them.
 [Serializable]
 public class ControlledPerson
@@ -52,6 +59,16 @@ public class ControlledPerson
 internal sealed class LiveControl : IDisposable
 {
     public const int SecretSize = 32;
+
+    /// The relay protocol this BoneCensor speaks: the relay's /v2/ paths.
+    public const int Protocol = 2;
+
+    /// How often the relay's health is checked again while it's shown.
+    private const int HealthSeconds = 60;
+
+    /// How long the relay address must stay the same before it's checked,
+    /// so typing one doesn't check every part of it.
+    private const int HealthSettleMs = 800;
 
     /// Bounds of ControlSettings.PollSeconds.
     public const int MinPollSeconds = 2, MaxPollSeconds = 60;
@@ -98,6 +115,15 @@ internal sealed class LiveControl : IDisposable
     private readonly Dictionary<string, long> receiptSince = new();
     private readonly Dictionary<string, string> receiptStatus = new();
 
+    // The relay's health, while the settings window shows it.
+    private Task<RelayHealth>? healthCheck;
+    private string healthRelay = string.Empty;
+    private long healthRelaySince;
+    private long nextHealth;
+
+    /// The last health check of the relay set now, or null before one.
+    public RelayHealth? Health { get; private set; }
+
     /// What the last check or send did, for the settings window.
     public string PollStatus { get; private set; } = string.Empty;
     public string SendStatus { get; private set; } = string.Empty;
@@ -141,6 +167,7 @@ internal sealed class LiveControl : IDisposable
         }
 
         UpdatePoll(now);
+        UpdateHealth(now);
         UpdateReceiptSend();
         UpdateSend(now);
         UpdateReceiptPoll(now);
@@ -150,6 +177,133 @@ internal sealed class LiveControl : IDisposable
     {
         nextPoll = 0;
         failures = 0;
+    }
+
+    // ---- the relay's health ----
+
+    /// Called each frame the relay's health is shown: checks it once its
+    /// address has settled, and again every minute.
+    public void WatchHealth()
+    {
+        var relay = Relay;
+        var now = Environment.TickCount64;
+        if (relay != healthRelay)
+        {
+            healthRelay = relay;
+            healthRelaySince = now;
+            Health = null;
+            nextHealth = 0;
+            return;
+        }
+
+        if (relay.Length == 0 || healthCheck != null || now < nextHealth) return;
+        if (now - healthRelaySince < HealthSettleMs) return;
+
+        nextHealth = long.MaxValue;
+        healthCheck = CheckHealth(relay, stop.Token);
+    }
+
+    /// Checks the relay again at the next WatchHealth.
+    public void CheckHealthNow()
+    {
+        if (healthCheck == null) nextHealth = 0;
+    }
+
+    public bool CheckingHealth => healthCheck != null;
+
+    private void UpdateHealth(long now)
+    {
+        if (healthCheck is not { IsCompleted: true } done) return;
+        healthCheck = null;
+        nextHealth = now + HealthSeconds * 1000L;
+        // The address changed while it was checked: that answer is stale.
+        if (healthRelay != Relay) return;
+        Health = done.IsCompletedSuccessfully
+            ? done.Result
+            : new RelayHealth(HealthState.Failed, $"Can't reach the relay: {Reason(done.Exception!)}.");
+    }
+
+    /// What the relay at `relay` says about itself, and what that means here.
+    internal static async Task<RelayHealth> CheckHealth(string relay, CancellationToken ct)
+    {
+        var timer = Stopwatch.StartNew();
+        using var res = await Http.GetAsync($"{relay}/v2/health", ct);
+        var ms = timer.ElapsedMilliseconds;
+        var body = await res.Content.ReadAsStringAsync(ct);
+        HealthAnswer? h = null;
+        try
+        {
+            h = JsonConvert.DeserializeObject<HealthAnswer>(body);
+        }
+        catch (JsonException)
+        {
+            // Not a relay's answer; told apart below.
+        }
+
+        if (h?.Service == "bonecensor-relay") return Describe(h, ms);
+
+        if (res.StatusCode == HttpStatusCode.TooManyRequests)
+            return new RelayHealth(HealthState.Warning,
+                                   "The relay is turning away requests from you for a minute (too many at once). " +
+                                   "It checks again by itself.");
+
+        // Relays from before the health check answer their root with their name.
+        if (res.StatusCode == HttpStatusCode.NotFound)
+        {
+            using var root = await Http.GetAsync($"{relay}/", ct);
+            if ((await root.Content.ReadAsStringAsync(ct)).Trim() == "BoneCensor relay")
+                return new RelayHealth(HealthState.Warning,
+                                       $"Reachable ({ms} ms), but too old to say its version or whether it can save " +
+                                       "messages. Live control should work; whoever runs it can update it.");
+        }
+
+        return new RelayHealth(HealthState.Failed,
+                               $"That address answers ({(int)res.StatusCode}), but not as a BoneCensor relay. " +
+                               "Check the address.");
+    }
+
+    internal static RelayHealth Describe(HealthAnswer h, long ms)
+    {
+        if (h.Protocol > Protocol)
+            return new RelayHealth(HealthState.Failed,
+                                   $"The relay speaks a newer protocol (v{h.Protocol}) than this BoneCensor " +
+                                   $"(v{Protocol}). Update BoneCensor.");
+        if (h.Protocol < Protocol)
+            return new RelayHealth(HealthState.Failed,
+                                   $"The relay speaks an older protocol (v{h.Protocol}) than this BoneCensor " +
+                                   $"(v{Protocol}). Whoever runs it needs to update it.");
+        if (h.Storage != "ok")
+            return new RelayHealth(HealthState.Failed,
+                                   "The relay is up, but can't save messages (its disk may be full), so codes sent " +
+                                   "through it are lost. Tell whoever runs it.");
+
+        var about = $"{(h.Build is { Length: > 0 } b ? b : $"version {h.Version}")}, up {Uptime(h.Uptime)}, " +
+                    $"answered in {ms} ms";
+        return h.Full
+            ? new RelayHealth(HealthState.Warning,
+                              $"Working, but full ({about}): pairings it hasn't seen before can't use it until " +
+                              "older ones expire.")
+            : new RelayHealth(HealthState.Ok, $"Working: {about}.");
+    }
+
+    private static string Uptime(long seconds)
+    {
+        var t = TimeSpan.FromSeconds(Math.Max(0, seconds));
+        return t.TotalDays >= 1 ? $"{(int)t.TotalDays}d {t.Hours}h"
+             : t.TotalHours >= 1 ? $"{(int)t.TotalHours}h {t.Minutes}m"
+             : $"{Math.Max(1, (int)t.TotalMinutes)}m";
+    }
+
+    /// The relay's health answer; see relay/src/relay.rs.
+    internal sealed class HealthAnswer
+    {
+        [JsonProperty("service")] public string? Service;
+        [JsonProperty("protocol")] public int Protocol;
+        [JsonProperty("version")] public string? Version;
+        [JsonProperty("build")] public string? Build;
+        [JsonProperty("uptime")] public long Uptime;
+        [JsonProperty("storage")] public string? Storage;
+        [JsonProperty("full")] public bool Full;
     }
 
     // ---- being controlled ----

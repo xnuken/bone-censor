@@ -3,6 +3,9 @@ FROM rust:1-alpine AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src src
+# The release it's built from, for its health answer (deploy/update.sh sets it).
+ARG RELAY_BUILD=
+ENV RELAY_BUILD=$RELAY_BUILD
 RUN cargo build --release --locked && mkdir /data
 
 FROM scratch

@@ -46,6 +46,6 @@ if [ -z "$changed" ] && [ "$force" = false ]; then
 fi
 
 cd relay
-docker compose up -d --build
+RELAY_BUILD=$latest docker compose up -d --build
 docker image prune -f >/dev/null
 echo "relay running $latest"

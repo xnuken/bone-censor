@@ -21,12 +21,23 @@
 //! /v1/ (the first protocol, where the first write fixed a mailbox's key) is
 //! gone, and answers 410.
 //!
+//!   GET /v2/health                200 with what the relay is and how it's
+//!                                 doing, 503 when it can't save messages
+//!
+//! The health answer is JSON: { service: "bonecensor-relay", protocol: 2,
+//! version, build, uptime, storage, full }. build is the release it was
+//! built from (RELAY_BUILD at build time), or null; uptime is in seconds;
+//! storage is "ok" or "failing"; full means new mailboxes are refused (old
+//! ones still update). The plugin shows it, and refuses a relay whose
+//! protocol isn't its own.
+//!
 //! Mailboxes are files in the data directory, `<id>.json`, holding
 //! { key, ts, data, expires } with expires in Unix milliseconds.
 
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
@@ -38,6 +49,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
+
+/// The live control protocol this relay speaks: the /v2/ paths.
+pub const PROTOCOL: u32 = 2;
 
 pub const TTL_SECONDS: i64 = 7 * 24 * 3600;
 pub const MAX_BODY: usize = 400 * 1024;
@@ -66,6 +80,7 @@ pub struct Store {
     count: AtomicUsize,
     /// Most mailboxes kept at once, so nobody can fill the disk.
     max: usize,
+    started: Instant,
 }
 
 impl Store {
@@ -79,7 +94,13 @@ impl Store {
                 count += 1;
             }
         }
-        Ok(Store { dir, locks: (0..256).map(|_| Mutex::new(())).collect(), count: AtomicUsize::new(count), max })
+        Ok(Store {
+            dir,
+            locks: (0..256).map(|_| Mutex::new(())).collect(),
+            count: AtomicUsize::new(count),
+            max,
+            started: Instant::now(),
+        })
     }
 
     fn lock(&self, id: &str) -> &Mutex<()> {
@@ -118,6 +139,18 @@ impl Store {
             self.count.fetch_sub(1, Ordering::SeqCst);
         }
         written.map(|()| true)
+    }
+
+    /// Whether the data directory still takes writes (a full disk, a
+    /// read-only mount, changed permissions), tried with a small file of its
+    /// own that sweeps and counts skip.
+    async fn writable(&self) -> bool {
+        tokio::fs::write(self.dir.join(".health"), b"ok").await.is_ok()
+    }
+
+    /// No room for another mailbox until a sweep frees some.
+    fn full(&self) -> bool {
+        self.count.load(Ordering::SeqCst) >= self.max
     }
 
     /// Deletes expired mailboxes, and anything a crash left half-written.
@@ -167,6 +200,13 @@ pub async fn handle(store: &Store, request: Request<Body>, now: i64) -> std::io:
         return Ok(text(StatusCode::OK, "BoneCensor relay"));
     }
 
+    if path == "/v2/health" {
+        return Ok(match *request.method() {
+            Method::GET | Method::HEAD => health(store).await,
+            _ => text(StatusCode::METHOD_NOT_ALLOWED, "use GET"),
+        });
+    }
+
     if path.starts_with("/v1/") {
         return Ok(text(StatusCode::GONE, "this relay only speaks live control v2: update BoneCensor"));
     }
@@ -190,6 +230,21 @@ pub async fn handle(store: &Store, request: Request<Body>, now: i64) -> std::io:
         Method::PUT => put(store, request, &id, now).await,
         _ => Ok(text(StatusCode::METHOD_NOT_ALLOWED, "use GET or PUT")),
     }
+}
+
+async fn health(store: &Store) -> Response {
+    let storage = store.writable().await;
+    let body = serde_json::json!({
+        "service": "bonecensor-relay",
+        "protocol": PROTOCOL,
+        "version": env!("CARGO_PKG_VERSION"),
+        "build": option_env!("RELAY_BUILD").filter(|b| !b.is_empty()),
+        "uptime": store.started.elapsed().as_secs(),
+        "storage": if storage { "ok" } else { "failing" },
+        "full": store.full(),
+    });
+    let status = if storage { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
+    respond(status, "application/json", body.to_string())
 }
 
 /// `since` the way JavaScript's Number() reads it: missing or blank is 0, and
@@ -425,6 +480,30 @@ mod tests {
         assert_eq!(request(&s, "GET", "/v2/box/nothex", String::new()).await.status(), StatusCode::NOT_FOUND);
         assert_eq!(put_to(&s, &id(&k), "not json".into()).await, StatusCode::BAD_REQUEST);
         assert_eq!(put(&s, &k, NOW + 2 * MAX_FUTURE_MS, &[1]).await, StatusCode::BAD_REQUEST);
+    }
+
+    async fn health_of(s: &Store) -> (StatusCode, Value) {
+        let res = request(s, "GET", "/v2/health", String::new()).await;
+        let status = res.status();
+        let body = to_bytes(res.into_body(), MAX_BODY).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn health_says_what_the_relay_is_and_whether_it_has_room() {
+        let s = store_with(1).await;
+        let (status, h) = health_of(&s).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(h["service"], "bonecensor-relay");
+        assert_eq!(h["protocol"], PROTOCOL);
+        assert_eq!(h["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(h["storage"], "ok");
+        assert_eq!(h["full"], false);
+
+        put(&s, &key(), 1000, &[1]).await;
+        assert_eq!(health_of(&s).await.1["full"], true);
+        // The probe file isn't a mailbox.
+        assert_eq!(Store::open(s.dir.clone(), 1).await.unwrap().count.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
