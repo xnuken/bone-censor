@@ -139,3 +139,23 @@ jobs:
             -F "attachment=@$f" "$api/releases/$id/assets?name=$(basename "$f")"
         done
         echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
+
+    # Rebuilds the shared plugin repository (julie/dalamud-plugins) now,
+    # rather than at its next half-hourly run. Starting a workflow in another
+    # repository needs the PLUGINS_TOKEN secret, a token with write access to
+    # it; without one this step does nothing. The release is out either way,
+    # so a failure here only warns.
+    - name: Update the plugin repository
+      if: env.DRY_RUN != 'true'
+      env:
+        PLUGINS_TOKEN: ${{ secrets.PLUGINS_TOKEN }}
+      run: |
+        if [ -z "$PLUGINS_TOKEN" ]; then
+          echo 'No PLUGINS_TOKEN secret: the plugin repository picks this release up within 30 minutes.'
+          exit 0
+        fi
+        curl -fsS -X POST -H "Authorization: token $PLUGINS_TOKEN" -H 'Content-Type: application/json' \
+          -d '{"ref": "main"}' \
+          "$GITHUB_SERVER_URL/api/v1/repos/julie/dalamud-plugins/actions/workflows/update.yml/dispatches" \
+          && echo "Started $GITHUB_SERVER_URL/julie/dalamud-plugins/actions" \
+          || echo '::warning::Could not start the plugin repository update; it runs again within 30 minutes.'
