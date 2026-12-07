@@ -47,7 +47,11 @@ PORT=8080 DATA_DIR=./data ./target/release/bonecensor-relay
 
 Put it behind a reverse proxy that does TLS, and set `TRUST_PROXY: "1"` in
 `docker-compose.yml` so its rate limit (60 requests a minute per address,
-`RATE_LIMIT`) sees players' addresses rather than the proxy's. With
+`RATE_LIMIT`) sees players' addresses rather than the proxy's. It then takes
+the **last** `X-Forwarded-For` entry, the one your proxy added; anything before
+it was sent by the client and could be made up. So keep the relay's port
+reachable only by the proxy (otherwise anyone can send that header directly),
+and don't put a second proxy in front that adds its own entry. With
 [Caddy](https://caddyserver.com), for example:
 
 ```

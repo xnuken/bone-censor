@@ -96,14 +96,20 @@ async fn serve(
     }
 }
 
+/// The player's address as our reverse proxy saw it: the LAST X-Forwarded-For
+/// entry, the one the proxy added itself. Entries before it come from the
+/// client and can be anything (nginx's `$proxy_add_x_forwarded_for` keeps them),
+/// so taking the first one would let a client pick a new "address" for every
+/// request and never hit the rate limit.
+fn forwarded_client(request: &Request<Body>) -> Option<String> {
+    let last_header = request.headers().get_all("x-forwarded-for").iter().next_back()?;
+    let entry = last_header.to_str().ok()?.rsplit(',').next()?.trim();
+    (!entry.is_empty()).then(|| entry.to_owned())
+}
+
 fn limited(relay: &Relay, request: &Request<Body>, peer: SocketAddr) -> bool {
-    let forwarded = relay
-        .trust_proxy
-        .then(|| request.headers().get("x-forwarded-for")?.to_str().ok()?.split(',').next())
-        .flatten()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let ip = forwarded.map_or_else(|| peer.ip().to_string(), str::to_owned);
+    let forwarded = relay.trust_proxy.then(|| forwarded_client(request)).flatten();
+    let ip = forwarded.unwrap_or_else(|| peer.ip().to_string());
     let mut hits = relay.hits.lock().unwrap();
     let n = hits.entry(ip).or_insert(0);
     *n += 1;
@@ -120,4 +126,39 @@ async fn shutdown() {
     }
     #[cfg(not(unix))]
     let _ = ctrl_c.await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::forwarded_client;
+    use axum::body::Body;
+    use axum::http::Request;
+
+    fn with_headers(values: &[&str]) -> Request<Body> {
+        let mut b = Request::builder().uri("/v1/health");
+        for v in values {
+            b = b.header("x-forwarded-for", *v);
+        }
+        b.body(Body::empty()).unwrap()
+    }
+
+    #[test]
+    fn proxy_added_entry_wins_over_client_supplied_ones() {
+        // a client sent "203.0.113.7", nginx appended the real address
+        assert_eq!(forwarded_client(&with_headers(&["203.0.113.7, 198.51.100.20"])).as_deref(), Some("198.51.100.20"));
+        assert_eq!(forwarded_client(&with_headers(&["1.1.1.1,2.2.2.2 , 198.51.100.20 "])).as_deref(), Some("198.51.100.20"));
+    }
+
+    #[test]
+    fn single_entry_and_separate_header_lines() {
+        assert_eq!(forwarded_client(&with_headers(&["198.51.100.20"])).as_deref(), Some("198.51.100.20"));
+        // a proxy that adds its own header line instead of extending the client's
+        assert_eq!(forwarded_client(&with_headers(&["203.0.113.7", "198.51.100.20"])).as_deref(), Some("198.51.100.20"));
+    }
+
+    #[test]
+    fn missing_or_empty_header_falls_back_to_peer() {
+        assert_eq!(forwarded_client(&with_headers(&[])), None);
+        assert_eq!(forwarded_client(&with_headers(&["203.0.113.7, "])), None);
+    }
 }
