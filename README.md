@@ -4,6 +4,8 @@ A Dalamud plugin for FINAL FANTASY XIV that draws censor regions on characters, 
 
 This plugin is **not** on the official Dalamud repository and isn't intended to be. Install it from this repository's releases as a custom plugin repository (see [Installing in game](#installing-in-game)), or build it yourself and load it as a dev plugin.
 
+Nearly all of this project's code and documentation was written by AI (Anthropic's Claude). See [AI usage](#ai-usage).
+
 ## Features
 
 - **Bone-anchored rules.** Each rule picks a bone (e.g. `j_mune_l`), an offset and a radius. Give it a second bone and it becomes a capsule between the two.
@@ -151,6 +153,15 @@ Logs go to the Dalamud log. Open it with `/xllog` and filter on `BoneCensor`. **
 - **Auto-fit says no usable vertices** – set **Fit source** to *Auto* or *Bone bounding box* in Lab > Debug, with Advanced settings on.
 - **Settings look wrong after an update** – when an update converts your settings, the old file is kept first as `settings-v<N>.backup.json` in the plugin's config folder (`pluginConfigs/BoneCensor` in Dalamud's config directory). To go back, unload the plugin, copy it over `pluginConfigs/BoneCensor.json`, and load the previous build.
 - **Deleted a rule or style by mistake** – the Regions and Looks tabs show an **Undo delete** button for the last one deleted, until you delete another or reload the plugin.
+
+## AI usage
+
+This project is almost entirely AI-generated. To be specific:
+
+- **Code:** the plugin, the tests, the relay and the release workflows were written by AI, nearly all of it by Claude (Opus, with a few commits by Sonnet) through Claude Code. The starting point was Dalamud's SamplePlugin template, which was written by people. The first large commit was also AI-generated, though it doesn't say so in its message; every commit after it that was made with Claude carries a `Co-Authored-By: Claude` line.
+- **Documentation:** this README, the relay's README, commit messages and the in-game text were written by AI too.
+- **What a person does:** the maintainer decides what the plugin should do and how it should behave, directs the AI, and tests changes in game. The maintainer does not write the code and does not review it line by line.
+- **What that means for you:** the code hasn't had a human code review. The tests and in-game testing catch a lot, but not everything. Keep that in mind before relying on it, especially for the live-control relay and its cryptography, which haven't been audited by anyone.
 
 ## License
 
