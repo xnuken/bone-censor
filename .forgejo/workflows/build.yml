@@ -1,8 +1,8 @@
 name: Build BoneCensor
 
-# Forgejo uses .forgejo/workflows instead of .github/workflows when this
-# folder exists; GitHub keeps running its own. The jobs run in containers and
-# use no JavaScript actions, so they don't depend on what the runner has.
+# CI runs only on Forgejo; the GitHub mirror has no workflows. The jobs run
+# in containers and use no JavaScript actions, so they don't depend on what
+# the runner has.
 
 on:
   push:
