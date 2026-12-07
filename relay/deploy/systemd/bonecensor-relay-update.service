@@ -1,34 +1,19 @@
-# Updates the BoneCensor relay to the latest release. See README.md here.
+# /etc/systemd/system/bonecensor-relay-update.service
 [Unit]
-Description=Update the BoneCensor relay to the latest release
+Description=Update the BoneCensor relay to its latest release
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
-# The download and build run as a throwaway user; only the step marked +
-# runs as root, to install the binary and restart the relay.
-DynamicUser=yes
-StateDirectory=bonecensor-relay-update
-CacheDirectory=bonecensor-relay-update
-# In /usr/local/sbin, which SELinux labels bin_t like the relay itself, so
-# on Fedora the service runs in the same domain as the relay. Started from
-# a usr_t file (/usr/local/libexec) or through sh, it couldn't run the
-# build scripts cargo compiles into its cache.
-ExecStart=/usr/local/sbin/bonecensor-relay-update
-ExecStartPost=+/usr/local/sbin/bonecensor-relay-install-update
+User=relay-update
+WorkingDirectory=/data/relay-update
+ExecStart=/opt/bonecensor-relay/bin/bonecensor-relay-update
+# "+" runs as root: refreshes the copy of update.sh in /opt (and this unit and
+# its timer) and, if update.sh built a new relay, installs and restarts it
+# (SELinux: systemd can't run programs from /data). After the run whatever
+# its result (ExecStopPost, not ExecStartPost): a run that failed must not
+# keep a fixed update.sh from being installed.
+ExecStopPost=+/opt/bonecensor-relay/bin/bonecensor-relay-update install
 TimeoutStartSec=45min
 Nice=10
-
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-PrivateDevices=yes
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-LockPersonality=yes
-RestrictRealtime=yes
-CapabilityBoundingSet=

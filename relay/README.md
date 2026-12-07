@@ -119,22 +119,29 @@ services:
 
 For a relay run by systemd straight from the binary, as
 `bonecensor-relay.service` running `/usr/local/bin/bonecensor-relay`,
-`relay/deploy/systemd/` does the same without git or Docker. Its timer
-downloads each new release from the public repository and, when the relay
-changed, runs its tests and builds it as a throwaway user with no other
-rights. Only the last step runs as root: it installs the binary, restarts
-the relay, and puts the old binary back if the new one doesn't answer
-within 10 seconds. It needs Rust (`cargo`), `curl`, `jq` and `python3`, and
-the server must be able to reach the repository.
+`relay/deploy/systemd/` does the same without git or Docker, the way
+wowf-watch's VM keeps itself current:
 
-Copy that folder to the server and, in it:
+- A timer runs `bonecensor-relay-update` every 15 minutes as its own user,
+  `relay-update` (not the relay's: the relay faces the internet, and root
+  trusts what this user builds). When a new release changed the relay, it
+  downloads it, runs its tests and builds it in `/data/relay-update`.
+- Then, as root, `bonecensor-relay-update install` installs the new relay,
+  restarts it, and puts the old one back if it doesn't answer within 10
+  seconds. That step runs after every run, whether or not it succeeded, and
+  also refreshes the script and its unit and timer from the release, so
+  changes to them need no hand-copying.
+- systemd runs the script from its copy in `/opt/bonecensor-relay/bin`, as
+  SELinux won't let it run programs from `/data`.
+
+It needs Rust (`cargo`), `curl`, `jq` and `python3`, and the server must be
+able to reach the repository. Once, from a copy of that folder on the
+server:
 
 ```sh
 sudo sh install.sh
+journalctl -fu bonecensor-relay-update     # what was built, and failures
 ```
-
-It checks for an update straight away; `journalctl -fu bonecensor-relay-update`
-follows it.
 
 ## Testing the plugin against a relay
 

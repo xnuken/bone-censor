@@ -1,10 +1,10 @@
+# /etc/systemd/system/bonecensor-relay-update.timer
 [Unit]
-Description=Check for BoneCensor relay updates every 15 minutes
+Description=Check for BoneCensor relay releases every 15 minutes
 
 [Timer]
 OnBootSec=5min
-OnUnitActiveSec=15min
-RandomizedDelaySec=60
+OnUnitInactiveSec=15min
 
 [Install]
 WantedBy=timers.target
