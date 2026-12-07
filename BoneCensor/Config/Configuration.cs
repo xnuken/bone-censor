@@ -54,7 +54,7 @@ public enum FitSource
 public class Configuration : IPluginConfiguration
 {
     /// What Migrate brings older configs up to.
-    public const int CurrentVersion = 3;
+    public const int CurrentVersion = 4;
 
     public int Version { get; set; } = CurrentVersion;
 
@@ -288,14 +288,37 @@ public class Configuration : IPluginConfiguration
             CensorSelf = false;
         }
 
-        // v3: one mode per rule plus shared settings became effect stacks.
-        // Blur rules use the default stack, which is the old blur.
-        DefaultEffects.Clear();
-        DefaultEffects.Add(LegacyEffect(CensorMode.Blur, string.Empty));
-        foreach (var rule in Rules)
+        if (Version < 3)
         {
-            rule.Effects.Clear();
-            if (rule.Mode != CensorMode.Blur) rule.Effects.Add(LegacyEffect(rule.Mode, rule.StickerPath));
+            // v3: one mode per rule plus shared settings became effect stacks.
+            // Blur rules use the default stack, which is the old blur.
+            DefaultEffects.Clear();
+            DefaultEffects.Add(LegacyEffect(CensorMode.Blur, string.Empty));
+            foreach (var rule in Rules)
+            {
+                rule.Effects.Clear();
+                if (rule.Mode != CensorMode.Blur) rule.Effects.Add(LegacyEffect(rule.Mode, rule.StickerPath));
+            }
+        }
+
+        if (Version < 4)
+        {
+            // v4: live control's secret is made for each player controlled,
+            // and the relay protocol changed with it, so a secret from
+            // before is no use. Pasted codes keep working.
+            var c = Control;
+            c.IssuedKey = c.ControllerKey;
+            if (c.ControllerSecret.Length > 0)
+            {
+                c.ControllerSecret = string.Empty;
+                c.Live = false;
+                c.History.Add(new ControlEvent
+                {
+                    At = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                    What = "Live control was updated: ask your controller for a new key and pair with it again " +
+                           "to get their codes live. Pasted codes still work.",
+                });
+            }
         }
 
         Version = CurrentVersion;

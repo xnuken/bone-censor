@@ -26,6 +26,21 @@ internal static class StickerPaths
         return Path.GetFullPath(Path.Combine(root, path));
     }
 
+    /// `path` from a shared style, setup or control code, or empty when it
+    /// names a network location. Those come from other players, and on
+    /// Windows reading a path like \\server\share makes the game connect to
+    /// that server, giving it the player's IP address and Windows sign-in
+    /// hash. Paths on this PC stay: they only show its own images, on its
+    /// own screen.
+    public static string Shareable(string path)
+    {
+        var p = path.Replace('\\', '/');
+        if (p.StartsWith("//", StringComparison.Ordinal) || p.StartsWith("/??/", StringComparison.Ordinal) ||
+            p.Contains("://", StringComparison.Ordinal))
+            return string.Empty;
+        return path;
+    }
+
     /// The path to store: relative with forward slashes when it's inside the
     /// settings folder, else unchanged.
     public static string Store(string path) => Store(path, Root);

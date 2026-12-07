@@ -43,7 +43,7 @@ async fn main() -> std::io::Result<()> {
     let port: u16 = env("PORT", 8080);
     let data_dir: String = env("DATA_DIR", "./data".to_owned());
     let relay = Arc::new(Relay {
-        store: Store::open(&data_dir).await?,
+        store: Store::open(&data_dir, env("MAX_MAILBOXES", 10_000)).await?,
         trust_proxy: env("TRUST_PROXY", "0".to_owned()) == "1",
         rate_limit: env("RATE_LIMIT", 60),
         hits: Mutex::new(HashMap::new()),

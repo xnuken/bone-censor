@@ -158,7 +158,7 @@ internal sealed partial class ConfigWindow : Window
         // Codes come from the settings or a profile; only a change to the
         // one they come from needs sending.
         if (own.Control.SendProfile == (editing?.Id ?? Guid.Empty))
-            live.SettingsChanged(MyKey(make: false), mySecret);
+            live.SettingsChanged(MyKey(make: false), people);
     }
 
     /// The name, on/off, what censoring is doing right now, profiles, and at

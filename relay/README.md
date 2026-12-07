@@ -10,15 +10,17 @@ control. Each relay only serves the people who know its address.
 
 What it can see is limited by design:
 
-- A mailbox's id is a hash of the pairing secret in the controller's key
-  code, so it isn't linked to either player or to the controller's key.
-- Messages are encrypted (ChaCha20-Poly1305) with a key derived from that
+- Each player controlled has a pairing secret of their own, in the key code
+  the controller made for them. Every key below is derived from it.
+- A mailbox's id is a hash of the key that writes to it, so it isn't linked
+  to either player or to the controller's own key. The relay only stores
+  writes signed with that key, so nobody without the secret can write to a
+  mailbox, even an empty one, and each write must be newer than the last.
+- Messages are encrypted (ChaCha20-Poly1305) with another key from the
   secret. The relay can't read them; inside is an ordinary signed control
   code that the plugin checks the same way as a pasted one.
-- Writes are signed with a key derived from the secret. The first write fixes
-  a mailbox's key, so nobody without the secret can replace its message, and
-  each write must be newer than the last.
-- Messages are deleted after 7 days. Nothing else is stored.
+- Messages are deleted after 7 days. Nothing else is stored. It keeps at
+  most 10,000 mailboxes (`MAX_MAILBOXES`), so nobody can fill its disk.
 
 Like any server, it does see the IP addresses that connect to it.
 
@@ -35,6 +37,8 @@ docker compose up -d --build
 ```
 
 It listens on port 8080 and keeps mailboxes in the `relay-data` volume.
+Each mailbox is at most about 350 KB, so the default 10,000 mailboxes need
+at most about 3.5 GB of disk; set `MAX_MAILBOXES` lower on a small server.
 The image is just the relay, a few megabytes.
 
 Without Docker, build it with [Rust](https://rustup.rs) and run the binary
@@ -51,7 +55,9 @@ Put it behind a reverse proxy that does TLS, and set `TRUST_PROXY: "1"` in
 the **last** `X-Forwarded-For` entry, the one your proxy added; anything before
 it was sent by the client and could be made up. So keep the relay's port
 reachable only by the proxy (otherwise anyone can send that header directly),
-and don't put a second proxy in front that adds its own entry. With
+and don't put a second proxy in front that adds its own entry. With Docker,
+that means changing `ports` in `docker-compose.yml` to
+`"127.0.0.1:8080:8080"` when the proxy runs on the same machine. With
 [Caddy](https://caddyserver.com), for example:
 
 ```
@@ -63,6 +69,10 @@ relay.example.com {
 Then put its address, like `https://relay.example.com`, in the plugin's
 **Control > Live control > Relay**, and give it to the people you control
 to put in theirs.
+
+This is live control v2. Plugins from before it, and relays from before it,
+don't work with the other: update both, and everyone pairs again with a new
+key from their controller.
 
 A player checking every 5 seconds (the plugin's default) makes 720 requests
 an hour while logged in. Each is a small file read, so even the smallest VPS

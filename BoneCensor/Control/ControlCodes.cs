@@ -44,8 +44,13 @@ internal static class ControlCodes
     /// A key alone, for pasted codes only.
     public const string KeyPrefix = "BCKEY1:";
 
-    /// A key and the pairing secret live control uses (see LiveControl).
-    public const string LiveKeyPrefix = "BCKEY2:";
+    /// A key and the pairing secret live control uses (see LiveControl),
+    /// made for one player alone.
+    public const string LiveKeyPrefix = "BCKEY3:";
+
+    /// A key and the secret the first live control shared between everyone
+    /// a controller controlled. No longer accepted.
+    public const string OldLiveKeyPrefix = "BCKEY2:";
     public const string Prefix = "BCCTRL1:";
 
     private const int MaxInput = 1024 * 1024;
@@ -95,6 +100,12 @@ internal static class ControlCodes
         secret = string.Empty;
         error = string.Empty;
         text = text?.Trim() ?? string.Empty;
+        if (text.StartsWith(OldLiveKeyPrefix, StringComparison.Ordinal))
+        {
+            error = "that key is from an older BoneCensor - ask them to update and copy you a new one";
+            return false;
+        }
+
         var live = text.StartsWith(LiveKeyPrefix, StringComparison.Ordinal);
         if (!live && !text.StartsWith(KeyPrefix, StringComparison.Ordinal))
         {
@@ -218,9 +229,11 @@ internal static class ControlCodes
         return Prefix + Convert.ToBase64String(packed) + "." + Convert.ToBase64String(signer.GenerateSignature());
     }
 
-    /// The code in `text`, if it was signed with `controllerKey` and is
-    /// newer than `lastIssued`, checked and clamped; or why it can't be used.
-    public static bool TryRead(string? text, string controllerKey, long lastIssued, out Payload payload, out string error)
+    /// The code in `text`, if it was signed with `controllerKey`, is newer
+    /// than `lastIssued` and its time isn't up at `nowMs`, checked and
+    /// clamped; or why it can't be used.
+    public static bool TryRead(string? text, string controllerKey, long lastIssued, long nowMs, out Payload payload,
+                               out string error)
     {
         payload = new Payload();
         error = string.Empty;
@@ -306,6 +319,12 @@ internal static class ControlCodes
         if (read.Issued <= lastIssued)
         {
             error = "that code is already applied, or older than the last one";
+            return false;
+        }
+
+        if (read.Until > 0 && read.Until <= nowMs)
+        {
+            error = "the time that code set is already up";
             return false;
         }
 
@@ -465,8 +484,16 @@ internal static class ControlCodes
         c.ControllerKey = key;
         c.ControllerSecret = secret;
         c.ControllerName = StyleShare.Clip(name.Trim(), 32);
-        c.LastIssued = 0;
         c.Until = 0;
+
+        // Pairing with the same key again keeps refusing the codes it had
+        // already applied, so an old one can't be applied a second time.
+        if (c.IssuedKey != key)
+        {
+            c.IssuedKey = key;
+            c.LastIssued = 0;
+        }
+
         Log(cfg, $"Paired with {Who(cfg)} ({Fingerprint(key)})");
     }
 
@@ -481,14 +508,14 @@ internal static class ControlCodes
         c.ControllerKey = string.Empty;
         c.ControllerSecret = string.Empty;
         c.ControllerName = string.Empty;
-        c.LastIssued = 0;
     }
 
     /// Checks and applies a pasted code. Its note says what happened.
     public static bool TryApply(Configuration cfg, string? text, out string note)
     {
         var c = cfg.Control;
-        if (!TryRead(text, c.ControllerKey, c.LastIssued, out var p, out var error))
+        if (!TryRead(text, c.ControllerKey, c.LastIssued, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out var p,
+                     out var error))
         {
             note = $"Not applied: {error}.";
             return false;
@@ -527,8 +554,9 @@ public class ControlSettings
     /// What the controller calls themself, as their codes say.
     public string ControllerName = string.Empty;
 
-    /// The pairing secret (base64) from their key code, for live control.
-    /// Empty when they paired with a key that has none.
+    /// The pairing secret (base64) from their key code, for live control,
+    /// made for this player alone. Empty when they paired with a key that
+    /// has none.
     public string ControllerSecret = string.Empty;
 
     /// Fetch their codes from the relay by themselves.
@@ -542,6 +570,10 @@ public class ControlSettings
 
     /// Issued time (Unix ms) of the last code applied; older ones are refused.
     public long LastIssued;
+
+    /// The key LastIssued is for. It outlasts Release, so pairing with the
+    /// same key again doesn't let its old codes be applied again.
+    public string IssuedKey = string.Empty;
 
     /// When control ends (Unix ms), as the last code applied set it; 0 =
     /// when released.

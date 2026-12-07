@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -7,6 +8,7 @@ using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Crypto.Digests;
+using Org.BouncyCastle.Crypto.Generators;
 using Org.BouncyCastle.Crypto.Modes;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Crypto.Signers;
@@ -16,20 +18,36 @@ namespace BoneCensor;
 
 /// Control codes delivered through a relay instead of pasted, so they
 /// arrive by themselves. The relay (relay/ in the repository) is a set of
-/// mailboxes; its protocol is described in relay/core.js. BoneCensor runs
-/// none of its own: players set up theirs and enter its address.
+/// mailboxes; its protocol is described in relay/src/relay.rs. BoneCensor
+/// runs none of its own: players set up theirs and enter its address.
 ///
-/// The controller's key code carries a random pairing secret. From it come
-/// the mailbox's id, the key its messages are encrypted with, and the key
-/// writes to it are signed with, so the relay sees none of the settings and
+/// The controller makes a key code for each player they control, each with
+/// a random pairing secret of its own. From it come the mailbox's write key
+/// (the mailbox is named after it), the key its messages are encrypted
+/// with, and so the mailbox, so the relay sees none of the settings and
 /// nothing that links a mailbox to either player or to the controller's own
-/// key. The message inside is an ordinary signed control code, checked and
-/// applied the same way as a pasted one.
+/// key, and the players one controller controls can't read or block each
+/// other's mailboxes. The message inside is an ordinary signed control
+/// code, checked and applied the same way as a pasted one.
 ///
 /// Receipts, when the player controlled turns them on, go back the same way
 /// through a second mailbox from the same secret.
 /// Which mailbox of a pairing: codes from the controller, or receipts back.
 internal enum Channel { Codes, Receipts }
+
+/// Someone this player controls, and the pairing secret made for them.
+[Serializable]
+public class ControlledPerson
+{
+    /// What the controller calls them; only shown to the controller.
+    public string Label = string.Empty;
+
+    /// The pairing secret, base64.
+    public string Secret = string.Empty;
+
+    /// When their key code was made, Unix ms.
+    public long Made;
+}
 
 internal sealed class LiveControl : IDisposable
 {
@@ -48,6 +66,12 @@ internal sealed class LiveControl : IDisposable
     /// How long after sending a code the controller watches for a receipt.
     private const int ReceiptWatchSeconds = 180;
 
+    /// Largest answer read from a relay. A message is at most 256 KB.
+    private const int MaxResponseBytes = 1024 * 1024;
+
+    /// What the relay says for a mailbox with nothing in it.
+    private const string NoMessage = "no message";
+
     private static readonly HttpClient Http = MakeClient();
 
     private readonly Configuration cfg;
@@ -64,19 +88,24 @@ internal sealed class LiveControl : IDisposable
     private Task<string>? send;
     private long sendAt = long.MaxValue;
     private Ed25519PrivateKeyParameters? sendKey;
-    private byte[]? sendSecret;
+    private IReadOnlyList<ControlledPerson> sendTo = Array.Empty<ControlledPerson>();
     private string lastSent = string.Empty;
     private long lastIssued;
-    private Task<Fetched?>? receiptPoll;
+    private IReadOnlyList<ControlledPerson> watching = Array.Empty<ControlledPerson>();
+    private Task<List<(ControlledPerson Person, Fetched? Got, Exception? Error)>>? receiptPoll;
     private long receiptWatchUntil;
     private long nextReceiptPoll;
-    private long receiptSince;
+    private readonly Dictionary<string, long> receiptSince = new();
+    private readonly Dictionary<string, string> receiptStatus = new();
 
     /// What the last check or send did, for the settings window.
     public string PollStatus { get; private set; } = string.Empty;
     public string SendStatus { get; private set; } = string.Empty;
-    public string ReceiptStatus { get; private set; } = string.Empty;
     public long PolledAt { get; private set; }
+
+    /// What the last receipt from `person` said, or empty.
+    public string ReceiptStatus(ControlledPerson person)
+        => receiptStatus.TryGetValue(person.Secret, out var s) ? s : string.Empty;
 
     public LiveControl(Configuration cfg) => this.cfg = cfg;
 
@@ -88,7 +117,7 @@ internal sealed class LiveControl : IDisposable
 
     private static HttpClient MakeClient()
     {
-        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = MaxResponseBytes };
         http.DefaultRequestHeaders.UserAgent.ParseAdd($"BoneCensor/{typeof(LiveControl).Assembly.GetName().Version}");
         return http;
     }
@@ -202,8 +231,10 @@ internal sealed class LiveControl : IDisposable
     internal static async Task<Fetched?> Fetch(string relay, byte[] secret, long since, CancellationToken ct,
                                                Channel channel = Channel.Codes)
     {
-        using var res = await Http.GetAsync($"{relay}/v1/box/{BoxId(secret, channel)}?since={since}", ct);
-        if (res.StatusCode is HttpStatusCode.NoContent or HttpStatusCode.NotFound) return null;
+        using var res = await Http.GetAsync($"{relay}/v2/box/{BoxId(secret, channel)}?since={since}", ct);
+        if (res.StatusCode == HttpStatusCode.NoContent) return null;
+        if (res.StatusCode == HttpStatusCode.NotFound && (await res.Content.ReadAsStringAsync(ct)).Trim() == NoMessage)
+            return null;
         if (!res.IsSuccessStatusCode) throw new HttpRequestException(await Problem(res, ct));
 
         var msg = JsonConvert.DeserializeObject<Message>(await res.Content.ReadAsStringAsync(ct));
@@ -214,31 +245,32 @@ internal sealed class LiveControl : IDisposable
 
     // ---- controlling ----
 
-    /// Sends a live code now.
-    public void SendNow(Ed25519PrivateKeyParameters key, byte[] secret)
+    /// Sends a live code now to everyone in `to`.
+    public void SendNow(Ed25519PrivateKeyParameters key, IReadOnlyList<ControlledPerson> to)
     {
         sendKey = key;
-        sendSecret = secret;
+        sendTo = to;
         sendAt = 0;
     }
 
     /// The settings changed: with AutoSend on, send them shortly.
-    public void SettingsChanged(Ed25519PrivateKeyParameters? key, byte[]? secret)
+    public void SettingsChanged(Ed25519PrivateKeyParameters? key, IReadOnlyList<ControlledPerson> to)
     {
-        if (!cfg.Control.AutoSend || key == null || secret == null) return;
+        if (!cfg.Control.AutoSend || key == null || to.Count == 0) return;
         sendKey = key;
-        sendSecret = secret;
+        sendTo = to;
         sendAt = Math.Min(sendAt, Environment.TickCount64 + SendDelaySeconds * 1000L);
     }
 
     /// A code went out, live or copied: watch for receipts of it for a while.
-    public void Sent(long issued, byte[] secret)
+    public void Sent(long issued, IReadOnlyList<ControlledPerson> to)
     {
         lastIssued = issued;
-        sendSecret = secret;
+        watching = new List<ControlledPerson>(to);
         receiptWatchUntil = Environment.TickCount64 + ReceiptWatchSeconds * 1000L;
         nextReceiptPoll = 0;
-        if (Relay.Length > 0) ReceiptStatus = "Waiting for a receipt...";
+        foreach (var p in to)
+            if (Relay.Length > 0) receiptStatus[p.Secret] = "Waiting for a receipt...";
     }
 
     /// The code to send now from these settings, or the profile chosen.
@@ -257,13 +289,19 @@ internal sealed class LiveControl : IDisposable
             SendStatus = done.IsCompletedSuccessfully ? done.Result : $"Couldn't send: {Reason(done.Exception!)}";
         }
 
-        if (send != null || now < sendAt || sendKey == null || sendSecret == null) return;
+        if (send != null || now < sendAt || sendKey == null) return;
         var forced = sendAt == 0;
         sendAt = long.MaxValue;
 
         if (Relay.Length == 0)
         {
             SendStatus = "No relay is set.";
+            return;
+        }
+
+        if (sendTo.Count == 0)
+        {
+            SendStatus = "There's nobody to send to yet: add someone above and give them their key.";
             return;
         }
 
@@ -276,33 +314,120 @@ internal sealed class LiveControl : IDisposable
 
         var issued = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var code = MakeCode(sendKey, issued);
-        send = Put(Relay, sendSecret, code, issued, stop.Token);
-        Sent(issued, sendSecret);
+        var to = new List<ControlledPerson>(sendTo);
+        send = PutAll(Relay, to, code, issued, stop.Token);
+        Sent(issued, to);
     }
+
+    /// Puts `code` in each person's mailbox, and says how that went.
+    private static async Task<string> PutAll(string relay, IReadOnlyList<ControlledPerson> to, string code, long issued,
+                                             CancellationToken ct)
+    {
+        var tries = new List<Task>();
+        foreach (var p in to) tries.Add(Put(relay, Convert.FromBase64String(p.Secret), code, issued, ct));
+        try
+        {
+            await Task.WhenAll(tries);
+        }
+        catch
+        {
+            // Each one's outcome is read below.
+        }
+
+        var failed = new List<string>();
+        for (var i = 0; i < to.Count; i++)
+            if (!tries[i].IsCompletedSuccessfully)
+                failed.Add($"{Label(to[i])} ({Reason(tries[i].Exception!)})");
+
+        var at = DateTime.Now.ToString("HH:mm:ss");
+        if (failed.Count == 0)
+            return $"Sent to {(to.Count == 1 ? Label(to[0]) : $"all {to.Count}")} at {at}. " +
+                   "They get it at their next check while they're logged in.";
+        if (failed.Count == to.Count && to.Count == 1) throw tries[0].Exception!.InnerException ?? tries[0].Exception!;
+        return $"Sent to {to.Count - failed.Count} of {to.Count} at {at}. Couldn't send to {string.Join(", ", failed)}.";
+    }
+
+    private static string Label(ControlledPerson p) => p.Label.Length > 0 ? p.Label : "someone unnamed";
 
     private void UpdateReceiptPoll(long now)
     {
         if (receiptPoll is { IsCompleted: true } done)
         {
             receiptPoll = null;
-            if (done.IsCompletedSuccessfully && done.Result is { } got &&
-                JsonConvert.DeserializeObject<Receipt>(got.Text) is { } r)
+            if (done.IsCompletedSuccessfully)
             {
-                receiptSince = got.Ts;
-                var who = r.Name is { Length: > 0 } name ? StyleShare.Clip(name, 32) : "Someone you control";
-                var at = DateTimeOffset.FromUnixTimeMilliseconds(r.At).ToLocalTime();
-                ReceiptStatus = r.Issued == lastIssued
-                    ? $"{who} applied it at {at:HH:mm:ss}."
-                    : $"{who} applied an earlier code at {at:HH:mm:ss}.";
-                if (r.Issued == lastIssued) receiptWatchUntil = 0;
+                var waiting = false;
+                foreach (var (person, got, error) in done.Result)
+                {
+                    if (error != null)
+                    {
+                        receiptStatus[person.Secret] = $"Couldn't check for a receipt: {Reason(error)}";
+                        waiting = true;
+                        continue;
+                    }
+
+                    if (got == null)
+                    {
+                        waiting |= receiptStatus.GetValueOrDefault(person.Secret)?.StartsWith("Waiting", StringComparison.Ordinal) == true;
+                        continue;
+                    }
+
+                    receiptSince[person.Secret] = got.Ts;
+                    Receipt? r = null;
+                    try
+                    {
+                        r = JsonConvert.DeserializeObject<Receipt>(got.Text);
+                    }
+                    catch (JsonException)
+                    {
+                        // Shown as damaged below.
+                    }
+
+                    if (r == null)
+                    {
+                        receiptStatus[person.Secret] = "A receipt from them was damaged.";
+                        waiting = true;
+                        continue;
+                    }
+
+                    var at = DateTimeOffset.FromUnixTimeMilliseconds(Math.Clamp(r.At, 0, 253402300799999)).ToLocalTime();
+                    receiptStatus[person.Secret] = r.Issued == lastIssued
+                        ? $"Applied it at {at:HH:mm:ss}."
+                        : $"Applied an earlier code at {at:HH:mm:ss}.";
+                    waiting |= r.Issued != lastIssued;
+                }
+
+                if (!waiting) receiptWatchUntil = 0;
             }
         }
 
-        if (receiptPoll != null || sendSecret == null || Relay.Length == 0) return;
+        if (receiptPoll != null || watching.Count == 0 || Relay.Length == 0) return;
         if (now >= receiptWatchUntil || now < nextReceiptPoll) return;
 
         nextReceiptPoll = now + PollSeconds * 1000L;
-        receiptPoll = Fetch(Relay, sendSecret, receiptSince, stop.Token, Channel.Receipts);
+        var relay = Relay;
+        var checks = new List<(ControlledPerson, long)>();
+        foreach (var p in watching) checks.Add((p, receiptSince.GetValueOrDefault(p.Secret)));
+        receiptPoll = FetchReceipts(relay, checks, stop.Token);
+    }
+
+    private static async Task<List<(ControlledPerson Person, Fetched? Got, Exception? Error)>> FetchReceipts(
+        string relay, List<(ControlledPerson Person, long Since)> checks, CancellationToken ct)
+    {
+        var results = new List<(ControlledPerson, Fetched?, Exception?)>();
+        foreach (var (person, since) in checks)
+        {
+            try
+            {
+                results.Add((person, await Fetch(relay, Convert.FromBase64String(person.Secret), since, ct, Channel.Receipts), null));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                results.Add((person, null, ex));
+            }
+        }
+
+        return results;
     }
 
     /// `ts` orders messages in the mailbox. For codes it's the code's own
@@ -316,13 +441,15 @@ internal sealed class LiveControl : IDisposable
         var body = JsonConvert.SerializeObject(new Message { Key = key, Ts = ts, Data = Convert.ToBase64String(data), Sig = sig });
 
         using var content = new StringContent(body, Encoding.UTF8, "application/json");
-        using var res = await Http.PutAsync($"{relay}/v1/box/{BoxId(secret, channel)}", content, ct);
+        using var res = await Http.PutAsync($"{relay}/v2/box/{BoxId(secret, channel)}", content, ct);
         if (!res.IsSuccessStatusCode) throw new HttpRequestException(await Problem(res, ct));
         return $"Sent at {DateTime.Now:HH:mm:ss}. They get it at their next check while they're logged in.";
     }
 
     private static async Task<string> Problem(HttpResponseMessage res, CancellationToken ct)
     {
+        if (res.StatusCode == HttpStatusCode.NotFound)
+            return "this relay is too old for this BoneCensor; whoever runs it needs to update it";
         var text = await res.Content.ReadAsStringAsync(ct);
         return $"{(int)res.StatusCode} {StyleShare.Clip(text.ReplaceLineEndings(" "), 120)}".Trim();
     }
@@ -365,22 +492,38 @@ internal sealed class LiveControl : IDisposable
         return s;
     }
 
-    /// Each channel has its own keys and mailbox. The codes channel's labels
-    /// are those from before receipts, so existing pairings keep working.
+    /// A key for one purpose and channel, from the pairing secret by
+    /// HKDF-SHA256.
     private static byte[] Derive(string purpose, Channel channel, byte[] secret)
     {
-        var sha = new Sha256Digest();
-        var label = Encoding.UTF8.GetBytes(channel == Channel.Codes ? purpose : $"{purpose}-receipt");
-        sha.BlockUpdate(label, 0, label.Length);
-        sha.BlockUpdate(secret, 0, secret.Length);
-        var hash = new byte[sha.GetDigestSize()];
-        sha.DoFinal(hash, 0);
-        return hash;
+        var hkdf = new HkdfBytesGenerator(new Sha256Digest());
+        var info = Encoding.ASCII.GetBytes($"bcrelay2/{purpose}/{(channel == Channel.Codes ? "codes" : "receipts")}");
+        hkdf.Init(new HkdfParameters(secret, null, info));
+        var key = new byte[32];
+        hkdf.GenerateBytes(key, 0, key.Length);
+        return key;
     }
+
+    /// The key writes to the mailbox are signed with. The mailbox is named
+    /// after its public half, so it's the only key the relay accepts there.
+    private static Ed25519PrivateKeyParameters WriteKey(byte[] secret, Channel channel)
+        => new(Derive("sign", channel, secret));
 
     /// The mailbox's name on the relay: 64 hex characters.
     public static string BoxId(byte[] secret, Channel channel = Channel.Codes)
-        => Convert.ToHexString(Derive("bcrelay-box", channel, secret)).ToLowerInvariant();
+        => BoxIdOf(WriteKey(secret, channel).GeneratePublicKey().GetEncoded());
+
+    /// The mailbox `publicKey` owns, as the relay works it out.
+    internal static string BoxIdOf(byte[] publicKey)
+    {
+        var sha = new Sha256Digest();
+        var label = Encoding.ASCII.GetBytes("bcrelay2-box\n");
+        sha.BlockUpdate(label, 0, label.Length);
+        sha.BlockUpdate(publicKey, 0, publicKey.Length);
+        var hash = new byte[sha.GetDigestSize()];
+        sha.DoFinal(hash, 0);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
 
     /// `text` encrypted with ChaCha20-Poly1305: a random 12-byte nonce, then
     /// the ciphertext with its tag. Bound to the mailbox, so it can't be
@@ -413,17 +556,17 @@ internal sealed class LiveControl : IDisposable
     private static ChaCha20Poly1305 Cipher(bool encrypt, byte[] secret, byte[] nonce, Channel channel)
     {
         var aead = new ChaCha20Poly1305();
-        aead.Init(encrypt, new AeadParameters(new KeyParameter(Derive("bcrelay-enc", channel, secret)), 128, nonce,
+        aead.Init(encrypt, new AeadParameters(new KeyParameter(Derive("enc", channel, secret)), 128, nonce,
                                               Encoding.ASCII.GetBytes(BoxId(secret, channel))));
         return aead;
     }
 
     /// The relay key (base64) and its signature (base64) over a write, as
-    /// relay/core.js checks it.
+    /// relay/src/relay.rs checks it.
     public static (string Key, string Sig) SignForRelay(byte[] secret, long ts, byte[] data, Channel channel = Channel.Codes)
     {
-        var key = new Ed25519PrivateKeyParameters(Derive("bcrelay-sign", channel, secret));
-        var head = Encoding.UTF8.GetBytes($"bcrelay1\n{BoxId(secret, channel)}\n{ts}\n");
+        var key = WriteKey(secret, channel);
+        var head = Encoding.UTF8.GetBytes($"bcrelay2\n{BoxId(secret, channel)}\n{ts}\n");
         var signer = new Ed25519Signer();
         signer.Init(true, key);
         signer.BlockUpdate(head, 0, head.Length);

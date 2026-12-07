@@ -138,7 +138,15 @@ public sealed class Plugin : IDalamudPlugin
 
         cost.End();
         status.Update();
-        live.Update();
+        try
+        {
+            live.Update();
+        }
+        catch (Exception ex)
+        {
+            Svc.Log.Error(ex, "BoneCensor live control failed");
+        }
+
         windows.Draw();
     }
 

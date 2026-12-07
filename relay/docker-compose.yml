@@ -4,10 +4,14 @@ services:
     build: .
     restart: unless-stopped
     ports:
+      # With TRUST_PROXY on, use "127.0.0.1:8080:8080" so only the proxy on
+      # this machine can reach it; otherwise anyone can make up an address.
       - "8080:8080"
     environment:
       # Set to 1 behind a reverse proxy, so rate limits see players' addresses.
       TRUST_PROXY: "0"
+      # Most mailboxes kept at once; each is at most about 350 KB.
+      MAX_MAILBOXES: "10000"
     volumes:
       - relay-data:/data
 

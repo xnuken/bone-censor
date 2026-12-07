@@ -156,8 +156,10 @@ public class ControlCodesTests
         ControlCodes.TryReadKey(ControlCodes.KeyCode(key), out var pub, out _, out _);
         ControlCodes.Pair(mine, pub, string.Empty, string.Empty);
 
-        ControlCodes.TryApply(mine, ControlCodes.Create(key, "", ControlAreas.Who, Controller(), 1000, 5000), out _);
-        ControlCodes.TryApply(mine, ControlCodes.Create(key, "", ControlAreas.Who, Controller(), 2000), out _);
+        var later = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 3_600_000;
+        Assert.True(ControlCodes.TryApply(mine, ControlCodes.Create(key, "", ControlAreas.Who, Controller(), 1000, later), out var note), note);
+        Assert.Equal(later, mine.Control.Until);
+        Assert.True(ControlCodes.TryApply(mine, ControlCodes.Create(key, "", ControlAreas.Who, Controller(), 2000), out note), note);
 
         Assert.Equal(0, mine.Control.Until);
         Assert.False(ControlCodes.Expire(mine, long.MaxValue));
@@ -186,5 +188,49 @@ public class ControlCodesTests
         Assert.Equal(ControlCodes.KeyCode(key), ControlCodes.KeyCode(ControlCodes.LoadKey(ControlCodes.SaveKey(key))));
         Assert.Equal(ControlCodes.Fingerprint(key),
                      ControlCodes.Fingerprint(ControlCodes.KeyCode(key)[ControlCodes.KeyPrefix.Length..]));
+    }
+
+    [Fact]
+    public void ACodeWhoseTimeIsUpIsRefused()
+    {
+        var key = ControlCodes.NewKey();
+        var mine = Configuration.Default();
+        ControlCodes.TryReadKey(ControlCodes.KeyCode(key), out var pub, out _, out _);
+        ControlCodes.Pair(mine, pub, string.Empty, string.Empty);
+
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var code = ControlCodes.Create(key, "", ControlAreas.Who, Controller(), now - 120_000, now - 60_000);
+        Assert.False(ControlCodes.TryApply(mine, code, out var note));
+        Assert.Contains("time that code set is already up", note);
+        Assert.True(ControlCodes.Paired(mine));
+    }
+
+    [Fact]
+    public void PairingAgainWithTheSameKeyStillRefusesOldCodes()
+    {
+        var key = ControlCodes.NewKey();
+        var (mine, _) = Paired(ControlAreas.All, ControlAreas.Who);
+        ControlCodes.TryReadKey(ControlCodes.KeyCode(key), out var pub, out _, out _);
+        ControlCodes.Pair(mine, pub, string.Empty, string.Empty);
+        var code = ControlCodes.Create(key, "", ControlAreas.Who, Controller(), 1000);
+        Assert.True(ControlCodes.TryApply(mine, code, out var note), note);
+
+        ControlCodes.Release(mine);
+        ControlCodes.Pair(mine, pub, string.Empty, string.Empty);
+        Assert.False(ControlCodes.TryApply(mine, code, out _));
+
+        // Another key starts afresh.
+        var other = ControlCodes.NewKey();
+        ControlCodes.Release(mine);
+        ControlCodes.TryReadKey(ControlCodes.KeyCode(other), out var otherPub, out _, out _);
+        ControlCodes.Pair(mine, otherPub, string.Empty, string.Empty);
+        Assert.True(ControlCodes.TryApply(mine, ControlCodes.Create(other, "", ControlAreas.Who, Controller(), 1000), out note), note);
+    }
+
+    [Fact]
+    public void KeysFromTheFirstLiveControlAreRefused()
+    {
+        Assert.False(ControlCodes.TryReadKey(ControlCodes.OldLiveKeyPrefix + "abc.def", out _, out _, out var error));
+        Assert.Contains("older BoneCensor", error);
     }
 }

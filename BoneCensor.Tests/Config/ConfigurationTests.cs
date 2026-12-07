@@ -34,7 +34,7 @@ public class ConfigurationTests
         var cfg = JsonConvert.DeserializeObject<Configuration>(V2)!;
 
         Assert.True(cfg.Migrate());
-        Assert.Equal(3, cfg.Version);
+        Assert.Equal(Configuration.CurrentVersion, cfg.Version);
 
         // The old shared blur is the default stack; blur rules use it.
         var blur = Assert.Single(cfg.DefaultEffects);
@@ -131,5 +131,20 @@ public class ConfigurationTests
         Assert.False(e.PinGrid);
         Assert.Equal(0f, e.Feather);
         Assert.Equal(5, e.Rows);
+    }
+
+    [Fact]
+    public void LiveControlFromBeforeV4NeedsANewKey()
+    {
+        var cfg = JsonConvert.DeserializeObject<Configuration>(
+            """{ "Version": 3, "Control": { "ControllerKey": "abc", "ControllerSecret": "c2VjcmV0", "Live": true, "LastIssued": 5 } }""")!;
+        Assert.True(cfg.Migrate());
+
+        Assert.Equal("abc", cfg.Control.ControllerKey);
+        Assert.Equal("", cfg.Control.ControllerSecret);
+        Assert.False(cfg.Control.Live);
+        Assert.Equal("abc", cfg.Control.IssuedKey);
+        Assert.Equal(5, cfg.Control.LastIssued);
+        Assert.Contains("new key", cfg.Control.History[^1].What);
     }
 }

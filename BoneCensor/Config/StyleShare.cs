@@ -119,7 +119,7 @@ internal static class StyleShare
         e.Text = Clip(e.Text, MaxText);
         e.TextOff = Clip(e.TextOff, MaxText);
         e.TextMeta = Clip(e.TextMeta, MaxText * 2);
-        e.Path = Clip(e.Path, 260);
+        e.Path = StickerPaths.Shareable(Clip(e.Path, 260));
         return e;
     }
 

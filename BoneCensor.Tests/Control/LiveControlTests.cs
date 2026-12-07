@@ -43,6 +43,20 @@ public class LiveControlTests
         Assert.Throws<InvalidCipherTextException>(() => LiveControl.Open(secret, receipt));
     }
 
+    /// The same vector is in relay/src/relay.rs, so the two agree on
+    /// which mailbox a key owns.
+    [Fact]
+    public void AMailboxIsNamedAfterTheKeyThatWritesToIt()
+    {
+        var key = new byte[32];
+        for (var i = 0; i < key.Length; i++) key[i] = (byte)i;
+        Assert.Equal("c2c79355ff4c81434f468dbbef945e13475dfecfa61e45306d979a0b2532173b", LiveControl.BoxIdOf(key));
+
+        var secret = LiveControl.NewSecret();
+        var (pub, _) = LiveControl.SignForRelay(secret, 1, new byte[] { 1 });
+        Assert.Equal(LiveControl.BoxId(secret), LiveControl.BoxIdOf(Convert.FromBase64String(pub)));
+    }
+
     [Fact]
     public void FailedChecksWaitLongerUpToFiveMinutes()
     {
@@ -68,7 +82,7 @@ public class LiveControlTests
     }
 
     /// Against a running relay, when BONECENSOR_RELAY names one, e.g.
-    /// http://localhost:8080 after `npm start` in relay/.
+    /// http://localhost:8080 after `cargo run` in relay/.
     [Fact]
     public async Task ARelayPassesCodesThrough()
     {

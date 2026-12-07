@@ -1,27 +1,32 @@
-//! The relay itself. It is a set of mailboxes:
+//! The relay itself. It is a set of mailboxes (protocol v2):
 //!
-//!   PUT /v1/box/<id>              store the latest message
-//!   GET /v1/box/<id>?since=<ts>   200 with it if newer than ts, 204 if not,
-//!                                 404 if there's none
+//!   PUT /v2/box/<id>              store the latest message
+//!   GET /v2/box/<id>?since=<ts>   200 with it if newer than ts, 204 if not,
+//!                                 404 "no message" if there's none
 //!
-//! A mailbox id is a hash of the pairing secret, and its message is encrypted
-//! with a key derived from that secret, so the relay can't read it or tell
-//! who it belongs to. Writes are signed with a key also derived from the
-//! secret; the first write to a mailbox fixes that key, and later writes
-//! must use it, so nobody without the secret can replace a message. Each
-//! write must be newer than the one it replaces. Messages expire after
-//! TTL_SECONDS.
+//! Each mailbox belongs to one Ed25519 key: its id is
+//!   lowercase hex of SHA-256(UTF-8 "bcrelay2-box\n" followed by the 32 key bytes)
+//! so only that key's signed writes are stored there, and nobody can claim a
+//! mailbox that isn't theirs, even an empty or expired one. The plugin
+//! derives the key from a pairing secret, and encrypts the message with
+//! another key derived from it, so the relay can't read it or tell who it
+//! belongs to. Each write must be newer than the one it replaces. Messages
+//! expire after TTL_SECONDS.
 //!
 //! A PUT body is JSON: { key, ts, data, sig }, with key (Ed25519 public key,
 //! 32 bytes), data and sig (64 bytes) in base64, and ts the message's issue
 //! time in Unix milliseconds. sig covers
-//!   UTF-8 "bcrelay1\n<id>\n<ts>\n" followed by the bytes of data.
+//!   UTF-8 "bcrelay2\n<id>\n<ts>\n" followed by the bytes of data.
+//!
+//! /v1/ (the first protocol, where the first write fixed a mailbox's key) is
+//! gone, and answers 410.
 //!
 //! Mailboxes are files in the data directory, `<id>.json`, holding
 //! { key, ts, data, expires } with expires in Unix milliseconds.
 
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
@@ -31,6 +36,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 pub const TTL_SECONDS: i64 = 7 * 24 * 3600;
@@ -56,13 +62,24 @@ pub struct Store {
     dir: PathBuf,
     /// Striped by the id's first byte, so there's nothing to clean up.
     locks: Vec<Mutex<()>>,
+    /// Mailbox files on disk, expired ones included until a sweep.
+    count: AtomicUsize,
+    /// Most mailboxes kept at once, so nobody can fill the disk.
+    max: usize,
 }
 
 impl Store {
-    pub async fn open(dir: impl Into<PathBuf>) -> std::io::Result<Store> {
+    pub async fn open(dir: impl Into<PathBuf>, max: usize) -> std::io::Result<Store> {
         let dir = dir.into();
         tokio::fs::create_dir_all(&dir).await?;
-        Ok(Store { dir, locks: (0..256).map(|_| Mutex::new(())).collect() })
+        let mut count = 0;
+        let mut entries = tokio::fs::read_dir(&dir).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            if entry.file_name().to_str().is_some_and(is_mailbox_file) {
+                count += 1;
+            }
+        }
+        Ok(Store { dir, locks: (0..256).map(|_| Mutex::new(())).collect(), count: AtomicUsize::new(count), max })
     }
 
     fn lock(&self, id: &str) -> &Mutex<()> {
@@ -81,12 +98,26 @@ impl Store {
         }
     }
 
-    /// Call with the mailbox's lock held.
-    async fn put(&self, id: &str, mailbox: &Mailbox) -> std::io::Result<()> {
+    /// Call with the mailbox's lock held. False, with nothing written, when
+    /// it would be a new mailbox and the relay already holds its most.
+    async fn put(&self, id: &str, mailbox: &Mailbox) -> std::io::Result<bool> {
         let file = self.path(id);
+        let new = !tokio::fs::try_exists(&file).await?;
+        if new {
+            let reserved = self.count.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < self.max).then_some(n + 1));
+            if reserved.is_err() {
+                return Ok(false);
+            }
+        }
         let tmp = self.dir.join(format!("{id}.json.tmp"));
-        tokio::fs::write(&tmp, serde_json::to_vec(mailbox)?).await?;
-        tokio::fs::rename(&tmp, &file).await
+        let written = match tokio::fs::write(&tmp, serde_json::to_vec(mailbox)?).await {
+            Ok(()) => tokio::fs::rename(&tmp, &file).await,
+            Err(e) => Err(e),
+        };
+        if new && written.is_err() {
+            self.count.fetch_sub(1, Ordering::SeqCst);
+        }
+        written.map(|()| true)
     }
 
     /// Deletes expired mailboxes, and anything a crash left half-written.
@@ -106,12 +137,24 @@ impl Store {
                 // A temp file outside a write, which holds the lock.
                 name.ends_with(".tmp")
             };
-            if stale {
-                let _ = tokio::fs::remove_file(entry.path()).await;
+            if stale && tokio::fs::remove_file(entry.path()).await.is_ok() && is_mailbox_file(name) {
+                self.count.fetch_sub(1, Ordering::SeqCst);
             }
         }
         Ok(())
     }
+}
+
+fn is_mailbox_file(name: &str) -> bool {
+    name.strip_suffix(".json").is_some_and(is_id)
+}
+
+/// The id of the mailbox that `key` (32 bytes) owns.
+pub fn box_id(key: &[u8]) -> String {
+    let mut sha = Sha256::new();
+    sha.update(b"bcrelay2-box\n");
+    sha.update(key);
+    sha.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn is_id(s: &str) -> bool {
@@ -124,7 +167,11 @@ pub async fn handle(store: &Store, request: Request<Body>, now: i64) -> std::io:
         return Ok(text(StatusCode::OK, "BoneCensor relay"));
     }
 
-    let Some(id) = path.strip_prefix("/v1/box/").filter(|id| is_id(id)).map(str::to_owned) else {
+    if path.starts_with("/v1/") {
+        return Ok(text(StatusCode::GONE, "this relay only speaks live control v2: update BoneCensor"));
+    }
+
+    let Some(id) = path.strip_prefix("/v2/box/").filter(|id| is_id(id)).map(str::to_owned) else {
         return Ok(text(StatusCode::NOT_FOUND, "not found"));
     };
 
@@ -195,11 +242,12 @@ async fn put(store: &Store, request: Request<Body>, id: &str, now: i64) -> std::
         return Ok(text(StatusCode::BAD_REQUEST, "bad ts"));
     };
 
+    if box_id(&public) != id {
+        return Ok(text(StatusCode::FORBIDDEN, "this mailbox belongs to another key"));
+    }
+
     let _guard = store.lock(id).lock().await;
     if let Some(mailbox) = store.get(id, now).await? {
-        if mailbox.key != key {
-            return Ok(text(StatusCode::FORBIDDEN, "this mailbox belongs to another key"));
-        }
         if ts <= mailbox.ts {
             return Ok(text(StatusCode::CONFLICT, "a newer message is already here"));
         }
@@ -213,12 +261,14 @@ async fn put(store: &Store, request: Request<Body>, id: &str, now: i64) -> std::
 
     let data = field("data").unwrap_or_default().to_owned();
     let mailbox = Mailbox { key: key.to_owned(), ts, data, expires: now + TTL_SECONDS * 1000 };
-    store.put(id, &mailbox).await?;
+    if !store.put(id, &mailbox).await? {
+        return Ok(text(StatusCode::INSUFFICIENT_STORAGE, "this relay is full; try again later"));
+    }
     Ok(empty(StatusCode::NO_CONTENT))
 }
 
 pub fn signed_bytes(id: &str, ts: i64, data: &[u8]) -> Vec<u8> {
-    let mut all = format!("bcrelay1\n{id}\n{ts}\n").into_bytes();
+    let mut all = format!("bcrelay2\n{id}\n{ts}\n").into_bytes();
     all.extend_from_slice(data);
     all
 }
@@ -266,21 +316,28 @@ mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
-    const ID: &str = "abababababababababababababababababababababababababababababababab";
     const NOW: i64 = 10_000;
 
-    async fn store() -> Store {
+    async fn store_with(max: usize) -> Store {
         static N: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir()
             .join(format!("bcrelay-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
-        Store::open(dir).await.unwrap()
+        Store::open(dir, max).await.unwrap()
+    }
+
+    async fn store() -> Store {
+        store_with(100).await
     }
 
     fn key() -> SigningKey {
         SigningKey::generate(&mut rand_core::OsRng)
+    }
+
+    fn id(k: &SigningKey) -> String {
+        box_id(k.verifying_key().as_bytes())
     }
 
     fn message(k: &SigningKey, ts: i64, data: &[u8], id: &str) -> String {
@@ -299,61 +356,98 @@ mod tests {
         handle(store, req, NOW).await.unwrap()
     }
 
-    async fn put(store: &Store, body: String) -> StatusCode {
-        request(store, "PUT", &format!("/v1/box/{ID}"), body).await.status()
+    async fn put_to(store: &Store, id: &str, body: String) -> StatusCode {
+        request(store, "PUT", &format!("/v2/box/{id}"), body).await.status()
     }
 
-    async fn get(store: &Store, since: i64) -> Response {
-        request(store, "GET", &format!("/v1/box/{ID}?since={since}"), String::new()).await
+    async fn put(store: &Store, k: &SigningKey, ts: i64, data: &[u8]) -> StatusCode {
+        put_to(store, &id(k), message(k, ts, data, &id(k))).await
+    }
+
+    async fn get(store: &Store, id: &str, since: i64) -> Response {
+        request(store, "GET", &format!("/v2/box/{id}?since={since}"), String::new()).await
+    }
+
+    /// The same vector is in the plugin's LiveControlTests.
+    #[test]
+    fn a_mailbox_id_is_a_hash_of_its_key() {
+        let key: Vec<u8> = (0..32).collect();
+        assert_eq!(box_id(&key), "c2c79355ff4c81434f468dbbef945e13475dfecfa61e45306d979a0b2532173b");
     }
 
     #[tokio::test]
     async fn a_signed_message_is_stored_and_read_back() {
         let s = store().await;
         let k = key();
-        assert_eq!(put(&s, message(&k, 1000, &[1, 2, 3], ID)).await, StatusCode::NO_CONTENT);
+        assert_eq!(put(&s, &k, 1000, &[1, 2, 3]).await, StatusCode::NO_CONTENT);
 
-        let res = get(&s, 0).await;
+        let res = get(&s, &id(&k), 0).await;
         assert_eq!(res.status(), StatusCode::OK);
         let body: Value = serde_json::from_slice(&to_bytes(res.into_body(), MAX_BODY).await.unwrap()).unwrap();
         assert_eq!(body, serde_json::json!({ "ts": 1000, "data": BASE64.encode([1, 2, 3]) }));
-        assert_eq!(get(&s, 1000).await.status(), StatusCode::NO_CONTENT);
+        assert_eq!(get(&s, &id(&k), 1000).await.status(), StatusCode::NO_CONTENT);
     }
 
     #[tokio::test]
     async fn an_empty_mailbox_is_404() {
-        assert_eq!(get(&store().await, 0).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(get(&store().await, &id(&key()), 0).await.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
-    async fn only_the_first_key_can_write_to_a_mailbox() {
+    async fn only_the_key_a_mailbox_is_named_after_can_write_to_it() {
         let s = store().await;
-        put(&s, message(&key(), 1000, &[1], ID)).await;
-        assert_eq!(put(&s, message(&key(), 2000, &[1], ID)).await, StatusCode::FORBIDDEN);
+        let (owner, other) = (key(), key());
+        // Not even first, into an empty mailbox.
+        assert_eq!(put_to(&s, &id(&owner), message(&other, 1000, &[1], &id(&owner))).await, StatusCode::FORBIDDEN);
+        assert_eq!(put(&s, &owner, 1000, &[1]).await, StatusCode::NO_CONTENT);
+        assert_eq!(put_to(&s, &id(&owner), message(&other, 2000, &[1], &id(&owner))).await, StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
     async fn older_messages_and_bad_signatures_are_refused() {
         let s = store().await;
         let k = key();
-        put(&s, message(&k, 2000, &[1], ID)).await;
-        assert_eq!(put(&s, message(&k, 1500, &[1], ID)).await, StatusCode::CONFLICT);
+        put(&s, &k, 2000, &[1]).await;
+        assert_eq!(put(&s, &k, 1500, &[1]).await, StatusCode::CONFLICT);
 
-        let mut forged: Value = serde_json::from_str(&message(&k, 3000, &[1], ID)).unwrap();
+        let mut forged: Value = serde_json::from_str(&message(&k, 3000, &[1], &id(&k))).unwrap();
         forged["data"] = BASE64.encode([9, 9, 9]).into();
-        assert_eq!(put(&s, forged.to_string()).await, StatusCode::FORBIDDEN);
+        assert_eq!(put_to(&s, &id(&k), forged.to_string()).await, StatusCode::FORBIDDEN);
 
         // Signed for another mailbox.
-        assert_eq!(put(&s, message(&k, 4000, &[1], &"cd".repeat(32))).await, StatusCode::FORBIDDEN);
+        assert_eq!(put_to(&s, &id(&k), message(&k, 4000, &[1], &"cd".repeat(32))).await, StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
     async fn bad_ids_bodies_and_far_future_times_are_refused() {
         let s = store().await;
         let k = key();
-        assert_eq!(request(&s, "GET", "/v1/box/nothex", String::new()).await.status(), StatusCode::NOT_FOUND);
-        assert_eq!(put(&s, "not json".into()).await, StatusCode::BAD_REQUEST);
-        assert_eq!(put(&s, message(&k, NOW + 2 * MAX_FUTURE_MS, &[1], ID)).await, StatusCode::BAD_REQUEST);
+        assert_eq!(request(&s, "GET", "/v2/box/nothex", String::new()).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(put_to(&s, &id(&k), "not json".into()).await, StatusCode::BAD_REQUEST);
+        assert_eq!(put(&s, &k, NOW + 2 * MAX_FUTURE_MS, &[1]).await, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn the_old_protocol_is_gone() {
+        let s = store().await;
+        let res = request(&s, "GET", &format!("/v1/box/{}", "ab".repeat(32)), String::new()).await;
+        assert_eq!(res.status(), StatusCode::GONE);
+    }
+
+    #[tokio::test]
+    async fn a_full_relay_refuses_new_mailboxes_but_updates_old_ones() {
+        let s = store_with(2).await;
+        let (a, b, c) = (key(), key(), key());
+        assert_eq!(put(&s, &a, 1000, &[1]).await, StatusCode::NO_CONTENT);
+        assert_eq!(put(&s, &b, 1000, &[1]).await, StatusCode::NO_CONTENT);
+        assert_eq!(put(&s, &c, 1000, &[1]).await, StatusCode::INSUFFICIENT_STORAGE);
+        assert_eq!(put(&s, &a, 2000, &[1]).await, StatusCode::NO_CONTENT);
+
+        // Sweeping expired ones makes room, and a restart counts what's there.
+        s.sweep(NOW + TTL_SECONDS * 1000).await.unwrap();
+        assert_eq!(put(&s, &c, 3000, &[1]).await, StatusCode::NO_CONTENT);
+        let reopened = Store::open(s.dir.clone(), 1).await.unwrap();
+        assert_eq!(put(&reopened, &a, 4000, &[1]).await, StatusCode::INSUFFICIENT_STORAGE);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 10)]
@@ -367,10 +461,11 @@ mod tests {
             let writes: Vec<_> = (0..10)
                 .rev()
                 .map(|i| {
-                    let (s, start, body) = (s.clone(), start.clone(), message(&k, t0 + i, &data, ID));
+                    let (s, start, body) = (s.clone(), start.clone(), message(&k, t0 + i, &data, &id(&k)));
+                    let id = id(&k);
                     tokio::spawn(async move {
                         start.wait().await;
-                        put(&s, body).await
+                        put_to(&s, &id, body).await
                     })
                 })
                 .collect();
@@ -378,17 +473,18 @@ mod tests {
                 let status = w.await.unwrap();
                 assert!(status == StatusCode::NO_CONTENT || status == StatusCode::CONFLICT, "{status}");
             }
-            assert_eq!(get(&s, t0 + 8).await.status(), StatusCode::OK, "round {round}");
+            assert_eq!(get(&s, &id(&k), t0 + 8).await.status(), StatusCode::OK, "round {round}");
         }
     }
 
     #[tokio::test]
     async fn expired_mailboxes_are_gone_and_swept() {
         let s = store().await;
-        put(&s, message(&key(), 1000, &[1], ID)).await;
+        let k = key();
+        put(&s, &k, 1000, &[1]).await;
         let later = NOW + TTL_SECONDS * 1000;
-        assert!(s.get(ID, later).await.unwrap().is_none());
+        assert!(s.get(&id(&k), later).await.unwrap().is_none());
         s.sweep(later).await.unwrap();
-        assert!(!s.path(ID).exists());
+        assert!(!s.path(&id(&k)).exists());
     }
 }

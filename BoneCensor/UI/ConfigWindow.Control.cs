@@ -1,5 +1,7 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.IO;
+using Newtonsoft.Json;
 using System.Numerics;
 using Org.BouncyCastle.Crypto.Parameters;
 using Dalamud.Bindings.ImGui;
@@ -11,7 +13,10 @@ namespace BoneCensor;
 internal sealed partial class ConfigWindow
 {
     private const string KeyFile = "control-key.bin";
-    private const string SecretFile = "control-relay.bin";
+    /// The people this player controls and their pairing secrets.
+    private const string PeopleFile = "control-people.json";
+
+    private const int MaxPeople = 64;
 
     private static readonly (string Label, ControlAreas Area, string About)[] AreaOptions =
     {
@@ -29,8 +34,9 @@ internal sealed partial class ConfigWindow
     private string controlNote = string.Empty;
     private string sendNote = string.Empty;
     private Ed25519PrivateKeyParameters? myKey;
-    private byte[]? mySecret;
+    private List<ControlledPerson> people = new();
     private bool myKeyFailed;
+    private string newPerson = string.Empty;
 
     /// A profile being edited is the player's own, whatever is locked;
     /// switching to it is what leaves locked parts alone.
@@ -124,7 +130,8 @@ internal sealed partial class ConfigWindow
                 }
             }
 
-            Tip("Trusts this key from now on. They copy it with \"Copy my key\" below, in their own BoneCensor.");
+            Tip("Trusts this key from now on. They make it for you under \"Control someone else\", in their own " +
+                "BoneCensor.");
         }
         else
         {
@@ -199,19 +206,50 @@ internal sealed partial class ConfigWindow
         // The key is only made once someone asks for it.
         var key = MyKey(make: false);
         var c = cfg.Control;
-        if (ImGui.Button("Copy my key") && MyKey(make: true) is { } made)
+
+        ImGui.TextUnformatted("People you control");
+        ImGui.SameLine();
+        Help("Each person gets a key of their own to pair with. It lets them check that codes are yours, " +
+             "never make them, and holds the secret only their live codes are locked with, so the people " +
+             "you control can't read or block each other's. Give each key only to the person it's for.");
+
+        ImGui.SetNextItemWidth(200f);
+        ImGui.InputTextWithHint("##newperson", "Their name, for you", ref newPerson, 32);
+        ImGui.SameLine();
+        var full = people.Count >= MaxPeople;
+        if (full) ImGui.BeginDisabled();
+        if (ImGui.Button("Copy a key for them") && MyKey(make: true) is { } made)
         {
             key = made;
-            ImGui.SetClipboardText(ControlCodes.KeyCode(made, mySecret));
-            sendNote = "Copied your key. They paste it under \"Let someone control your settings\" and press Pair.";
+            var person = new ControlledPerson
+            {
+                Label = StyleShare.Clip(newPerson.Trim(), 32),
+                Secret = Convert.ToBase64String(LiveControl.NewSecret()),
+                Made = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            };
+            people.Add(person);
+            if (SavePeople())
+            {
+                ImGui.SetClipboardText(ControlCodes.KeyCode(made, Convert.FromBase64String(person.Secret)));
+                newPerson = string.Empty;
+                sendNote = "Copied their key. They paste it under \"Let someone control your settings\" and press Pair.";
+            }
+            else
+            {
+                people.Remove(person);
+            }
         }
 
-        Tip("The public half of your key, which only lets them check that codes are yours, never make " +
-            "them, and the secret your live codes are locked with. Give it only to people you control.");
+        if (full) ImGui.EndDisabled();
+        Tip("Makes a key for one more person and copies it. The name is only shown to you.");
+
         if (key != null)
         {
             ImGui.SameLine();
             ImGui.TextDisabled($"key {ControlCodes.Fingerprint(key)}");
+            ImGui.SameLine();
+            Help("Your key's fingerprint, the same for everyone you control. Their Control tab shows it " +
+                 "once they've paired, so you can check it's yours.");
         }
 
         if (myKeyFailed) ImGui.TextDisabled("Your key couldn't be made or read; the Dalamud log says why.");
@@ -220,6 +258,8 @@ internal sealed partial class ConfigWindow
             if (sendNote.Length > 0) ImGui.TextWrapped(sendNote);
             return;
         }
+
+        DrawPeople(key);
 
         if (ImGui.InputTextWithHint("Your name", "What they see you as", ref c.MyName, 32)) Changed();
         ImGui.SameLine();
@@ -261,7 +301,7 @@ internal sealed partial class ConfigWindow
         {
             var issued = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             ImGui.SetClipboardText(live.MakeCode(key, issued));
-            if (mySecret != null) live.Sent(issued, mySecret);
+            live.Sent(issued, people);
             sendNote = "Copied a control code. Send it to them; they apply it in their Control tab.";
         }
 
@@ -275,15 +315,17 @@ internal sealed partial class ConfigWindow
             cfg.Filter is TargetFilter.Whitelist or TargetFilter.Blacklist)
             ImGui.TextDisabled($"Codes include your name list ({cfg.NameList.Count} names).");
 
-        var canSend = c.Send != ControlAreas.None && live.Relay.Length > 0 && mySecret != null;
+        var canSend = c.Send != ControlAreas.None && live.Relay.Length > 0 && people.Count > 0;
         if (!canSend) ImGui.BeginDisabled();
-        if (ImGui.Button("Send live")) live.SendNow(key, mySecret!);
+        if (ImGui.Button("Send live")) live.SendNow(key, people);
         if (!canSend) ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             WrappedTooltip(live.Relay.Length == 0
                                ? "Set a relay under Live control first."
-                               : "Sends the same code through the relay. Players paired with your key " +
-                                 "who have live control on get it by themselves.");
+                               : people.Count == 0
+                                   ? "Add someone above first."
+                                   : "Sends the same code through the relay to everyone above. Those " +
+                                     "who have live control on get it by themselves.");
 
         ImGui.SameLine();
         if (ImGui.Checkbox("Send when my settings change", ref c.AutoSend)) Changed();
@@ -291,7 +333,6 @@ internal sealed partial class ConfigWindow
             "they follow along as you edit.");
 
         if (live.SendStatus.Length > 0) ImGui.TextDisabled(live.SendStatus);
-        if (live.ReceiptStatus.Length > 0) ImGui.TextDisabled(live.ReceiptStatus);
         if (sendNote.Length > 0) ImGui.TextWrapped(sendNote);
 
         ImGui.Spacing();
@@ -300,8 +341,56 @@ internal sealed partial class ConfigWindow
         if (ImGui.SmallButton("Make a new key")) NewKey();
         if (!ctrl) ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            WrappedTooltip("Hold Ctrl and click. Replaces your key and live secret, so everyone paired " +
-                           "with you has to pair again before your codes work for them.");
+            WrappedTooltip("Hold Ctrl and click. Replaces your key and forgets everyone above, so " +
+                           "everyone paired with you has to pair again with a new key from you before " +
+                           "your codes work for them.");
+    }
+
+    /// The people this player controls: each one's key to copy again, the
+    /// last receipt from them, and removing them.
+    private void DrawPeople(Ed25519PrivateKeyParameters key)
+    {
+        if (people.Count == 0)
+        {
+            ImGui.TextDisabled("Nobody yet. Pasted codes still work for anyone paired with an older key of yours.");
+            return;
+        }
+
+        var ctrl = ImGui.GetIO().KeyCtrl;
+        for (var i = 0; i < people.Count; i++)
+        {
+            var p = people[i];
+            ImGui.PushID(p.Secret);
+            ImGui.Bullet();
+            ImGui.TextUnformatted(p.Label.Length > 0 ? p.Label : "(no name)");
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Copy key"))
+            {
+                ImGui.SetClipboardText(ControlCodes.KeyCode(key, Convert.FromBase64String(p.Secret)));
+                sendNote = $"Copied the key for {(p.Label.Length > 0 ? p.Label : "them")} again.";
+            }
+
+            ImGui.SameLine();
+            if (!ctrl) ImGui.BeginDisabled();
+            var remove = ImGui.SmallButton("Remove");
+            if (!ctrl) ImGui.EndDisabled();
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                WrappedTooltip("Hold Ctrl and click. Their live codes stop. Codes you paste to them still " +
+                               "work until they release, since they're paired with your key.");
+
+            var receipt = live.ReceiptStatus(p);
+            if (receipt.Length > 0)
+            {
+                ImGui.SameLine();
+                ImGui.TextDisabled(receipt);
+            }
+
+            ImGui.PopID();
+            if (!remove) continue;
+            people.RemoveAt(i);
+            SavePeople();
+            break;
+        }
     }
 
     /// Being controlled: getting codes from the relay by themselves.
@@ -310,7 +399,7 @@ internal sealed partial class ConfigWindow
         var c = cfg.Control;
         if (c.ControllerSecret.Length == 0)
         {
-            ImGui.TextDisabled("For live codes, they copy their key again (it now starts with " +
+            ImGui.TextDisabled("For live codes, they copy a key for you from their list (it starts with " +
                                ControlCodes.LiveKeyPrefix + "), and you release and pair with it.");
             return;
         }
@@ -334,8 +423,7 @@ internal sealed partial class ConfigWindow
         {
             ImGui.SetNextItemWidth(200f);
             if (ImGui.InputTextWithHint("Name on receipts", "None", ref c.ReceiptName, 32)) Changed();
-            Tip("Shown to them with each receipt, so they can tell who it's from if they control " +
-                "several people. Anything you like.");
+            Tip("Shown to them with each receipt. Anything you like.");
         }
 
         if (!c.Live) return;
@@ -430,8 +518,8 @@ internal sealed partial class ConfigWindow
     }
 
     /// This player's signing key, kept in its own file beside the settings
-    /// so it isn't in the settings file. Null while there's none yet,
-    /// unless `make`.
+    /// so it isn't in the settings file, and the people they control. Null
+    /// while there's none yet, unless `make`.
     private Ed25519PrivateKeyParameters? MyKey(bool make)
     {
         if (myKey != null || myKeyFailed) return myKey;
@@ -451,17 +539,11 @@ internal sealed partial class ConfigWindow
                 myKey = key;
             }
 
-            // Keys made before live control have no secret yet.
-            var secretFile = Path.Combine(Svc.Pi.ConfigDirectory.FullName, SecretFile);
-            if (File.Exists(secretFile) && File.ReadAllBytes(secretFile) is { Length: LiveControl.SecretSize } saved)
-            {
-                mySecret = saved;
-            }
-            else
-            {
-                mySecret = LiveControl.NewSecret();
-                File.WriteAllBytes(secretFile, mySecret);
-            }
+            var peopleFile = Path.Combine(Svc.Pi.ConfigDirectory.FullName, PeopleFile);
+            people = File.Exists(peopleFile)
+                ? JsonConvert.DeserializeObject<List<ControlledPerson>>(File.ReadAllText(peopleFile)) ?? new()
+                : new();
+            people.RemoveAll(p => p?.Secret is not { Length: > 0 } s || !IsSecret(s));
         }
         catch (Exception ex)
         {
@@ -472,20 +554,57 @@ internal sealed partial class ConfigWindow
         return myKey;
     }
 
+    private static bool IsSecret(string base64)
+    {
+        try
+        {
+            return Convert.FromBase64String(base64).Length == LiveControl.SecretSize;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    /// False, and says so, when the list couldn't be saved.
+    private bool SavePeople()
+    {
+        var file = Path.Combine(Svc.Pi.ConfigDirectory.FullName, PeopleFile);
+        try
+        {
+            Svc.Pi.ConfigDirectory.Create();
+            var tmp = file + ".tmp";
+            File.WriteAllText(tmp, JsonConvert.SerializeObject(people, Formatting.Indented));
+            File.Move(tmp, file, overwrite: true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Svc.Log.Warning(ex, $"[BoneCensor] Can't write {file}");
+            sendNote = "Couldn't save the people you control; the Dalamud log says why.";
+            return false;
+        }
+    }
+
     private void NewKey()
     {
         var file = Path.Combine(Svc.Pi.ConfigDirectory.FullName, KeyFile);
+        var before = people;
         try
         {
             var key = ControlCodes.NewKey();
-            var secret = LiveControl.NewSecret();
             Svc.Pi.ConfigDirectory.Create();
+            people = new List<ControlledPerson>();
+            if (!SavePeople())
+            {
+                people = before;
+                return;
+            }
+
             File.WriteAllBytes(file, ControlCodes.SaveKey(key));
-            File.WriteAllBytes(Path.Combine(Svc.Pi.ConfigDirectory.FullName, SecretFile), secret);
             myKey = key;
-            mySecret = secret;
             myKeyFailed = false;
-            sendNote = "Made a new key. Send it to anyone you control so they can pair again.";
+            sendNote = "Made a new key. Add the people you control again and send each their new key.";
         }
         catch (Exception ex)
         {

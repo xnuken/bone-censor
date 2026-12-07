@@ -103,4 +103,25 @@ public class StyleShareTests
             deflate.Write(Encoding.UTF8.GetBytes(json));
         return StyleShare.Prefix + Convert.ToBase64String(buffer.ToArray());
     }
+
+    [Theory]
+    [InlineData(@"\\server\share\x.png")]
+    [InlineData("//server/share/x.png")]
+    [InlineData(@"\\?\UNC\server\share\x.png")]
+    [InlineData(@"\??\UNC\server\share\x.png")]
+    [InlineData("file://server/share/x.png")]
+    public void SharedStickerPathsCantNameANetworkLocation(string path)
+    {
+        var e = StyleShare.Sanitise(new CensorEffect { Kind = EffectKind.Sticker, Path = path });
+        Assert.Equal("", e.Path);
+    }
+
+    [Theory]
+    [InlineData("stickers/pack/001 a.png")]
+    [InlineData(@"C:\Users\me\Pictures\a.png")]
+    [InlineData("/home/me/a.png")]
+    public void SharedStickerPathsOnThisPcStay(string path)
+    {
+        Assert.Equal(path, StyleShare.Sanitise(new CensorEffect { Kind = EffectKind.Sticker, Path = path }).Path);
+    }
 }
