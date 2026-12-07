@@ -4,13 +4,22 @@ name: Release BoneCensor
 # repo.json that Dalamud can use as a custom plugin repository (the latest
 # release's copy is always at releases/download/latest/repo.json).
 #
-# Either push a build-<hash> tag yourself, or run this workflow from the
-# Actions tab: it bumps <Version>, builds and tests that, and only then
+# Every push to master that changes the plugin is released by itself: the
+# commit is built and tested, then tagged build-<hash> and released. Pushing
+# a build-<hash> tag yourself releases that commit the same way (not one
+# master already released: the tag would exist). Or run this workflow from
+# the Actions tab: it bumps <Version>, builds and tests that, and only then
 # commits it to master, tags it and releases it. A dry run does everything
 # but those last steps.
 
 on:
   push:
+    branches: [ master ]
+    # Relay-only, docs-only and CI-only commits don't need a plugin release.
+    paths:
+      - 'BoneCensor/**'
+      - 'BoneCensor.Tests/**'
+      - 'BoneCensor.slnx'
     tags: [ 'build-*' ]
   workflow_dispatch:
     inputs:
@@ -36,6 +45,8 @@ jobs:
     env:
       DALAMUD_HOME: /opt/dalamud
       MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+      # A push to master, rather than of a tag.
+      AUTO: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') }}
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
       BUMP: ${{ inputs.bump }}
       TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -44,8 +55,9 @@ jobs:
     - name: Install tools
       run: apt-get update -qq && apt-get install -qq -y --no-install-recommends jq unzip > /dev/null
 
-    # A manual run builds master; a tag push builds the tag. Full history and
-    # tags, for the changelog.
+    # A manual run builds master; a tag push builds the tag; a push to master
+    # builds the commit pushed, even if master has moved on since. Full
+    # history and tags, for the changelog.
     - name: Checkout
       run: |
         ref=$([ "$MANUAL" = true ] && echo refs/heads/master || echo "$GITHUB_REF")
@@ -53,6 +65,7 @@ jobs:
         git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
         git fetch -q --tags origin "+$ref:refs/remotes/origin/checkout"
         git checkout -q --detach origin/checkout
+        [ "$AUTO" = true ] && git checkout -q --detach "$GITHUB_SHA"
         git log --oneline -1
 
     - name: Download Dalamud
@@ -85,8 +98,23 @@ jobs:
         git tag -a "$tag" -m "$tag"
         echo "TAG=$tag" >> "$GITHUB_ENV"
 
+    # A push to master tags its commit here, locally; the tag is pushed only
+    # after the build and tests pass.
+    - name: Tag the pushed commit
+      if: env.AUTO == 'true'
+      run: |
+        tag="build-$(git rev-parse --short=7 HEAD)"
+        if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
+          echo "$tag already exists; that tag's own run releases it."
+          exit 1
+        fi
+        git config user.name 'Forgejo Actions'
+        git config user.email 'actions@noreply.git.ishgard.net'
+        git tag -a "$tag" -m "$tag"
+        echo "TAG=$tag" >> "$GITHUB_ENV"
+
     - name: Use the pushed tag
-      if: env.MANUAL != 'true'
+      if: env.MANUAL != 'true' && env.AUTO != 'true'
       run: echo "TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
 
     # Commit subjects since the previous build tag, without the version
@@ -122,6 +150,13 @@ jobs:
       run: |
         remote="${GITHUB_SERVER_URL/:\/\//://actions:$TOKEN@}/$GITHUB_REPOSITORY.git"
         git push -q "$remote" HEAD:refs/heads/master "refs/tags/$TAG"
+
+    # Pushed with the workflow's token, so it doesn't start the tag's run too.
+    - name: Push tag
+      if: env.AUTO == 'true'
+      run: |
+        remote="${GITHUB_SERVER_URL/:\/\//://actions:$TOKEN@}/$GITHUB_REPOSITORY.git"
+        git push -q "$remote" "refs/tags/$TAG"
 
     - name: Publish release
       if: env.DRY_RUN != 'true'
