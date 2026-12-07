@@ -37,8 +37,22 @@ jobs:
     - name: Build with dotnet
       run: dotnet build --configuration Release
 
-    - name: Test
+    # Which of the SIMD paths (AVX-512, AVX2, one at a time) the test run
+    # above took depends on this runner's CPU.
+    - name: Show the CPU's vector support
+      run: grep -o -w -E 'avx512f|avx2' /proc/cpuinfo | sort -u || echo 'neither AVX-512 nor AVX2'
+
+    # Players' CPUs vary, so run the tests again with the wider paths turned
+    # off: 256 bits leaves AVX2 and narrower, 128 bits only the narrow ones.
+    - name: Test without AVX-512
       run: dotnet test --configuration Release --no-build
+      env:
+        DOTNET_PreferredVectorBitWidth: 256
+
+    - name: Test without AVX-512 or AVX2
+      run: dotnet test --configuration Release --no-build
+      env:
+        DOTNET_PreferredVectorBitWidth: 128
 
   relay:
     runs-on: ubuntu-latest
