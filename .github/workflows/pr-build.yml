@@ -31,14 +31,9 @@ jobs:
     - name: Test
       run: dotnet test --configuration Release --no-build
 
-    - name: Install Node
-      uses: actions/setup-node@v5
-      with:
-        node-version: 22
-
     - name: Test the relay
       working-directory: relay
-      run: node --test
+      run: cargo test --locked
 
     - name: Store artifacts
       uses: actions/upload-artifact@v4
