@@ -91,7 +91,9 @@ internal sealed partial class ConfigWindow
         var any = false;
         foreach (var (id, cover) in meshCover.Describe(tgt.GameObjectId))
         {
-            var rule = cfg.Rules.Find(r => r.Id == id);
+            // A blanket rule's other side reports under an Id of its own.
+            var source = RuleSides.SourceOf(id);
+            var rule = cfg.Rules.Find(r => r.Id == source);
             if (rule == null) continue;
             any = true;
 
@@ -101,7 +103,7 @@ internal sealed partial class ConfigWindow
                 Exposure.Clothed => new Vector4(0.5f, 1f, 0.5f, 1f),
                 _                => new Vector4(1f, 0.85f, 0.4f, 1f),
             };
-            ImGui.TextColored(col, $"{rule.Name}: {cover.Note}");
+            ImGui.TextColored(col, $"{rule.Name}{(source != id ? " (other side)" : "")}: {cover.Note}");
         }
 
         if (!any)
@@ -357,6 +359,10 @@ internal sealed partial class ConfigWindow
 
     private void DrawBoneBrowser()
     {
+        if (ImGui.Button("Open bone picker")) picker.IsOpen = true;
+        ImGui.SameLine();
+        Help("A window with the skeleton as a figure you can turn. The bone selected here is ringed in it.");
+
         if (Svc.Targets.Target is not ICharacter tgt)
         {
             ImGui.TextDisabled("Target a character to list its bones.");
@@ -375,10 +381,32 @@ internal sealed partial class ConfigWindow
                                $"bust={traits.Bust}   height={traits.Height}");
 
         ImGui.TextDisabled($"Body: {GuessBodyKind(browse)}   ({browse.Count} bones)");
+
+        if (labBone.Length > 0)
+        {
+            ImGui.TextUnformatted(labBone);
+            var what = SkeletonView.Describe(labBone);
+            if (what.Length > 0)
+            {
+                ImGui.SameLine();
+                ImGui.TextDisabled(what);
+            }
+
+            // Straight into the rule open on the Regions tab.
+            if (cfg.Rules.Find(r => r.Id == selectedRule) is { } rule && !Locked(ControlAreas.Regions))
+            {
+                if (ImGui.SmallButton($"Bone A of \"{RuleLabel(rule)}\"##labA")) SetBone(rule, labBone, false);
+                ImGui.SameLine();
+                if (ImGui.SmallButton($"Bone B of \"{RuleLabel(rule)}\"##labB")) SetBone(rule, labBone, true);
+                ImGui.SameLine();
+                Help("Sets the bone on the rule selected in the Regions tab.");
+            }
+        }
+
         ImGui.InputText("Filter", ref boneFilter, 64);
         ImGui.SameLine();
-        Help("Shows only bones whose name contains this. Click a bone to copy its name, for a " +
-             "rule's Bone A or B.");
+        Help("Shows only bones whose name contains this. Click a bone to select it and copy its name, " +
+             "for a rule's Bone A or B; the bone picker rings it.");
 
         // Old ImGui.NET: BeginChild(id, size, bool border).
         if (ImGui.BeginChild("##bonelist", new Vector2(0, 320), true))
@@ -389,8 +417,11 @@ internal sealed partial class ConfigWindow
                     !name.Contains(boneFilter, StringComparison.OrdinalIgnoreCase)) continue;
 
                 if (ImGui.Selectable($"{name}   ({pos.Pos.X:F2}, {pos.Pos.Y:F2}, {pos.Pos.Z:F2})   " +
-                                     $"s {pos.Scale.X:F2}/{pos.Scale.Y:F2}/{pos.Scale.Z:F2}"))
+                                     $"s {pos.Scale.X:F2}/{pos.Scale.Y:F2}/{pos.Scale.Z:F2}", name == labBone))
+                {
+                    labBone = name;
                     ImGui.SetClipboardText(name);
+                }
             }
         }
 

@@ -47,6 +47,15 @@ internal static unsafe class SkeletonReader
         return output.Count > 0;
     }
 
+    /// Every bone with its parent, in world space, for the skeleton view.
+    public static bool TryGetTree(IntPtr address, List<BoneNode> output)
+    {
+        output.Clear();
+        if (!Full.Read(address)) return false;
+        Full.ReadTree(output);
+        return output.Count > 0;
+    }
+
     // For the dictionary reads above (config window, picking). Framework thread.
     private static readonly LiveBones Full = new();
 

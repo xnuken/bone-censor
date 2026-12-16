@@ -20,6 +20,9 @@ internal sealed class CensorRenderer
     private readonly List<Vector2> coverScratch = new(32);
     private readonly List<Blob> blobs = new(16);
 
+    // The rules drawn this frame: blanket rules as their copies (RuleSides).
+    private readonly List<CensorRule> drawRules = new(16);
+
     // Each character's bones this frame, kept until the arm pass is done.
     private readonly List<LiveBones> bonePool = new();
     private int bonesUsed;
@@ -93,6 +96,8 @@ internal sealed class CensorRenderer
         var anyPlayerOverrides = false;
         var anyAnchors = false;
         var anySkinMin = false;
+        // Blanket rules as one copy per side; the rest as they are.
+        RuleSides.Expand(cfg.Rules, drawRules);
         foreach (var r in cfg.Rules)
         {
             anyPlayerOverrides |= r.Players.Count > 0;
@@ -194,7 +199,7 @@ internal sealed class CensorRenderer
             cutShort = false;
             if (cfg.MeshCoverShowArms && actor != null) armOwners.Add((actor, chr.GameObjectId, bones));
 
-            foreach (var rule in cfg.Rules)
+            foreach (var rule in drawRules)
             {
                 if (!rule.Enabled) continue;
                 if (budget <= 0)
@@ -206,6 +211,7 @@ internal sealed class CensorRenderer
 
                 cost.Enter(FrameCost.Stage.Placement);
                 if (!bones.TryGetValue(rule.BoneA, out var a)) continue;
+                if (!rule.ForBodyType(traits) || RuleSides.Skip(rule, bones)) continue;
                 if (rule.OnlyIf != GenitalFilter.Any &&
                     !Genitals.Matches(rule.OnlyIf, genitals.For(chr, traits))) continue;
 
@@ -449,7 +455,7 @@ internal sealed class CensorRenderer
     private List<CensorEffect>? CoverFor(in CharacterTraits traits, string? who)
     {
         foreach (var rule in cfg.Rules)
-            if (rule.Enabled && RulePlacement.Resolve(rule, traits, who).Enabled)
+            if (rule.Enabled && rule.ForBodyType(traits) && RulePlacement.Resolve(rule, traits, who).Enabled)
                 return cfg.EffectsFor(rule);
         return null;
     }

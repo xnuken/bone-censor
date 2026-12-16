@@ -184,7 +184,8 @@ internal sealed class AutoFit
     /// offset direction, so a change to any of it needs a new one.
     private int Stamp(CensorRule rule, in RulePlacement.Resolved rr)
         => HashCode.Combine(
-            HashCode.Combine(rule.BoneA, rr.Space, rr.Offset, rule.MirrorRight, rule.ScaleWithBone, rule.BustSensitivity),
+            HashCode.Combine(rule.BoneA, rr.Space, rr.Offset, rule.MirrorRight, rule.ScaleWithBone, rule.BustSensitivity,
+                             rule.FlipX),
             HashCode.Combine(cfg.FitSource, cfg.FitPadding, cfg.FitBoxShrink, cfg.FitUseWeights, cfg.FitWeightThreshold),
             HashCode.Combine(cfg.FitSpatialFallback, cfg.FitGatherRadius, cfg.FitConeDegrees, cfg.FitPercentile,
                              cfg.FitMinSamples));

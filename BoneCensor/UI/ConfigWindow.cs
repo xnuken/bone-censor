@@ -31,6 +31,15 @@ internal sealed partial class ConfigWindow : Window
     private int addKind;
     private readonly Dictionary<string, BoneXf> browse = new(256, StringComparer.Ordinal);
     private string boneFilter = string.Empty;
+
+    // The bone picker window, the bones it last read, and the bone chosen in
+    // Lab > Bones (ringed in the picker).
+    private readonly SkeletonView skeletonView = new();
+    private readonly BonePickerWindow picker;
+    private string labBone = string.Empty;
+
+    /// The bone picker, for the plugin's window system.
+    public Window Picker => picker;
     private string nameInput = string.Empty;
     private readonly FileDialogManager fileDialog = new();
 
@@ -94,6 +103,7 @@ internal sealed partial class ConfigWindow : Window
         this.renderer = renderer;
         this.live = live;
         this.themeFonts = themeFonts;
+        picker = new BonePickerWindow(this);
         Size = new Vector2(860, 720);
         SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(560, 420), MaximumSize = new Vector2(float.MaxValue) };

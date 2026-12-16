@@ -282,16 +282,56 @@ internal sealed partial class ConfigWindow
         }
     }
 
+    /// The Blanket switch and what it covers on the rule's Bone A.
+    private void DrawBlanket(CensorRule rule)
+    {
+        var useful = RuleSides.HasCounterparts(rule.BoneA);
+        if (!useful) ImGui.BeginDisabled();
+        if (ImGui.Checkbox("Blanket: both sides, every skeleton", ref rule.Blanket)) Changed();
+        if (!useful) ImGui.EndDisabled();
+        ImGui.SameLine();
+        Help("Covers Bone A's body part on both sides of the body, and on whichever bone each " +
+             "character's skeleton has for it, such as an IVCS body's breast bones, from this one rule. " +
+             "Set it up on one side; the other side gets the same offset, radius and look, mirrored. " +
+             "A surface anchor stays on the side it was picked on. Bones in the middle of the body " +
+             "have no other side, so it does nothing for them.");
+
+        if (rule.Blanket && useful)
+            ImGui.TextDisabled($"Covers: {string.Join(", ", RuleSides.BonesFor(rule.BoneA))}");
+    }
+
+    private const string BodyTypeNames = "Any\0Masculine only\0Feminine only\0";
+
+    private void DrawBodyType(CensorRule rule)
+    {
+        var bt = (int)rule.BodyType;
+        if (ImGui.Combo("Body type", ref bt, BodyTypeNames))
+        {
+            rule.BodyType = (GenderFilter)bt;
+            Changed();
+        }
+
+        ImGui.SameLine();
+        Help("Draw this region only on masculine or only on feminine bodies, the body type chosen in " +
+             "character creation, for every race. Characters whose body type can't be read get it anyway.");
+    }
+
     private void DrawPlacement(CensorRule rule)
     {
         if (ImGui.InputText("Bone A", ref rule.BoneA, 64)) Changed();
         ImGui.SameLine();
-        Help("The skeleton bone the region follows, such as j_mune_l. Lab > Bones lists your target's " +
-             "bones; click one there to copy its name.");
+        Help("The skeleton bone the region follows, such as j_mune_l (_l is the character's own left). " +
+             "Open bone picker shows where each bone is; Lab > Bones lists them by name.");
         if (ImGui.InputText("Bone B (optional)", ref rule.BoneB, 64)) Changed();
         ImGui.SameLine();
         Help("With a second bone, the region stretches from Bone A to it as a capsule, like a thigh " +
              "between hip and knee. Ignored while the rule has a surface anchor.");
+
+        DrawBlanket(rule);
+
+        if (ImGui.Button("Open bone picker")) picker.IsOpen = true;
+        Tip("Opens a window with your target's skeleton (or yours, with no player targeted) as a figure " +
+            "you can turn, with this rule's region on it. Click a bone for Bone A, right-click one for Bone B.");
 
         if (Advanced)
         {
@@ -402,6 +442,8 @@ internal sealed partial class ConfigWindow
              "they have (see Only if they have). With " +
              "mesh cover on, bare skin prefers ones meant for the exposed part and cloth ones meant for it " +
              "covered. Any = no preference.");
+
+        DrawBodyType(rule);
 
         var only = (int)rule.OnlyIf;
         if (ImGui.Combo("Only if they have", ref only, GenitalFilterNames))

@@ -439,6 +439,7 @@ internal static class ControlCodes
                     mine.Enabled = r.Enabled;
                     mine.Part = r.Part;
                     mine.OnlyIf = r.OnlyIf;
+                    mine.BodyType = r.BodyType;
                     mine.MinSkinPercent = Math.Clamp(r.MinSkinPercent, 0, 100);
                     foreach (var (race, offset) in r.Overrides) mine.Overrides.TryAdd(race, offset);
                 }

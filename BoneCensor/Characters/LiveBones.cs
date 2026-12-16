@@ -9,6 +9,9 @@ using CSGameObject = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
 
 namespace BoneCensor;
 
+/// A bone with the bone it hangs off; see LiveBones.ReadTree.
+internal readonly record struct BoneNode(string Name, BoneXf Xf, string? Parent, int Partial);
+
 /// One character's live bones, in world space, read when asked for.
 ///
 /// Reading every bone of every character each frame and filling a
@@ -198,6 +201,35 @@ internal sealed unsafe class LiveBones : IReadOnlyDictionary<string, BoneXf>
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
+    /// Every bone, as the enumerator gives them, with the nearest named bone
+    /// it hangs off (null for a root) and which skeleton it comes from: 0 the
+    /// body, then face, hair, tail and the like. For the skeleton view.
+    public void ReadTree(List<BoneNode> into)
+    {
+        into.Clear();
+        for (var p = 0; p < partials; p++)
+        {
+            var n = names[p];
+            if (n == null) continue;
+            for (var i = 0; i < n.List.Length; i++)
+            {
+                var name = n.List[i];
+                if (string.IsNullOrEmpty(name) || n.IndexOf(name) != i) continue;
+
+                var earlier = false;
+                for (var q = 0; q < p && !earlier; q++)
+                    earlier = names[q]?.IndexOf(name) >= 0;
+                if (earlier) continue;
+
+                // Havok stores parents before children; the guard keeps a
+                // bad index from looping.
+                var up = n.Parents[i];
+                while (up >= 0 && up < i && string.IsNullOrEmpty(n.List[up])) up = n.Parents[up];
+                into.Add(new BoneNode(name, At(p, i), up >= 0 && up < i ? n.List[up] : null, p));
+            }
+        }
+    }
+
     public int Count
     {
         get
@@ -231,6 +263,7 @@ internal sealed unsafe class LiveBones : IReadOnlyDictionary<string, BoneXf>
         private nint bones;
         private nint firstName, lastName;
         public string?[] List = Array.Empty<string?>();
+        public short[] Parents = Array.Empty<short>();
         public int Named;
         private readonly Dictionary<string, int> index = new(StringComparer.Ordinal);
 
@@ -265,6 +298,9 @@ internal sealed unsafe class LiveBones : IReadOnlyDictionary<string, BoneXf>
         {
             var count = hk->Bones.Length;
             List = new string?[count];
+            Parents = new short[count];
+            var parents = hk->ParentIndices.Length >= count ? hk->ParentIndices.Data : null;
+            for (var i = 0; i < count; i++) Parents[i] = parents != null ? parents[i] : (short)-1;
             index.Clear();
             Named = 0;
             for (var i = 0; i < count; i++)

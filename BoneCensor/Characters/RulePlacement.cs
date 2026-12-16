@@ -26,8 +26,10 @@ internal static class RulePlacement
     public static float RadiusScale(CensorRule rule, in BoneXf bone, float bust)
         => (rule.ScaleWithBone ? Math.Clamp(bone.Largest, 0.05f, 8f) : 1f) * bust;
 
+    /// Whether Offset.X flips on this bone: MirrorRight on a right bone, or
+    /// a blanket rule's copy on the side opposite its offset's.
     public static bool Mirrors(CensorRule rule, string bone)
-        => rule.MirrorRight && bone.EndsWith("_r", StringComparison.Ordinal);
+        => (rule.MirrorRight && bone.EndsWith("_r", StringComparison.Ordinal)) != rule.FlipX;
 
     public readonly record struct Resolved(bool Enabled, OffsetSpace Space, Vector3 Offset, float Radius,
                                            bool FromPlayer);

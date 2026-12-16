@@ -45,6 +45,7 @@ public sealed class Plugin : IDalamudPlugin
         themeFonts = MakeFonts(pi);
         window = new ConfigWindow(cfg, occlusion, meshCover, autoFit, genitals, painter, cost, renderer, live, themeFonts);
         windows.AddWindow(window);
+        windows.AddWindow(window.Picker);
         status = new StatusEntry(cfg, renderer, cost, OpenUi);
         menu   = new PlayerMenu(cfg, OpenUi);
 

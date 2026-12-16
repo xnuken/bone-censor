@@ -128,8 +128,12 @@ public readonly struct CharacterTraits
             ((CharacterBase*)draw)->GetModelType() == CharacterBase.ModelType.Human
                 ? ((Human*)draw)->Customize.Data
                 : character->DrawData.CustomizeData.Data;
-        return c.Length > 0x17 ? new CharacterTraits(c) : default;
+        return FromCustomize(c);
     }
+
+    /// From the customize bytes; invalid when there are too few.
+    internal static CharacterTraits FromCustomize(ReadOnlySpan<byte> c)
+        => c.Length > 0x17 ? new CharacterTraits(c) : default;
 
     public bool Passes(Configuration cfg)
     {

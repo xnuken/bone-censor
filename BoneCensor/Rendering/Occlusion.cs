@@ -104,7 +104,8 @@ internal sealed unsafe class Occlusion
 
         foreach (var k in new List<(ulong, Guid)>(state.Keys))
         {
-            if (live.Contains(k.Item1) && rules.Contains(k.Item2)) continue;
+            // A blanket rule's copies keep state under Ids of their own.
+            if (live.Contains(k.Item1) && rules.Contains(RuleSides.SourceOf(k.Item2))) continue;
             state.Remove(k);
             reasons.Remove(k);
         }

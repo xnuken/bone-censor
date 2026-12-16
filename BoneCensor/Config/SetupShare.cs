@@ -167,6 +167,7 @@ internal static class SetupShare
                     if (mine.Overrides.TryAdd(race, offset)) overrides++;
                 if (mine.Part == RulePart.Any) mine.Part = r.Part;
                 if (mine.OnlyIf == GenitalFilter.Any) mine.OnlyIf = r.OnlyIf;
+                if (mine.BodyType == GenderFilter.Any) mine.BodyType = r.BodyType;
                 if (mine.MinSkinPercent == 0) mine.MinSkinPercent = Math.Clamp(r.MinSkinPercent, 0, 100);
                 continue;
             }

@@ -425,6 +425,31 @@ public class CensorRule
     /// are defined as separate rules.
     public bool MirrorRight = false;
 
+    /// Covers this body part on both sides and on whichever bones each
+    /// skeleton has for it, from Bone A's side and offset. See RuleSides.
+    public bool Blanket = false;
+
+    /// Draw this region only on this body type. Any = everyone.
+    public GenderFilter BodyType = GenderFilter.Any;
+
+    // ---- a blanket rule's copies only (RuleSides); never saved ----
+
+    /// Offset.X is flipped: the copy is on the side opposite the one the
+    /// offset was written for.
+    internal bool FlipX;
+
+    /// Bones that, when the skeleton has one, stand in for this copy's.
+    internal string[]? Before;
+
+    /// A shallow copy: lists and overrides are shared, for reading only.
+    internal CensorRule Copy() => (CensorRule)MemberwiseClone();
+
+    /// Whether this rule is for this character's body type; an unknown
+    /// one passes.
+    public bool ForBodyType(in CharacterTraits t)
+        => BodyType == GenderFilter.Any || !t.Valid ||
+           (BodyType == GenderFilter.FeminineOnly ? t.Gender == 1 : t.Gender == 0);
+
     /// Fitted to each character's model automatically while
     /// Configuration.AutoFitEveryone is on. Bone A only, so not on capsules;
     /// a player override still wins.
