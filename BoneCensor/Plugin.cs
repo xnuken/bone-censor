@@ -26,6 +26,7 @@ public sealed class Plugin : IDalamudPlugin
     public Plugin(IDalamudPluginInterface pi)
     {
         pi.Create<Svc>();
+        Tracy.Start(pi.AssemblyLocation.Directory!.FullName);
         StickerPaths.Root = pi.ConfigDirectory.FullName;
 
         cfg = pi.GetPluginConfig() as Configuration ?? Configuration.Default();
@@ -197,5 +198,6 @@ public sealed class Plugin : IDalamudPlugin
         live.Dispose();
         painter.Dispose();
         cfg.Save();
+        Tracy.Stop();
     }
 }

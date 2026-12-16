@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Linq;
 using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
@@ -135,8 +136,21 @@ internal sealed partial class EffectPainter : IDisposable
 
     private static readonly CensorEffect Fallback = new();
 
+    // A Tracy zone per kind of layer, inside "painting effects".
+    private static readonly nint[] LayerZones = MakeLayerZones();
+    private static readonly nint TextWallZone = Tracy.Location("layer: text wall");
+
+    private static nint[] MakeLayerZones()
+    {
+        var kinds = Enum.GetValues<EffectKind>();
+        var zones = new nint[kinds.Max(k => (int)k) + 1];
+        foreach (var k in kinds) zones[(int)k] = Tracy.Location($"layer: {k.ToString().ToLowerInvariant()}");
+        return zones;
+    }
+
     private void PaintOne(ImDrawListPtr dl, List<Blob> regionBlobs, in PaintTarget region, CensorEffect e)
     {
+        using var zone = Tracy.Scope(e.Kind == EffectKind.Text && e.Wall ? TextWallZone : LayerZones[(int)e.Kind]);
         cost.Layers++;
         var blobs = BlobsFor(regionBlobs, e);
         var size = Math.Clamp(e.Size, 0.1f, 4f);

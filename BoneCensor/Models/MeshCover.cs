@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Threading;
 using System.Threading.Tasks;
 using Dalamud.Game.ClientState.Objects.Types;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
@@ -92,10 +93,65 @@ internal sealed unsafe class MeshCover
 
     private sealed class RegionState
     {
-        public long Shape;
-        public long BuildingShape;
+        /// What the cover was last built, or is being built, for.
+        public bool Asked;
+        public Vector3 Centre, Normal;
+        public float Radius;
+        public int Settings;
+
         public Task<RegionCover>? Build;
         public RegionCover? Cover;
+    }
+
+    // Rebuilding a cover reads every vertex near the region and allocates
+    // ~16 MB; it takes ~0.4 s. Keyed on the exact bind-space shape, idle
+    // sway rebuilt every region continuously: 1,800 builds and 30 GB in
+    // 30 s, on 56 pool threads (2026-12-16). So a cover is rebuilt only once
+    // the region has really moved, and only a few at a time.
+    //
+    // A cover holds the mesh out to MeshSelectScale x the radius, so the
+    // region can drift by the margin past 1x before part of it is outside
+    // what was selected; it's rebuilt at 90% of that. Regions placed off the
+    // body frame drift against their bone as it animates: at 10% of the
+    // radius, 0.18 was typical, and 484 of 761 rebuilds were moves.
+    private const float RebuildMoveMinShare = 0.10f; // of the radius, at the least
+    private const float RebuildMoveMin = 0.005f;     // metres
+    private const float RebuildGrow = 0.10f;         // radius change, as a share
+    private static readonly float RebuildTurnCos = MathF.Cos(30f * MathF.PI / 180f);
+    private static float moveShare = 0.27f;           // set from MeshSelectScale each frame
+    private static readonly int MaxBuildsRunning = Math.Clamp(Environment.ProcessorCount / 4, 1, 4);
+    private static int buildsRunning;
+
+    /// Why covers were rebuilt, as running totals for Tracy: first build,
+    /// settings, moved, resized, turned.
+    public static readonly long[] RebuildReasons = new long[5];
+    public static readonly string[] RebuildReasonPlots =
+        ["rebuild: first", "rebuild: settings", "rebuild: moved", "rebuild: resized", "rebuild: turned"];
+
+    /// How far the last rebuild for "moved" went, as a share of the radius.
+    public static float LastMoveShare;
+
+    private static bool NeedsRebuild(RegionState r, Vector3 centre, Vector3 normal, float radius, int settings)
+    {
+        if (!r.Asked) return Count(0);
+        if (r.Settings != settings) return Count(1);
+        var moved = Vector3.Distance(centre, r.Centre);
+        if (moved > MathF.Max(r.Radius * moveShare, RebuildMoveMin))
+        {
+            LastMoveShare = moved / MathF.Max(r.Radius, 1e-4f);
+            return Count(2);
+        }
+
+        if (MathF.Abs(radius - r.Radius) > r.Radius * RebuildGrow) return Count(3);
+        var turned = normal.LengthSquared() > 1e-8f && r.Normal.LengthSquared() > 1e-8f &&
+                     Vector3.Dot(normal, r.Normal) < RebuildTurnCos;
+        return turned && Count(4);
+    }
+
+    private static bool Count(int reason)
+    {
+        RebuildReasons[reason]++;
+        return true;
     }
 
     /// A surface anchor resolved on one character: the triangle holding the
@@ -178,7 +234,7 @@ internal sealed unsafe class MeshCover
         {
             var infos = ModelInfos(cb);
             var bind = a.Bind;
-            a.Load = Task.Run(() => LoadModels(infos, bind));
+            a.Load = Jobs.Run(Jobs.Kind.ModelLoad, () => LoadModels(infos, bind));
         }
 
         a.LastFrame = frame;
@@ -202,14 +258,15 @@ internal sealed unsafe class MeshCover
         if (!a.Bind.TryGetValue(rule.BoneA, out var bindA)) return null;
 
         if (!a.Regions.TryGetValue(rule.Id, out var r))
-            a.Regions[rule.Id] = r = new RegionState { Shape = long.MinValue };
+            a.Regions[rule.Id] = r = new RegionState();
 
         if (r.Build is { IsCompleted: true } done)
         {
+            // A failed build isn't retried until the region moves or a
+            // setting changes: retrying every frame was the storm above.
             if (done.IsCompletedSuccessfully)
             {
                 r.Cover = done.Result;
-                r.Shape = r.BuildingShape;
             }
             else
             {
@@ -228,16 +285,33 @@ internal sealed unsafe class MeshCover
         if (normalBind.LengthSquared() > 1e-8f) normalBind = Vector3.Normalize(normalBind);
 
         var tolerance = Math.Max(cfg.ClothedSkinTolerance, 0);
-        var shape = HashCode.Combine(Quantise(centreBind), Quantise(normalBind * 0.1f), (int)(radiusBind * 1000f),
-                                     (int)(cfg.MeshSelectScale * 100f), tolerance);
+        var withNear = cfg.MeshCoverShowArms;
+        var settings = HashCode.Combine((int)(cfg.MeshSelectScale * 100f), tolerance, withNear);
+        moveShare = MathF.Max((MathF.Max(cfg.MeshSelectScale, 0.5f) - 1f) * 0.9f, RebuildMoveMinShare);
 
-        if (shape != r.Shape && r.Build == null)
+        if (r.Build == null && Volatile.Read(ref buildsRunning) < MaxBuildsRunning &&
+            NeedsRebuild(r, centreBind, normalBind, radiusBind, settings))
         {
             var models = a.Models;
             var bind = a.Bind;
             var sel = radiusBind * MathF.Max(cfg.MeshSelectScale, 0.5f);
-            r.BuildingShape = shape;
-            r.Build = Task.Run(() => Build(models, bind, centreBind, normalBind, radiusBind, sel, tolerance));
+            r.Asked = true;
+            r.Centre = centreBind;
+            r.Normal = normalBind;
+            r.Radius = radiusBind;
+            r.Settings = settings;
+            Interlocked.Increment(ref buildsRunning);
+            r.Build = Jobs.Run(Jobs.Kind.CoverBuild, () =>
+            {
+                try
+                {
+                    return Build(models, bind, centreBind, normalBind, radiusBind, sel, tolerance, withNear);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref buildsRunning);
+                }
+            });
         }
 
         return r.Cover;
@@ -298,7 +372,7 @@ internal sealed unsafe class MeshCover
                 Uv = anchor.Uv, Shader = anchor.Shader, Slot = anchor.Slot, BindHint = anchor.BindHint,
             };
             st.BuildingKey = key;
-            st.Build = Task.Run(() => ResolveAnchor(models, bind, copy));
+            st.Build = Jobs.Run(Jobs.Kind.AnchorResolve, () => ResolveAnchor(models, bind, copy));
         }
 
         // Only a fit for the current anchor counts; a stale one would sit on
@@ -714,8 +788,15 @@ internal sealed unsafe class MeshCover
     private static SurfaceProbe.Kind ProbeKind(Kind k)
         => k switch { Kind.Skin => SurfaceProbe.Kind.Skin, Kind.Cloth => SurfaceProbe.Kind.Cloth, _ => SurfaceProbe.Kind.Unknown };
 
+    private static readonly nint ProbeZone = Tracy.Location("build: surface rays");
+    private static readonly nint SkinZone = Tracy.Location("build: skin points");
+    private static readonly nint NearZone = Tracy.Location("build: near triangles");
+
+    /// `withNear`: also the triangles near the region, which only the arms
+    /// pass uses (MeshCoverShowArms). Without them the arms pass shows no
+    /// arm over this region, which is the safe way round.
     private static RegionCover Build(Loaded loaded, Dictionary<string, BoneXf> bind, Vector3 centre, Vector3 normal,
-                                     float radius, float sel, int skinTolerance)
+                                     float radius, float sel, int skinTolerance, bool withNear)
     {
         var cover = new RegionCover();
         var sel2 = sel * sel;
@@ -726,87 +807,108 @@ internal sealed unsafe class MeshCover
         var skinBone = new List<string>(512);
 
         // ---- what is on the surface: rays against visible triangles -------
-        var tris = new List<SurfaceProbe.Tri>(2048);
-        var reach = sel + 0.15f;
-        var reach2 = reach * reach;
-
-        foreach (var (info, geo) in loaded.Models)
+        // The build's steps as Tracy zones, one open at a time; the finally
+        // ends whichever is open however the build ends. Ending an inactive
+        // zone does nothing.
+        var zone = Tracy.Begin(ProbeZone);
+        try
         {
-            if (!geo.HasVertices) continue;
-            if (geo.Triangles.Length == 0) { visibilityKnown = false; continue; }
+            var tris = new List<SurfaceProbe.Tri>(2048);
+            var reach = sel + 0.15f;
+            var reach2 = reach * reach;
 
-            for (var t = 0; t < geo.TriangleMaterial.Length; t++)
+            foreach (var (info, geo) in loaded.Models)
             {
-                if ((geo.TriangleAttributes[t] & ~info.EnabledAttributes) != 0) continue;   // part hidden
+                if (!geo.HasVertices) continue;
+                if (geo.Triangles.Length == 0) { visibilityKnown = false; continue; }
 
-                var kind = Classify(info, geo.TriangleMaterial[t]);
-                if (kind == Kind.Ignore) continue;                                         // see-through
-
-                var pa = geo.Positions[geo.Triangles[t * 3]];
-                var pb = geo.Positions[geo.Triangles[t * 3 + 1]];
-                var pc = geo.Positions[geo.Triangles[t * 3 + 2]];
-                if (Vector3.DistanceSquared(pa, centre) > reach2 &&
-                    Vector3.DistanceSquared(pb, centre) > reach2 &&
-                    Vector3.DistanceSquared(pc, centre) > reach2) continue;
-
-                tris.Add(new SurfaceProbe.Tri(pa, pb, pc, ProbeKind(kind)));
-            }
-        }
-
-        cover.Rays = SurfaceProbe.Cast(tris, centre, normal, radius);
-
-        foreach (var (info, geo) in loaded.Models)
-        {
-            if (!geo.HasVertices) continue;
-            decoded++;
-
-            var attrs = geo.VertexAttributes;
-            if (attrs == null) visibilityKnown = false;
-
-            foreach (var range in geo.Meshes)
-            {
-                var kind = Classify(info, range.Material);
-                if (kind == Kind.Ignore) continue;
-
-                var end = range.Start + range.Count;
-                for (var v = range.Start; v < end; v++)
+                for (var t = 0; t < geo.TriangleMaterial.Length; t++)
                 {
-                    var p = geo.Positions[v];
-                    if (Vector3.DistanceSquared(p, centre) > sel2) continue;
-                    if (attrs != null && !Visible(attrs[v], info.EnabledAttributes)) continue;
+                    if ((geo.TriangleAttributes[t] & ~info.EnabledAttributes) != 0) continue;   // part hidden
 
-                    if (kind != Kind.Skin) continue;
+                    var kind = Classify(info, geo.TriangleMaterial[t]);
+                    if (kind == Kind.Ignore) continue;                                         // see-through
 
-                    var db = geo.DominantBone[v];
-                    if (db < 0) continue;
-                    skinPos.Add(p);
-                    skinBone.Add(geo.BoneNames[db]);
+                    var pa = geo.Positions[geo.Triangles[t * 3]];
+                    var pb = geo.Positions[geo.Triangles[t * 3 + 1]];
+                    var pc = geo.Positions[geo.Triangles[t * 3 + 2]];
+                    if (Vector3.DistanceSquared(pa, centre) > reach2 &&
+                        Vector3.DistanceSquared(pb, centre) > reach2 &&
+                        Vector3.DistanceSquared(pc, centre) > reach2) continue;
+
+                    tris.Add(new SurfaceProbe.Tri(pa, pb, pc, ProbeKind(kind)));
                 }
             }
+
+            cover.Rays = SurfaceProbe.Cast(tris, centre, normal, radius);
+            Tracy.End(zone);
+            zone = Tracy.Begin(SkinZone);
+
+            foreach (var (info, geo) in loaded.Models)
+            {
+                if (!geo.HasVertices) continue;
+                decoded++;
+
+                var attrs = geo.VertexAttributes;
+                if (attrs == null) visibilityKnown = false;
+
+                foreach (var range in geo.Meshes)
+                {
+                    var kind = Classify(info, range.Material);
+                    if (kind == Kind.Ignore) continue;
+
+                    var end = range.Start + range.Count;
+                    for (var v = range.Start; v < end; v++)
+                    {
+                        var p = geo.Positions[v];
+                        if (Vector3.DistanceSquared(p, centre) > sel2) continue;
+                        if (attrs != null && !Visible(attrs[v], info.EnabledAttributes)) continue;
+
+                        if (kind != Kind.Skin) continue;
+
+                        var db = geo.DominantBone[v];
+                        if (db < 0) continue;
+                        skinPos.Add(p);
+                        skinBone.Add(geo.BoneNames[db]);
+                    }
+                }
+            }
+
+            // The rays are only trusted when every body piece decoded with known
+            // visibility; otherwise the region is neither clothed nor measured,
+            // and censors. See SurfaceProbe.Clothed for the rest.
+            var r = cover.Rays;
+            var trusted = !loaded.BodySlotFailed && visibilityKnown && decoded > 0;
+            var clothed = trusted && SurfaceProbe.Clothed(r, skinTolerance);
+            cover.SkinPercent = trusted ? SurfaceProbe.SkinPercent(r) : -1;
+
+            cover.Exposure = clothed ? Exposure.Clothed
+                           : r.Skin > 0 || skinPos.Count > 0 ? Exposure.Exposed
+                           : Exposure.Unknown;
+
+            PickSupportPoints(skinPos, skinBone, bind, cover);
+            Tracy.End(zone);
+            zone = default;
+            if (withNear)
+            {
+                zone = Tracy.Begin(NearZone);
+                cover.Near = NearTriangles(loaded, bind, centre, sel + NearReach);
+                Tracy.End(zone);
+                zone = default;
+            }
+
+            cover.Note = $"{cover.Exposure.ToString().ToLowerInvariant()}" +
+                         (cover.SkinPercent >= 0 ? $", {cover.SkinPercent}% skin" : string.Empty) +
+                         $": rays skin {r.Skin}, cloth {r.Cloth}, other {r.Unknown}, miss {r.Miss} of {r.Total}" +
+                         (visibilityKnown ? string.Empty : ", visibility unknown") +
+                         (loaded.BodySlotFailed ? ", body slot undecoded" : string.Empty) +
+                         $" - {cover.Local.Length} cover points";
+            return cover;
         }
-
-        // The rays are only trusted when every body piece decoded with known
-        // visibility; otherwise the region is neither clothed nor measured,
-        // and censors. See SurfaceProbe.Clothed for the rest.
-        var r = cover.Rays;
-        var trusted = !loaded.BodySlotFailed && visibilityKnown && decoded > 0;
-        var clothed = trusted && SurfaceProbe.Clothed(r, skinTolerance);
-        cover.SkinPercent = trusted ? SurfaceProbe.SkinPercent(r) : -1;
-
-        cover.Exposure = clothed ? Exposure.Clothed
-                       : r.Skin > 0 || skinPos.Count > 0 ? Exposure.Exposed
-                       : Exposure.Unknown;
-
-        PickSupportPoints(skinPos, skinBone, bind, cover);
-        cover.Near = NearTriangles(loaded, bind, centre, sel + NearReach);
-
-        cover.Note = $"{cover.Exposure.ToString().ToLowerInvariant()}" +
-                     (cover.SkinPercent >= 0 ? $", {cover.SkinPercent}% skin" : string.Empty) +
-                     $": rays skin {r.Skin}, cloth {r.Cloth}, other {r.Unknown}, miss {r.Miss} of {r.Total}" +
-                     (visibilityKnown ? string.Empty : ", visibility unknown") +
-                     (loaded.BodySlotFailed ? ", body slot undecoded" : string.Empty) +
-                     $" - {cover.Local.Length} cover points";
-        return cover;
+        finally
+        {
+            Tracy.End(zone);
+        }
     }
 
     /// How far beyond a region's skin (metres) what's drawn still counts as

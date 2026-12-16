@@ -87,6 +87,8 @@ internal sealed class CensorRenderer
         var me = Svc.Objects.LocalPlayer;
         if (me == null) return;
 
+        cost.Enter(FrameCost.Stage.Setup);
+
         // Only look up "Name@World" when someone has a player override.
         var anyPlayerOverrides = false;
         var anyAnchors = false;
@@ -116,12 +118,23 @@ internal sealed class CensorRenderer
         // Otherwise a character right by the camera could get the whole-body
         // cover and blur most of the screen. Nearest the camera, not you:
         // the camera can sit well back from you, by other characters.
+        cost.Enter(FrameCost.Stage.FindTargets);
         targets.Clear();
         foreach (var obj in Svc.Objects)
         {
             if (obj is not ICharacter chr) continue;
             if (chr.ObjectKind is not (ObjectKind.Pc or ObjectKind.BattleNpc
                                        or ObjectKind.EventNpc or ObjectKind.Cutscene)) continue;
+
+            // Wholly out of view: nothing of theirs can show, so their
+            // skeleton isn't read. Occlusion reveals instantly when they're
+            // back, so a stale verdict can't leave them uncovered.
+            if (!Projection.CharacterMayShow(chr.Position, chr.HitboxRadius))
+            {
+                cost.OffScreen++;
+                continue;
+            }
+
             // A cutscene or group pose copy of a player counts as that player.
             var player = cfg.PlayersOnly || anyPlayerOverrides ? copies.PlayerFor(chr) : null;
             if (cfg.PlayersOnly && player == null) continue;
@@ -141,6 +154,7 @@ internal sealed class CensorRenderer
         }
 
         targets.Sort((x, y) => x.Depth.CompareTo(y.Depth));
+        cost.Leave();
 
         bonesUsed = 0;
         painted.Clear();
@@ -149,6 +163,7 @@ internal sealed class CensorRenderer
 
         foreach (var (chr, player, traits, _) in targets)
         {
+            cost.NextCharacter(Tracy.Connected ? chr.Name.TextValue : null);
             var who = anyPlayerOverrides ? NameCache.Key(player ?? chr) : null;
 
             if (budget <= 0)
@@ -161,9 +176,11 @@ internal sealed class CensorRenderer
                 continue;
             }
 
+            cost.Enter(FrameCost.Stage.Skeleton);
             var bones = Bones();
             if (!SkeletonReader.TryGetBones(chr.Address, bones))
             {
+                cost.Leave();
                 if (cfg.FailSafeFullBody && CoverFor(traits, who) is { } safeLook) DrawFallback(dl, chr, safeLook);
                 continue;
             }
@@ -171,7 +188,9 @@ internal sealed class CensorRenderer
             cost.Characters++;
             var yawFwd = new Vector3(MathF.Sin(chr.Rotation), 0f, MathF.Cos(chr.Rotation));
             var frame  = BodyFrame.Build(bones, yawFwd);
+            cost.Enter(FrameCost.Stage.MeshActor);
             var actor  = useMesh ? meshCover.Actor(chr) : null;
+            cost.Leave();
             cutShort = false;
             if (cfg.MeshCoverShowArms && actor != null) armOwners.Add((actor, chr.GameObjectId, bones));
 
@@ -185,6 +204,7 @@ internal sealed class CensorRenderer
                     break;
                 }
 
+                cost.Enter(FrameCost.Stage.Placement);
                 if (!bones.TryGetValue(rule.BoneA, out var a)) continue;
                 if (rule.OnlyIf != GenitalFilter.Any &&
                     !Genitals.Matches(rule.OnlyIf, genitals.For(chr, traits))) continue;
@@ -210,10 +230,12 @@ internal sealed class CensorRenderer
 
                 // A surface anchor, once found on this body, replaces the bone
                 // placement; until then the bone placement is the fallback.
+                cost.Enter(FrameCost.Stage.MeshCover);
                 var anchorPos = default(Vector3);
                 var anchorNrm = default(Vector3);
                 var anchored = rule.Anchor != null &&
                                meshCover.TryAnchor(actor, rule, bones, out anchorPos, out anchorNrm);
+                cost.Enter(FrameCost.Stage.Placement);
                 if (anchored)
                 {
                     pa = anchorPos;
@@ -231,11 +253,13 @@ internal sealed class CensorRenderer
 
                 // What's actually under the region. A capsule is treated as
                 // one sphere around its whole length.
+                cost.Enter(FrameCost.Stage.MeshCover);
                 var regionCentre = pb is { } e ? (pa + e) * 0.5f : pa;
                 var regionRadius = pb is { } e2 ? Vector3.Distance(pa, e2) * 0.5f + radius : radius;
                 var cover = useCover && actor != null
                     ? meshCover.Region(actor, rule, regionCentre, regionRadius, nrm, a)
                     : null;
+                cost.Enter(FrameCost.Stage.Occlusion);
 
                 // Too little skin showing for this rule. While that's unknown
                 // or still being measured, it's drawn.
@@ -245,11 +269,13 @@ internal sealed class CensorRenderer
 
                 var visible = !clothed && occlusion.ShouldDraw(    // occlusion hook 2
                     chr.GameObjectId, rule.Id, pa, nrm, radius);
+                cost.Leave();
 
                 var coverPx = 0f;
                 var coverAt = default(Vector2);
                 if (visible)
                 {
+                    cost.Enter(FrameCost.Stage.Project);
                     // Every screen piece of the region first, then the stack
                     // once over all of them, so text and stickers appear once.
                     blobs.Clear();
@@ -270,7 +296,9 @@ internal sealed class CensorRenderer
                     }
 
                     ReportHuge(chr, rule, drewMesh, pa, radius, pb != null);
+                    cost.Enter(FrameCost.Stage.Paint);
                     Paint(dl, chr, rule, frame, pa, traits, cover?.Exposure ?? Exposure.Unknown);
+                    cost.Leave();
 
                     if (cfg.MeshCoverShowArms && blobs.Count > 0)
                     {
@@ -281,6 +309,7 @@ internal sealed class CensorRenderer
 
                 if (cfg.DebugMarkers)
                 {
+                    cost.Enter(FrameCost.Stage.Markers);
                     DrawMarkers(dl, a.Pos, pa, frame);
 
                     if (coverPx > 0f)
@@ -305,14 +334,24 @@ internal sealed class CensorRenderer
                                            reason);
                         }
                     }
+
+                    cost.Leave();
                 }
             }
+
+            cost.Leave();
 
             // Some of this character's regions didn't fit under the cap.
             if (cutShort && cfg.CoverPastCap && CoverFor(traits, who) is { } cutLook) DrawCapCover(dl, chr, cutLook);
         }
 
-        if (cfg.MeshCoverShowArms) ShowArms(dl, useMesh);
+        cost.EndCharacters();
+        if (cfg.MeshCoverShowArms)
+        {
+            cost.Enter(FrameCost.Stage.Arms);
+            ShowArms(dl, useMesh);
+            cost.Leave();
+        }
     }
 
     private Dictionary<string, BoneXf> Bones()

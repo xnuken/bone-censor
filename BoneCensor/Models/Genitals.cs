@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Text;
 using System.Threading.Tasks;
@@ -128,7 +128,7 @@ internal sealed unsafe class Genitals
                 c.CheckedAt = now;
                 c.Models = models.Key;
                 c.Found = Genitalia.None;
-                c.Task = models.Paths.Count == 0 ? null : Task.Run(() => Read(models.Paths, models.Attributes));
+                c.Task = models.Paths.Count == 0 ? null : Jobs.Run(Jobs.Kind.GenitalsRead, () => Read(models.Paths, models.Attributes));
                 if (c.Task != null) running.Add(c.Task);
             }
             else if (models.Key == c.Models)

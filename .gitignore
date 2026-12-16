@@ -10,3 +10,5 @@ purify-examples/
 relay/target/
 relay/data/
 relay/docker-compose.override.yml
+# Tracy client, built locally by BoneCensor/Tracy/build-client.sh
+BoneCensor/Tracy/*.dll

@@ -414,6 +414,11 @@ internal sealed partial class ConfigWindow
              "quads are most of it. Smooth pixelation draws four quads per cell, and feathered blur " +
              "two to four passes. The settings window's previews aren't counted.");
 
+        if (Tracy.Running)
+            ImGui.TextDisabled(Tracy.Connected
+                                   ? "Tracy: profiler connected."
+                                   : "Tracy: running; connect the profiler to 127.0.0.1.");
+
         var s = cost.Last;
         if (s.Frames == 0)
         {
@@ -425,6 +430,7 @@ internal sealed partial class ConfigWindow
         {
             Row("CPU time per frame", $"{s.AvgMs:0.00} ms  (worst {s.MaxMs:0.00} ms)");
             Row("characters censored", $"{s.Characters:0.#}");
+            Row("skipped, out of view", $"{s.OffScreen:0.#}");
             Row("regions painted", $"{s.Regions:0.#}");
             Row("pieces (blobs)", $"{s.Blobs:0.#}");
             Row("effect layers", $"{s.Layers:0.#}");
@@ -432,6 +438,28 @@ internal sealed partial class ConfigWindow
             Row("pixelate quads", $"{s.PixelQuads:0}");
             Row("text draws", $"{s.TextDraws:0}");
             Row("covers past the region cap", $"{s.CapCovers:0.#}");
+            ImGui.EndTable();
+        }
+
+        // Where the CPU time goes, slowest first; stages under 0.01 ms are left out.
+        if (s.StageMs is { } stageMs && ImGui.BeginTable("##stages", 3, ImGuiTableFlags.SizingFixedFit))
+        {
+            var order = new int[stageMs.Length];
+            for (var i = 0; i < order.Length; i++) order[i] = i;
+            Array.Sort(order, (x, y) => stageMs[y].CompareTo(stageMs[x]));
+
+            foreach (var i in order)
+            {
+                if (stageMs[i] < 0.01) continue;
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted(FrameCost.StageNames[i]);
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted($"{stageMs[i]:0.00} ms");
+                ImGui.TableNextColumn();
+                ImGui.TextDisabled(s.AvgMs > 0 ? $"{stageMs[i] / s.AvgMs:P0}" : "");
+            }
+
             ImGui.EndTable();
         }
 

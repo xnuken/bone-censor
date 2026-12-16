@@ -32,6 +32,11 @@ Rules support per-race and per-player offsets, auto-fitting from the character's
   <ItemGroup>
     <EmbeddedResource Include="UI\Theme\tokens.json" LogicalName="BoneCensor.tokens.json" />
   </ItemGroup>
+  <!-- Tracy's client, for profiling: Debug builds only, and only once
+       Tracy/build-client.sh has made it. Release builds never carry it. -->
+  <ItemGroup Condition="'$(Configuration)' != 'Release' And Exists('Tracy\TracyClient.dll')">
+    <None Include="Tracy\TracyClient.dll" CopyToOutputDirectory="PreserveNewest" Link="TracyClient.dll" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
   </ItemGroup>

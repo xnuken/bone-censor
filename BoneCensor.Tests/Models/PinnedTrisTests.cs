@@ -5,6 +5,7 @@ using Xunit;
 
 namespace BoneCensor.Tests;
 
+[Collection("Projection")]
 public class PinnedTrisTests
 {
     private static BoneXf Xf(Vector3 pos, Quaternion rot) => new(pos, rot, Vector3.One, Vector3.One);

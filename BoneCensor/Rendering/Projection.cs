@@ -40,7 +40,11 @@ internal static unsafe class Projection
         viewProj = control->ViewProjectionMatrix;
         size = new Vector2(device->Width, device->Height);
         viewportPos = ImGuiHelpers.MainViewport.Pos;
+        MakeSides();
+    }
 
+    private static void MakeSides()
+    {
         // Row vectors: clip = (world, 1) * viewProj, so clip.x is the dot
         // with the first column, and so on (Gribb & Hartmann).
         var m = viewProj;
@@ -70,6 +74,17 @@ internal static unsafe class Projection
                 return false;
         return true;
     }
+
+    /// How far (metres) from a point 1.2 m above a character's feet any
+    /// part of them, or a region on them, can reach, before their hitbox
+    /// radius is added: past the tallest body with arms raised.
+    public const float CharacterReach = 2.5f;
+
+    /// False only when a character standing at `feet` is wholly out of
+    /// view, so nothing of theirs can be on screen. True when the camera
+    /// couldn't be read: then nothing is skipped.
+    public static bool CharacterMayShow(Vector3 feet, float hitboxRadius)
+        => !valid || InView(feet + new Vector3(0f, 1.2f, 0f), CharacterReach + MathF.Max(hitboxRadius, 0f));
 
     public static bool WorldToScreen(Vector3 world, out Vector2 screen, out float depth)
     {
@@ -110,6 +125,7 @@ internal static unsafe class Projection
         viewProj = vp;
         size = screenSize;
         viewportPos = Vector2.Zero;
+        MakeSides();
     }
 
     /// World-space ray under a screen position, starting near the camera.
