@@ -337,7 +337,7 @@ internal sealed unsafe class MeshCover
     /// Where the rule's surface anchor is on this character right now. False
     /// while it resolves, or when this body has no matching spot; the caller
     /// then places the rule from its bone.
-    public bool TryAnchor(object? actor, CensorRule rule, Dictionary<string, BoneXf> live,
+    public bool TryAnchor(object? actor, CensorRule rule, IReadOnlyDictionary<string, BoneXf> live,
                           out Vector3 pos, out Vector3 normal)
     {
         pos = normal = default;
@@ -486,7 +486,7 @@ internal sealed unsafe class MeshCover
     /// Bind-pose vertices moved by their dominant bone's live transform. NaN
     /// for vertices with no usable bone.
     private static Vector3[] PoseVertices(MdlGeometry geo, Dictionary<string, BoneXf> bind,
-                                          Dictionary<string, BoneXf> live)
+                                          IReadOnlyDictionary<string, BoneXf> live)
     {
         var have = new bool[geo.BoneNames.Length];
         var bx = new BoneXf[geo.BoneNames.Length];
@@ -540,7 +540,7 @@ internal sealed unsafe class MeshCover
     /// posed points land far from where the rule says the region is, which
     /// means the bind pose doesn't match this body; the caller then falls back
     /// to the sphere.
-    public static bool TryProject(RegionCover c, Dictionary<string, BoneXf> live, Vector3 expect,
+    public static bool TryProject(RegionCover c, IReadOnlyDictionary<string, BoneXf> live, Vector3 expect,
                                   float maxDeviation, float padMetres, List<Vector2> scratch,
                                   out Vector2 centre, out float radius)
     {
@@ -609,7 +609,7 @@ internal sealed unsafe class MeshCover
     /// Whether this character's arms can reach [lo, hi] on screen, from
     /// where six arm bones are; true when that can't be told. False while
     /// their models load, or when they have no arms.
-    public bool ArmsCanReach(object? actor, Dictionary<string, BoneXf> live, Vector2 lo, Vector2 hi)
+    public bool ArmsCanReach(object? actor, IReadOnlyDictionary<string, BoneXf> live, Vector2 lo, Vector2 hi)
     {
         if (actor is not ActorState a || a.Models?.Arms == null) return false;
 
@@ -621,7 +621,7 @@ internal sealed unsafe class MeshCover
     /// This character's arms and hands on screen, posed and projected once
     /// a frame. An arm reaching behind the camera just shows less. Empty
     /// while their models load.
-    public ScreenTris ArmsOnScreen(object? actor, Dictionary<string, BoneXf> live)
+    public ScreenTris ArmsOnScreen(object? actor, IReadOnlyDictionary<string, BoneXf> live)
     {
         if (actor is not ActorState a || a.Models?.Arms is not { } arms) return NoTris;
 
@@ -640,7 +640,7 @@ internal sealed unsafe class MeshCover
     /// always has its own skin near, so none means the models didn't
     /// decode), or some of it is at or behind the camera plane, where it
     /// could be in front of an arm anywhere.
-    public ScreenTris? NearOnScreen(RegionCover? cover, Dictionary<string, BoneXf> live)
+    public ScreenTris? NearOnScreen(RegionCover? cover, IReadOnlyDictionary<string, BoneXf> live)
     {
         if (cover?.Near is not { } near) return null;
         if (cover.NearFrame == frame) return cover.NearScreen;
@@ -659,7 +659,7 @@ internal sealed unsafe class MeshCover
 
     /// The screen box the arms can be in, from six bones, once a frame.
     /// Unknown when a bone is missing or doesn't project.
-    private void ArmReach(ActorState a, Dictionary<string, BoneXf> live)
+    private void ArmReach(ActorState a, IReadOnlyDictionary<string, BoneXf> live)
     {
         if (a.ReachFrame == frame) return;
         a.ReachFrame = frame;
@@ -696,7 +696,7 @@ internal sealed unsafe class MeshCover
     /// The triangles posed and on screen, skipping any with a corner whose
     /// bone is missing. A corner that doesn't project skips its triangle, or
     /// with `unbounded` fails the lot: then false.
-    private bool Project(PinnedTris tris, Dictionary<string, BoneXf> live, ScreenTris into, bool unbounded)
+    private bool Project(PinnedTris tris, IReadOnlyDictionary<string, BoneXf> live, ScreenTris into, bool unbounded)
     {
         into.Clear();
         if (cornerX.Length < tris.Local.Length)

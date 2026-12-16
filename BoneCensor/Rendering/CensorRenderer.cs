@@ -21,15 +21,15 @@ internal sealed class CensorRenderer
     private readonly List<Blob> blobs = new(16);
 
     // Each character's bones this frame, kept until the arm pass is done.
-    private readonly List<Dictionary<string, BoneXf>> bonePool = new();
+    private readonly List<LiveBones> bonePool = new();
     private int bonesUsed;
 
     // For the arm pass: every region painted, whose arms might be over it,
     // and the whole-body boxes, where nothing is known to show an arm.
     private readonly record struct Painted(ulong Owner, CensorRule Rule, RegionCover? Cover,
-                                           Dictionary<string, BoneXf> Bones, Vector2 Lo, Vector2 Hi);
+                                           LiveBones Bones, Vector2 Lo, Vector2 Hi);
     private readonly List<Painted> painted = new(64);
-    private readonly List<(object Actor, ulong Id, Dictionary<string, BoneXf> Bones)> armOwners = new(16);
+    private readonly List<(object Actor, ulong Id, LiveBones Bones)> armOwners = new(16);
     private readonly List<(Vector2 Lo, Vector2 Hi)> boxes = new(8);
     private readonly HashSet<ulong> targetIds = new();
     private readonly List<ScreenTris> armSets = new(8);
@@ -178,7 +178,7 @@ internal sealed class CensorRenderer
 
             cost.Enter(FrameCost.Stage.Skeleton);
             var bones = Bones();
-            if (!SkeletonReader.TryGetBones(chr.Address, bones))
+            if (!bones.Read(chr.Address))
             {
                 cost.Leave();
                 if (cfg.FailSafeFullBody && CoverFor(traits, who) is { } safeLook) DrawFallback(dl, chr, safeLook);
@@ -354,9 +354,9 @@ internal sealed class CensorRenderer
         }
     }
 
-    private Dictionary<string, BoneXf> Bones()
+    private LiveBones Bones()
     {
-        if (bonesUsed == bonePool.Count) bonePool.Add(new Dictionary<string, BoneXf>(256, StringComparer.Ordinal));
+        if (bonesUsed == bonePool.Count) bonePool.Add(new LiveBones());
         return bonePool[bonesUsed++];
     }
 
@@ -432,7 +432,7 @@ internal sealed class CensorRenderer
 
             if (meshCover.Actor(chr) is not { } actor) continue;
             var bones = Bones();
-            if (!SkeletonReader.TryGetBones(chr.Address, bones)) continue;
+            if (!bones.Read(chr.Address)) continue;
             armOwners.Add((actor, chr.GameObjectId, bones));
         }
     }

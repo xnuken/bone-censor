@@ -38,7 +38,7 @@ internal sealed class PinnedTris
 
     /// Every corner moved by its bone's live transform into `world`, which
     /// must hold Local.Length. NaN where the bone isn't in `live`.
-    public void Pose(Dictionary<string, BoneXf> live, Vector3[] world)
+    public void Pose(IReadOnlyDictionary<string, BoneXf> live, Vector3[] world)
     {
         Matrices(live, Matrix4x4.Identity);
         for (var v = 0; v < Local.Length; v++)
@@ -49,7 +49,7 @@ internal sealed class PinnedTris
     /// `depth` (Local.Length each). Depth is 0 where the bone isn't in
     /// `live` or the corner is at or behind the camera plane. Returns how
     /// many posed corners didn't project.
-    public int Project(Dictionary<string, BoneXf> live, float[] sx, float[] sy, float[] depth)
+    public int Project(IReadOnlyDictionary<string, BoneXf> live, float[] sx, float[] sy, float[] depth)
     {
         if (!Projection.Valid)
         {
@@ -168,7 +168,7 @@ internal sealed class PinnedTris
     }
 
     /// Each bone's live transform as a matrix (scale, rotate, move), then `then`.
-    private void Matrices(Dictionary<string, BoneXf> live, in Matrix4x4 then)
+    private void Matrices(IReadOnlyDictionary<string, BoneXf> live, in Matrix4x4 then)
     {
         if (boneMx.Length < BoneNames.Length)
         {

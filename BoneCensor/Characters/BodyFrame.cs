@@ -13,7 +13,7 @@ internal readonly struct BodyFrame
     private BodyFrame(Vector3 r, Vector3 u, Vector3 f, float unit)
         { Right = r; Up = u; Fwd = f; Unit = unit; Valid = true; }
 
-    private static bool Get(Dictionary<string, BoneXf> b, out Vector3 p, params string[] names)
+    private static bool Get(IReadOnlyDictionary<string, BoneXf> b, out Vector3 p, params ReadOnlySpan<string> names)
     {
         foreach (var n in names)
             if (b.TryGetValue(n, out var x)) { p = x.Pos; return true; }
@@ -22,7 +22,7 @@ internal readonly struct BodyFrame
 
     /// yawForward: the actor's facing from GameObject.Rotation, used only to
     /// disambiguate the sign of Fwd so presets can never end up on the back.
-    public static BodyFrame Build(Dictionary<string, BoneXf> b, Vector3 yawForward)
+    public static BodyFrame Build(IReadOnlyDictionary<string, BoneXf> b, Vector3 yawForward)
     {
         if (!Get(b, out var hip,  "j_kosi", "n_hara", "j_sebo_a")) return default;
         if (!Get(b, out var neck, "j_kubi", "j_sebo_c", "j_sebo_b")) return default;

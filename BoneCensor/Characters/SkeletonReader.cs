@@ -40,44 +40,15 @@ internal static unsafe class SkeletonReader
     {
         output.Clear();
         drawXf = default;
-        if (address == IntPtr.Zero) return false;
+        if (!Full.Read(address)) return false;
 
-        var go = (CSGameObject*)address;
-        var draw = go->DrawObject;
-        if (draw == null) return false;
-        if (draw->Object.GetObjectType() != ObjectType.CharacterBase) return false;
-
-        var cb = (CharacterBase*)draw;
-        var skel = cb->Skeleton;
-        if (skel == null || skel->PartialSkeletonCount == 0) return false;
-
-        var t = skel->Transform;
-
-        // Explicit copy: t.Rotation is FFXIVClientStructs' own Quaternion, which
-        // converts implicitly in BOTH directions and would make '*' ambiguous
-        // against System.Numerics.Quaternion (CS0034).
-        var drawRot = new Quaternion(t.Rotation.X, t.Rotation.Y, t.Rotation.Z, t.Rotation.W);
-
-        var m = Matrix4x4.CreateScale(t.Scale.X, t.Scale.Y, t.Scale.Z)
-              * Matrix4x4.CreateFromQuaternion(drawRot)
-              * Matrix4x4.CreateTranslation(t.Position.X, t.Position.Y, t.Position.Z);
-
-        drawXf = new DrawXf(new Vector3(t.Position.X, t.Position.Y, t.Position.Z), drawRot,
-                            new Vector3(t.Scale.X, t.Scale.Y, t.Scale.Z));
-
-        var ds = new Vector3(t.Scale.X, t.Scale.Y, t.Scale.Z);
-        var part = Scratch;
-
-        if (!ReadModelPose(skel->PartialSkeletons[0].GetHavokPose(0), m, drawRot, ds, part)) return false;
-        foreach (var (name, xf) in part) output[name] = xf;
-
-        // Face, hair and tail bones live in further partial skeletons.
-        for (var p = 1; p < skel->PartialSkeletonCount; p++)
-            if (ReadModelPose(skel->PartialSkeletons[p].GetHavokPose(0), m, drawRot, ds, part))
-                Merge(output, part);
-
+        drawXf = Full.Draw;
+        foreach (var (name, xf) in Full) output[name] = xf;
         return output.Count > 0;
     }
+
+    // For the dictionary reads above (config window, picking). Framework thread.
+    private static readonly LiveBones Full = new();
 
     /// The skeleton's reference (bind) pose in model space: where each bone
     /// sat when the meshes were skinned. Pos/Rot/Scale are model-space, and
@@ -140,39 +111,6 @@ internal static unsafe class SkeletonReader
         for (var i = 0; i < s.Length; i++)
             if (raw[i] != s[i] || s[i] > 0x7F) return false;
         return raw[s.Length] == 0;
-    }
-
-    private static bool ReadModelPose(hkaPose* pose, Matrix4x4 m, Quaternion drawRot, Vector3 ds,
-                                      List<(string Name, BoneXf Xf)> into)
-    {
-        into.Clear();
-        if (pose == null || pose->Skeleton == null) return false;
-
-        var hk = pose->Skeleton;
-        var count = hk->Bones.Length;
-        if (count == 0 || pose->ModelPose.Length < count || pose->ModelPose.Data == null)
-            return false;
-
-        for (var i = 0; i < count; i++)
-        {
-            // Reading a member of the by-value copy is fine; taking its address
-            // is not -- hence .Data[i] below rather than ModelPose[i].
-            var name = BoneName(hk, i, count);
-            if (string.IsNullOrEmpty(name)) continue;
-
-            var xf = &pose->ModelPose.Data[i];
-            var q  = *(Vector4*)&xf->Rotation;
-            var s  = *(Vector4*)&xf->Scale;
-            var tr = *(Vector4*)&xf->Translation;
-
-            into.Add((name, new BoneXf(
-                Vector3.Transform(new Vector3(tr.X, tr.Y, tr.Z), m),
-                Quaternion.Normalize(drawRot * new Quaternion(q.X, q.Y, q.Z, q.W)),
-                new Vector3(s.X * ds.X, s.Y * ds.Y, s.Z * ds.Z),
-                new Vector3(s.X, s.Y, s.Z))));
-        }
-
-        return into.Count > 0;
     }
 
     private static bool ReadReferencePose(hkaPose* pose, List<(string Name, BoneXf Xf)> into)
