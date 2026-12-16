@@ -43,6 +43,9 @@ internal sealed unsafe class LiveBones : IReadOnlyDictionary<string, BoneXf>
     private readonly Vector3[] alignFrom = new Vector3[MaxPartials];
     private readonly Vector3[] alignTo = new Vector3[MaxPartials];
 
+    // Per partial: its model pose is out of date for some bones (see Model).
+    private readonly bool[] stale = new bool[MaxPartials];
+
     private int partials;
     private Matrix4x4 m;
     private Quaternion drawRot;
@@ -50,11 +53,27 @@ internal sealed unsafe class LiveBones : IReadOnlyDictionary<string, BoneXf>
 
     public DrawXf Draw { get; private set; }
 
+    /// Bones read since Read() whose model pose was out of date and was
+    /// worked out from their local pose instead. For the target report.
+    public int Recomputed { get; private set; }
+
+    /// Whether any skeleton's model pose was out of date when read.
+    public bool AnyStale
+    {
+        get
+        {
+            for (var p = 0; p < partials; p++)
+                if (stale[p]) return true;
+            return false;
+        }
+    }
+
     /// Reads which skeletons `address` has; false (and empty) when it has
     /// none readable, as SkeletonReader.TryGetBones.
     public bool Read(IntPtr address)
     {
         partials = 0;
+        Recomputed = 0;
         if (address == IntPtr.Zero) return false;
 
         var go = (CSGameObject*)address;
@@ -88,6 +107,8 @@ internal sealed unsafe class LiveBones : IReadOnlyDictionary<string, BoneXf>
 
             pose[p] = n != null ? hp : null;
             names[p] = n;
+            stale[p] = n != null && hp->ModelInSync == 0 && hp->LocalPose.Length >= hp->Skeleton->Bones.Length &&
+                       hp->BoneFlags.Length >= hp->Skeleton->Bones.Length;
             alignState[p] = 0;
         }
 
@@ -144,15 +165,50 @@ internal sealed unsafe class LiveBones : IReadOnlyDictionary<string, BoneXf>
 
     private BoneXf Raw(int p, int i)
     {
-        var xf = &pose[p]->ModelPose.Data[i];
+        var (tr, q, s) = Model(p, i, 0);
+        var ds = drawScale;
+        return new BoneXf(Vector3.Transform(tr, m),
+                          Quaternion.Normalize(drawRot * q),
+                          s * ds,
+                          s);
+    }
+
+    // Havok's model-space flag for a bone whose model transform is out of
+    // date (hkaPose::F_BONE_MODEL_DIRTY).
+    private const uint ModelDirty = 0x2;
+
+    /// Bone `i` of partial `p` in model space. Physics (breasts, hair,
+    /// cloth on body mods) moves bones by writing their local transforms
+    /// and flagging the model ones out of date until the game syncs them;
+    /// read raw, those bones would sit where the animation left them,
+    /// before the jiggle. Worked out from the local pose here instead, the
+    /// way havok would, without writing anything back.
+    private (Vector3 Pos, Quaternion Rot, Vector3 Scale) Model(int p, int i, int depth)
+    {
+        var hp = pose[p];
+        if (stale[p] && depth < 64 && (hp->BoneFlags.Data[i] & ModelDirty) != 0)
+        {
+            Recomputed++;
+            var local = Read(&hp->LocalPose.Data[i]);
+            var parent = names[p]!.Parents[i];
+            if (parent < 0 || parent >= i) return local;
+
+            var (pp, pr, ps) = Model(p, parent, depth + 1);
+            return (pp + Vector3.Transform(ps * local.Pos, pr),
+                    Quaternion.Normalize(pr * local.Rot),
+                    ps * local.Scale);
+        }
+
+        return Read(&hp->ModelPose.Data[i]);
+    }
+
+    private static (Vector3 Pos, Quaternion Rot, Vector3 Scale) Read(
+        FFXIVClientStructs.Havok.Common.Base.Math.QsTransform.hkQsTransformf* xf)
+    {
         var q  = *(Vector4*)&xf->Rotation;
         var s  = *(Vector4*)&xf->Scale;
         var tr = *(Vector4*)&xf->Translation;
-        var ds = drawScale;
-        return new BoneXf(Vector3.Transform(new Vector3(tr.X, tr.Y, tr.Z), m),
-                          Quaternion.Normalize(drawRot * new Quaternion(q.X, q.Y, q.Z, q.W)),
-                          new Vector3(s.X * ds.X, s.Y * ds.Y, s.Z * ds.Z),
-                          new Vector3(s.X, s.Y, s.Z));
+        return (new Vector3(tr.X, tr.Y, tr.Z), new Quaternion(q.X, q.Y, q.Z, q.W), new Vector3(s.X, s.Y, s.Z));
     }
 
     private void Align(int p)

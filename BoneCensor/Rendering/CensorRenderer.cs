@@ -9,7 +9,7 @@ using Dalamud.Interface.Utility;
 
 namespace BoneCensor;
 
-internal sealed class CensorRenderer
+internal sealed partial class CensorRenderer
 {
     private readonly Configuration cfg;
     private readonly Occlusion occlusion;
@@ -161,6 +161,8 @@ internal sealed class CensorRenderer
         targets.Sort((x, y) => x.Depth.CompareTo(y.Depth));
         cost.Leave();
 
+        ReportTarget(me);
+
         bonesUsed = 0;
         painted.Clear();
         armOwners.Clear();
@@ -220,7 +222,13 @@ internal sealed class CensorRenderer
 
                 // Their own fit, once measured, in place of the rule's offset
                 // and radius, the same as pressing Auto-fit with them targeted.
-                if (autoFit.Applies(rule, rr) && autoFit.TryGet(chr, rule, rr, out var fitOff, out var fitRad))
+                FitPins? pins = null;
+                var isTarget = chr.GameObjectId == reportedTarget;
+                var fitApplies = autoFit.Applies(rule, rr);
+                var fitOff = default(Vector3);
+                var fitRad = 0f;
+                var fitted = fitApplies && autoFit.TryGet(chr, rule, rr, out fitOff, out fitRad, out pins);
+                if (fitted)
                     rr = rr with { Space = OffsetSpace.BoneLocal, Offset = fitOff, Radius = fitRad };
 
                 var bustBoost = RulePlacement.BustBoost(rule, traits);
@@ -233,6 +241,21 @@ internal sealed class CensorRenderer
                 // Surface normal ~= the direction the censor was pushed in.
                 var nrm = RulePlacement.Direction(rr.Space, a, offA, frame);
                 if (nrm.LengthSquared() < 1e-6f && frame.Valid) nrm = frame.Fwd;
+
+                // A fit pinned to the skin it measured goes where that skin
+                // is now, sized by the bone carrying it (FitPins).
+                Vector3 pinAt = default, pinNrm = default;
+                BoneXf carrier = default;
+                var posed = pins != null && pins.TryPose(bones, out pinAt, out pinNrm, out carrier);
+                if (posed)
+                {
+                    pa = pinAt;
+                    nrm = pinNrm;
+                    radius = rr.Radius * RulePlacement.RadiusScale(rule, carrier, bustBoost);
+                    if (cfg.ShowFitPoints && isTarget) DrawFitPoints(pins!, bones, pa);
+                }
+
+                if (isTarget) NoteFit(rule, fitApplies, fitted, pins, posed, bones);
 
                 // A surface anchor, once found on this body, replaces the bone
                 // placement; until then the bone placement is the fallback.

@@ -25,6 +25,11 @@ internal static unsafe class MeshExtents
     private static readonly object cacheLock = new();
     private const int MaxCached = 256;
 
+    // Models reshaped for a wearer's race (RaceDeformer), by path and race.
+    // Each holds its own copy of the positions only.
+    private const int MaxReshaped = 128;
+    private static readonly Dictionary<(string, int, bool), (MdlGeometry Geo, string Note)> reshaped = new();
+
     public struct FitResult
     {
         public bool Ok;
@@ -37,13 +42,23 @@ internal static unsafe class MeshExtents
         /// Failed only because the character hasn't finished loading; worth
         /// measuring again later. Other failures come out the same every time.
         public bool Loading;
+
+        /// The measured skin points the region follows (FitPins); null when
+        /// it follows Bone A's offset. Radius is then scaled by the bone
+        /// those points follow, not Bone A.
+        public FitPins? Pins;
     }
 
     public static int CacheCount { get { lock (cacheLock) return cache.Count; } }
 
     public static void ClearCache()
     {
-        lock (cacheLock) cache.Clear();
+        lock (cacheLock)
+        {
+            cache.Clear();
+            reshaped.Clear();
+        }
+
         Svc.Log.Information("[BoneCensor] Model geometry cache cleared.");
     }
 
@@ -118,10 +133,13 @@ internal static unsafe class MeshExtents
         // scale over its bind scale, the same as the skinned mesh.
         Vector3 bonePosModel, dirModel;
         float worldPerModel, lateralWorldPerModel;
+        Quaternion boneRotModel;
         var bind = new Dictionary<string, BoneXf>(256, StringComparer.Ordinal);
-        if (SkeletonReader.TryGetBindPose(chr.Address, bind) && bind.TryGetValue(rule.BoneA, out var bindA))
+        var parents = new Dictionary<string, string>(256, StringComparer.Ordinal);
+        if (SkeletonReader.TryGetBindPose(chr.Address, bind, parents) && bind.TryGetValue(rule.BoneA, out var bindA))
         {
             bonePosModel = bindA.Pos;
+            boneRotModel = bindA.Rot;
             dirModel = Vector3.Transform(Vector3.Transform(dirWorldUnit, Quaternion.Inverse(bone.Rot)), bindA.Rot);
             if (dirModel.LengthSquared() < 1e-8f) dirModel = Vector3.UnitZ;
             dirModel = Vector3.Normalize(dirModel);
@@ -132,6 +150,7 @@ internal static unsafe class MeshExtents
         {
             // No bind pose: the live pose is close enough for a standing body.
             bonePosModel = drawXf.WorldToModel(bone.Pos);
+            boneRotModel = Quaternion.Normalize(Quaternion.Inverse(drawXf.Rot) * bone.Rot);
             var dirModelRaw = drawXf.WorldDirToModel(dirWorldUnit);
             dirModel = Vector3.Normalize(dirModelRaw);
 
@@ -140,7 +159,8 @@ internal static unsafe class MeshExtents
             lateralWorldPerModel = MathF.Max(drawXf.Scale.X, MathF.Max(drawXf.Scale.Y, drawXf.Scale.Z));
         }
 
-        var paths = ModelPaths(chr, log, withHair: false);
+        var paths = ModelSlots(chr, log, withHair: false);
+        var wearer = RaceDeformer.WearerOf(chr);
         if (paths.Count == 0)
         {
             res.Note = "character has no loaded models";
@@ -158,7 +178,7 @@ internal static unsafe class MeshExtents
 
         return Task.Run(() =>
         {
-            var geoms = GeometryFor(paths, log);
+            var geoms = GeometryFor(paths, wearer, bind, parents, log, out var shapeNote);
             if (geoms.Count == 0)
             {
                 res.Note = "no model geometry could be read (see /xllog)";
@@ -173,15 +193,51 @@ internal static unsafe class MeshExtents
             var wantVerts = cfg.FitSource is FitSource.Vertices or FitSource.Auto;
             var wantBox = cfg.FitSource is FitSource.BoneBox or FitSource.Auto;
 
-            if (wantVerts &&
-                TryFitVertices(geoms, boneName, cfg, bonePosModel, dirModel, out reach, out radius, out var vDetail,
-                               out weighted))
+            // The skin as it is now: each vertex skinned to the live bones,
+            // the way the game draws it. Body mods and Customize+ scale the
+            // breast bones (2x and more), so measured in the bind pose the
+            // breast is a fraction of its size and the spot lands on the
+            // upper chest. Measured posed, it's in world metres already.
+            List<(string Path, MdlGeometry Geo)>? posed = null;
+            Vector3? offsetWorld = null;
+            if (wantVerts && bind.ContainsKey(boneName))
             {
-                res.Source = "vertices";
+                posed = new List<(string, MdlGeometry)>(geoms.Count);
+                foreach (var (path, g) in geoms)
+                    posed.Add((path, g.HasVertices ? g.WithPositions(FitPins.SkinAll(g, bind, bones), "posed") : g));
+            }
+
+            var measureFrom = posed != null ? bone.Pos : bonePosModel;
+            var measureDir = posed != null ? dirWorldUnit : dirModel;
+            if (wantVerts &&
+                TryFitVertices(posed ?? geoms, boneName, cfg, measureFrom, measureDir, out reach, out radius,
+                               out var vDetail, out weighted, out var apex))
+            {
+                res.Source = posed != null ? "posed vertices" : "vertices";
                 res.Detail = vDetail;
+                if (posed != null) worldPerModel = lateralWorldPerModel = 1f;
+
+                // Pinned to the skin it measured, which on modded bodies
+                // follows other bones than Bone A (FitPins).
+                // On the skin itself when measured posed and from weights;
+                // otherwise along the direction, as before.
+                var centre = posed != null && weighted ? apex : measureFrom + measureDir * reach;
+                if (posed != null && weighted) offsetWorld = apex - bone.Pos;
+                var near = SkinNear(geoms, posed, measureFrom, measureDir, centre, cfg, RuleSides.Side(boneName));
+                if (bind.Count > 0 &&
+                    FitPins.Pin(near, centre, measureDir, bind, pose: posed != null ? bones : bind) is { } pins &&
+                    pins.TrySized(bones, out var carrierLive) && pins.TrySized(bind, out var carrierBind))
+                {
+                    res.Pins = pins;
+                    if (posed == null)
+                        lateralWorldPerModel = carrierLive.Largest / MathF.Max(carrierBind.Largest, 1e-4f);
+                    radScale = RulePlacement.RadiusScale(rule, carrierLive, bustBoost);
+                    res.Detail += $"; follows {pins.Describe()} ({pins.Count} points, " +
+                                  $"scale {carrierLive.Largest:0.00} vs {boneName} {bone.Largest:0.00})";
+                }
             }
             else if (wantBox &&
-                     TryFitBox(geoms, boneName, cfg, bonePosModel, dirModel, out reach, out radius, out var bDetail))
+                     TryFitBox(geoms, boneName, cfg, bonePosModel, boneRotModel, dirModel, out reach, out radius, out var bDetail))
             {
                 res.Source = "bone box";
                 res.Detail = bDetail;
@@ -194,6 +250,8 @@ internal static unsafe class MeshExtents
                       $"Known bones nearby: {string.Join(", ", FirstFew(boneName))}";
                 return res;
             }
+
+            if (shapeNote.Length > 0) res.Detail += $"; {shapeNote}";
 
             // ---- model units -> metres ----------------------------------
             reach *= worldPerModel;
@@ -224,7 +282,8 @@ internal static unsafe class MeshExtents
             if (scaleA > 0.01f) reach /= scaleA;
             if (radScale > 0.01f) radius /= radScale;
 
-            var local = Vector3.Transform(dirWorldUnit * reach, Quaternion.Inverse(boneRot));
+            var local = Vector3.Transform(offsetWorld is { } ow ? ow / MathF.Max(scaleA, 0.01f) : dirWorldUnit * reach,
+                                          Quaternion.Inverse(boneRot));
             if (mirrored) local.X = -local.X;   // the renderer flips X again
 
             res.Ok = true;
@@ -248,14 +307,19 @@ internal static unsafe class MeshExtents
     /// The box is an AABB, so the distance from the bone to its far face along
     /// a unit direction is the box support function:
     ///   dot(centre - bone, dir) + |h.x*dir.x| + |h.y*dir.y| + |h.z*dir.z|
-    private static bool TryFitBox(List<(string Path, MdlGeometry Geo)> geoms, string boneName,
-                                  Configuration cfg, Vector3 bonePos, Vector3 dir,
+    /// The game's boxes are in the bone's own space, its axes turned by the
+    /// bone's bind rotation (a hip box's long side is the body's width along
+    /// its local Z), so the direction is turned into that space first. Being
+    /// relative to the bone, they need no racial reshaping.
+    internal static bool TryFitBox(List<(string Path, MdlGeometry Geo)> geoms, string boneName,
+                                  Configuration cfg, Vector3 bonePos, Quaternion boneRot, Vector3 modelDir,
                                   out float reach, out float radius, out string detail)
     {
         reach = 0f;
         radius = 0f;
         detail = string.Empty;
 
+        var localDir = Vector3.Normalize(Vector3.Transform(modelDir, Quaternion.Inverse(boneRot)));
         var best = float.MinValue;
         var bestFrom = string.Empty;
         var bestSpace = string.Empty;
@@ -272,17 +336,19 @@ internal static unsafe class MeshExtents
             // the format docs do not say which, so decide per model and say so
             // in the log. The two cases are far apart: a chest bone sits over a
             // metre from the model origin.
+            // Bone space first: every box checked was in it, and near the
+            // model's origin (feet) both readings would pass.
             var dModel = Vector3.Distance(centre, bonePos);
             var dLocal = centre.Length();
 
             string space;
-            Vector3 centreModel;
+            Vector3 fromBone, dir;
 
-            if (dModel <= 0.6f) { space = "model"; centreModel = centre; }
-            else if (dLocal <= 0.6f) { space = "bone-local"; centreModel = bonePos + centre; }
+            if (dLocal <= 0.6f) { space = "bone"; fromBone = centre; dir = localDir; }
+            else if (dModel <= 0.6f) { space = "model"; fromBone = centre - bonePos; dir = modelDir; }
             else continue;                            // neither reading is sane
 
-            var support = Vector3.Dot(centreModel - bonePos, dir)
+            var support = Vector3.Dot(fromBone, dir)
                         + MathF.Abs(half.X * dir.X)
                         + MathF.Abs(half.Y * dir.Y)
                         + MathF.Abs(half.Z * dir.Z);
@@ -314,36 +380,49 @@ internal static unsafe class MeshExtents
 
     // ---- vertices ---------------------------------------------------------
 
+    /// How far off the rule's direction skin weighted to Bone A may be and
+    /// still count: anything in front of the bone, near enough.
+    private const float WeightedConeDegrees = 80f;
+
     private static bool TryFitVertices(List<(string Path, MdlGeometry Geo)> geoms, string boneName,
                                        Configuration cfg, Vector3 bonePos, Vector3 dir,
                                        out float reach, out float radius, out string detail,
-                                       out bool weighted)
+                                       out bool weighted, out Vector3 apex)
     {
+        apex = bonePos;
         reach = 0f;
         radius = 0f;
         detail = string.Empty;
         weighted = false;
-
         var cosLimit = MathF.Cos(Math.Clamp(cfg.FitConeDegrees, 5f, 89f) * MathF.PI / 180f);
         var gatherSq = MathF.Max(cfg.FitGatherRadius, 0.02f) * MathF.Max(cfg.FitGatherRadius, 0.02f);
         var threshold = Math.Clamp(cfg.FitWeightThreshold, 0.01f, 1f);
 
         var axial = new List<float>(8192);
         var lateral = new List<float>(8192);
+        var where = new List<(Vector3 Pos, float Weight)>(8192);
         var parts = new List<string>();
 
-        void Accumulate(Vector3 v, bool limitRadius)
+        // Skin weighted to the bone is the part itself, so it only has to
+        // be in front of the bone: a modded breast hangs well below the
+        // rule's direction, and the narrow cone kept only its top. Skin
+        // gathered by distance alone keeps the narrow cone.
+        var cosWeighted = MathF.Cos(WeightedConeDegrees * MathF.PI / 180f);
+
+        void Accumulate(MdlGeometry g, int index, bool limitRadius, float weight)
         {
+            var v = g.Positions[index];
             var d = v - bonePos;
             var lenSq = d.LengthSquared();
-            if (lenSq < 1e-8f || lenSq > 1f) return;
+            if (!float.IsFinite(lenSq) || lenSq < 1e-8f || lenSq > 1f) return;
             if (limitRadius && lenSq > gatherSq) return;
 
             var a = Vector3.Dot(d, dir);
-            if (a / MathF.Sqrt(lenSq) < cosLimit) return;
+            if (a / MathF.Sqrt(lenSq) < (limitRadius ? cosLimit : cosWeighted)) return;
 
             axial.Add(a);
             lateral.Add((d - dir * a).Length());
+            where.Add((v, weight));
         }
 
         if (cfg.FitUseWeights)
@@ -359,7 +438,7 @@ internal static unsafe class MeshExtents
                     foreach (var wv in byBone)
                     {
                         if (wv.Weight < threshold) continue;
-                        Accumulate(g.Positions[wv.Index], false);
+                        Accumulate(g, wv.Index, false, wv.Weight);
                     }
                 }
 
@@ -371,6 +450,7 @@ internal static unsafe class MeshExtents
         {
             axial.Clear();
             lateral.Clear();
+            where.Clear();
             parts.Clear();
 
             foreach (var (path, g) in geoms)
@@ -378,7 +458,7 @@ internal static unsafe class MeshExtents
                 if (!g.HasVertices) continue;
 
                 var before = axial.Count;
-                foreach (var v in g.Positions) Accumulate(v, true);
+                for (var i = 0; i < g.Positions.Length; i++) Accumulate(g, i, true, 1f);
                 if (axial.Count > before) parts.Add($"{Path.GetFileName(path)} {axial.Count - before}s");
             }
         }
@@ -386,13 +466,112 @@ internal static unsafe class MeshExtents
         if (axial.Count < Math.Max(cfg.FitMinSamples, 4)) return false;
         weighted = parts.TrueForAll(x => x.EndsWith('w'));
 
+        // The front of the part along the direction: the skin past the
+        // percentile, weighted by how much it follows the bone. That's on
+        // the skin (the tip of a breast, wherever it hangs), where a point
+        // straight out along the direction can be in the air above it.
         var pct = Math.Clamp(cfg.FitPercentile, 0.5f, 1f);
+        var front = Percentile(new List<float>(axial), pct);
+        var sum = Vector3.Zero;
+        var sumW = 0f;
+        for (var i = 0; i < where.Count; i++)
+        {
+            if (axial[i] < front) continue;
+            sum += where[i].Pos * where[i].Weight;
+            sumW += where[i].Weight;
+        }
+
+        if (sumW > 0f) apex = sum / sumW;
+
         reach = Percentile(axial, pct);
         radius = Percentile(lateral, pct);
         if (radius < reach * 0.15f) radius = reach * 0.35f;
 
         detail = $"{axial.Count} vertices from {string.Join(", ", parts)}";
         return reach > 0f;
+    }
+
+    /// The skin nearest the fit's centre, whatever it's weighted to, with
+    /// every bone weight of each vertex (FitPins). Only vertices in front of
+    /// the bone (within WeightedConeDegrees) count, so the back never stands
+    /// in for the front of the chest. Nipples and the tip of a
+    /// modded breast are often weighted to bones of their own that the
+    /// measuring above never looked at.
+    /// For a bone with a side, skin weighted more to the other side's bones
+    /// is left out: large breasts meet in the middle, and the left region
+    /// pinned to the right breast swings with the wrong one.
+    /// `posed`, when given, is `geoms` skinned to the live pose (same order),
+    /// and bonePos, dir and centre are in its space.
+    internal static List<FitPins.Skin> SkinNear(List<(string Path, MdlGeometry Geo)> geoms,
+                                                List<(string Path, MdlGeometry Geo)>? posed, Vector3 bonePos,
+                                                Vector3 dir, Vector3 centre, Configuration cfg, int side,
+                                                int count = 16)
+    {
+        var want = count;
+        if (side != 0) count *= 4;    // room for the other side's to be dropped
+
+        var cosLimit = MathF.Cos(WeightedConeDegrees * MathF.PI / 180f);
+
+        // The nearest `count`, kept as a max-heap on distance.
+        var heap = new PriorityQueue<(MdlGeometry Geo, Vector3[] Live, int Index), float>(count + 1);
+        for (var gi = 0; gi < geoms.Count; gi++)
+        {
+            var g = geoms[gi].Geo;
+            if (!g.HasVertices) continue;
+            var ps = posed?[gi].Geo.Positions ?? g.Positions;
+            for (var i = 0; i < ps.Length; i++)
+            {
+                var d = ps[i] - bonePos;
+                var lenSq = d.LengthSquared();
+                if (!float.IsFinite(lenSq) || lenSq < 1e-8f || Vector3.Dot(d, dir) < cosLimit * MathF.Sqrt(lenSq))
+                    continue;
+
+                var dist = Vector3.DistanceSquared(ps[i], centre);
+                if (heap.Count == count && heap.TryPeek(out _, out var worst) && -worst <= dist) continue;
+                heap.Enqueue((g, ps, i), -dist);
+                if (heap.Count > count) heap.Dequeue();
+            }
+        }
+
+        var byGeo = new Dictionary<MdlGeometry, (Vector3[] Live, Dictionary<int, List<(string, float)>> Wanted)>();
+        while (heap.TryDequeue(out var e, out _))
+        {
+            if (!byGeo.TryGetValue(e.Geo, out var entry)) byGeo[e.Geo] = entry = (e.Live, new());
+            entry.Wanted[e.Index] = new List<(string, float)>(4);
+        }
+
+        var result = new List<FitPins.Skin>(count);
+        foreach (var (g, (live, wanted)) in byGeo)
+        {
+            foreach (var (bone, list) in g.ByBone)
+                foreach (var wv in list)
+                    if (wanted.TryGetValue(wv.Index, out var ws))
+                        ws.Add((bone, wv.Weight));
+
+            foreach (var (index, ws) in wanted)
+                if (ws.Count > 0 && OnSide(ws, side))
+                    result.Add(new FitPins.Skin(g.Positions[index], live[index], ws.ToArray()));
+        }
+
+        result.Sort((x, y) => Vector3.DistanceSquared(x.Live, centre).CompareTo(Vector3.DistanceSquared(y.Live, centre)));
+        if (result.Count > want) result.RemoveRange(want, result.Count - want);
+        return result;
+    }
+
+    /// Whether skin with these weights belongs to `side` at least as much
+    /// as to the other one. Unsided bones (spine) don't count either way.
+    private static bool OnSide(List<(string Bone, float Weight)> weights, int side)
+    {
+        if (side == 0) return true;
+        float own = 0f, other = 0f;
+        foreach (var (bone, w) in weights)
+        {
+            var s = RuleSides.Side(bone);
+            if (s == side) own += w;
+            else if (s == -side) other += w;
+        }
+
+        return other <= own;
     }
 
     /// The bone and the ones body mods skin the same part to instead. IVCS
@@ -438,8 +617,12 @@ internal static unsafe class MeshExtents
     /// would be measured as the body's surface and push the region out.
     /// Synced players' files have hashed names, so it goes by slot too.
     internal static List<string> ModelPaths(ICharacter chr, bool log = true, bool withHair = true)
+        => ModelSlots(chr, log, withHair).ConvertAll(m => m.Path);
+
+    /// ModelPaths with the slot each model is drawn in.
+    internal static List<(int Slot, string Path)> ModelSlots(ICharacter chr, bool log = true, bool withHair = true)
     {
-        var result = new List<string>(8);
+        var result = new List<(int Slot, string Path)>(8);
 
         var go = (CSGameObject*)chr.Address;
         if (go == null) return result;
@@ -474,30 +657,71 @@ internal static unsafe class MeshExtents
             var path = handle->ResourceHandle.FileName.ToString();
             if (string.IsNullOrWhiteSpace(path)) continue;
             if (!withHair && path.EndsWith("_hir.mdl", StringComparison.OrdinalIgnoreCase)) continue;
-            result.Add(path);
+            result.Add((i, path));
         }
 
         return result;
     }
 
-    private static List<(string Path, MdlGeometry Geo)> GeometryFor(List<string> paths, bool log)
+    private static List<(string Path, MdlGeometry Geo)> GeometryFor(List<(int Slot, string Path)> paths, int wearer,
+                                                                     IReadOnlyDictionary<string, BoneXf> bind,
+                                                                     IReadOnlyDictionary<string, string> parents,
+                                                                     bool log, out string note)
     {
         var result = new List<(string, MdlGeometry)>(paths.Count);
         var failed = 0;
+        var notes = new SortedSet<string>(StringComparer.Ordinal);
 
-        foreach (var path in paths)
+        foreach (var (slot, path) in paths)
         {
-            var geo = Load(path);
+            var geo = LoadFor(path, slot, wearer, bind, parents, out var n);
+            if (n.Length > 0) notes.Add(n);
             if (geo != null) result.Add((path, geo));
             else failed++;
         }
+
+        note = string.Join("; ", notes);
 
         if (log) Svc.Log.Information($"[BoneCensor] Fit: {result.Count} models usable, {failed} failed.");
         return result;
     }
 
-    /// Thread-safe; shared with MeshCover.
+    /// Thread-safe; shared with MeshCover. As the file has it, for what
+    /// doesn't depend on where vertices sit (which bones it's skinned to).
     public static MdlGeometry? LoadCached(string path) => Load(path);
+
+    /// Thread-safe. The model with its vertices in the bind pose of race
+    /// `wearer`'s skeleton (RaceDeformer), for anything that pins them to a
+    /// character's bones; `parents` gives the skeleton's bone parents, for
+    /// bones the deformer doesn't list, and `slot` the human model slot it's
+    /// drawn in, for files whose name doesn't say their race. `note` says how
+    /// it was reshaped.
+    public static MdlGeometry? LoadFor(string path, int slot, int wearer, IReadOnlyDictionary<string, BoneXf> bind,
+                                       IReadOnlyDictionary<string, string> parents, out string note)
+    {
+        note = string.Empty;
+        var geo = Load(path);
+        if (geo == null || wearer <= 0 || !geo.HasVertices) return geo;
+
+        var key = (path, wearer, slot < RaceDeformer.FirstOwnRaceSlot);
+        lock (cacheLock)
+            if (reshaped.TryGetValue(key, out var hit) && ReferenceEquals(hit.Geo.BoneNames, geo.BoneNames))
+            {
+                note = hit.Note;
+                return hit.Geo;
+            }
+
+        var shaped = RaceDeformer.Reshape(geo, path, key.Item3, wearer, bind,
+                                          b => parents.TryGetValue(b, out var p) ? p : null, out note);
+        lock (cacheLock)
+        {
+            if (reshaped.Count >= MaxReshaped) reshaped.Clear();
+            reshaped[key] = (shaped, note);
+        }
+
+        if (note.Length > 0) Svc.Log.Debug($"[BoneCensor] {Path.GetFileName(MdlGeometry.StripResourcePrefix(path))}: {note}");
+        return shaped;
+    }
 
     private static MdlGeometry? Load(string path)
     {

@@ -7,7 +7,10 @@ namespace BoneCensor;
 public sealed class Svc
 {
     [PluginService] public static IDalamudPluginInterface Pi { get; private set; } = null!;
-    [PluginService] public static IPluginLog Log { get; private set; } = null!;
+    [PluginService] internal static IPluginLog DalamudLog { get; private set; } = null!;
+
+    /// Dalamud's log, also written to the plugin's own file (LogFile).
+    public static LogFile Log { get; } = new();
     [PluginService] public static IObjectTable Objects { get; private set; } = null!;
     [PluginService] public static ITargetManager Targets { get; private set; } = null!;
     [PluginService] public static ICondition Condition { get; private set; } = null!;

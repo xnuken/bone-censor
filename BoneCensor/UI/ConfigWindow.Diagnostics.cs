@@ -88,6 +88,13 @@ internal sealed partial class ConfigWindow
 
         ImGui.TextUnformatted($"Target: {tgt.Name.TextValue} - {meshCover.StatusFor(tgt.GameObjectId)}");
 
+        // Why they are or aren't censored, rule by rule (also in the log).
+        foreach (var line in renderer.TargetReport)
+            if (line.StartsWith("NOT CENSORED", StringComparison.Ordinal))
+                ImGui.TextColored(new Vector4(1f, 0.6f, 0.4f, 1f), line);
+            else
+                ImGui.TextDisabled(line);
+
         var any = false;
         foreach (var (id, cover) in meshCover.Describe(tgt.GameObjectId))
         {
@@ -223,6 +230,21 @@ internal sealed partial class ConfigWindow
     {
         DrawCost();
 
+        Heading("Log");
+        ImGui.TextWrapped($"Everything the plugin logs is also written to {Svc.Log.Path}, which keeps going after " +
+                          "Dalamud's own log fills up.");
+        if (ImGui.Button("Copy log path")) ImGui.SetClipboardText(Svc.Log.Path);
+        ImGui.SameLine();
+        if (ImGui.Button("Start the log over"))
+        {
+            Svc.Log.StartOver();
+            Svc.Log.Information("[BoneCensor] Log started over from Lab > Debug.");
+        }
+
+        ImGui.SameLine();
+        Help("Keeps what it had as bonecensor.old.log next to it and starts an empty file, so what " +
+             "happens next is easy to find. It also starts over by itself at 20 MB.");
+
         Heading("Markers");
         if (ImGui.Checkbox("On-screen markers", ref cfg.DebugMarkers)) Changed();
         ImGui.SameLine();
@@ -234,6 +256,12 @@ internal sealed partial class ConfigWindow
         ImGui.SameLine();
         Help("Writes why each region was drawn or hidden next to its marker. The legend below " +
              "explains the words.");
+
+        if (ImGui.Checkbox("Show your target's fitted skin points", ref cfg.ShowFitPoints)) Changed();
+        ImGui.SameLine();
+        Help("Cyan dots: the skin points an automatic fit measured on your target, posed on their live " +
+             "skeleton; the cyan ring is the centre the region is drawn at. They should sit on the body " +
+             "part and move with it.");
 
         if (ImGui.TreeNode("Marker legend"))
         {

@@ -86,6 +86,9 @@ internal sealed unsafe class MeshCover
         public List<(ModelInfo Info, MdlGeometry Geo)> Models = new();
         public bool BodySlotFailed;
 
+        /// How the models were reshaped for the wearer's race, if they were.
+        public string Reshaped = string.Empty;
+
         /// The visible arms and hands, skin and opaque cloth, which can be
         /// painted back over a region they pass in front of.
         public PinnedTris? Arms;
@@ -179,6 +182,7 @@ internal sealed unsafe class MeshCover
     {
         public ulong Signature;
         public Dictionary<string, BoneXf> Bind = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, string> Parents = new(StringComparer.Ordinal);
         public Task<Loaded>? Load;
         public Loaded? Models;
         public readonly Dictionary<Guid, RegionState> Regions = new();
@@ -230,11 +234,13 @@ internal sealed unsafe class MeshCover
         // Also retried here when the skeleton wasn't ready on first sight.
         var due = a.LastFrame == 0 || frame % 30 == 0;
         if (due && a.Bind.Count == 0 && a.Load == null && a.Models == null &&
-            SkeletonReader.TryGetBindPose(chr.Address, a.Bind))
+            SkeletonReader.TryGetBindPose(chr.Address, a.Bind, a.Parents))
         {
             var infos = ModelInfos(cb);
             var bind = a.Bind;
-            a.Load = Jobs.Run(Jobs.Kind.ModelLoad, () => LoadModels(infos, bind));
+            var parents = a.Parents;
+            var wearer = RaceDeformer.WearerOf(chr);
+            a.Load = Jobs.Run(Jobs.Kind.ModelLoad, () => LoadModels(infos, bind, parents, wearer));
         }
 
         a.LastFrame = frame;
@@ -330,7 +336,8 @@ internal sealed unsafe class MeshCover
          : a.Bind.Count == 0 ? "bind pose unreadable"
          : a.Load != null ? "loading models..."
          : a.Models == null ? "no models"
-         : $"{a.Models.Models.Count} models" + (a.Models.BodySlotFailed ? ", a body slot failed to decode" : "");
+         : $"{a.Models.Models.Count} models" + (a.Models.BodySlotFailed ? ", a body slot failed to decode" : "") +
+           (a.Models.Reshaped.Length > 0 ? $", {a.Models.Reshaped}" : "");
 
     // ================= surface anchors =================
 
@@ -1172,16 +1179,22 @@ internal sealed unsafe class MeshCover
         return fit;
     }
 
-    private static Loaded LoadModels(List<ModelInfo> infos, Dictionary<string, BoneXf> bind)
+    /// Every model reshaped for the wearer's race first: their vertices are
+    /// pinned to this skeleton's bind pose (RaceDeformer).
+    private static Loaded LoadModels(List<ModelInfo> infos, Dictionary<string, BoneXf> bind,
+                                     Dictionary<string, string> parents, int wearer)
     {
         var result = new Loaded();
+        var notes = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var info in infos)
         {
-            var geo = MeshExtents.LoadCached(info.Path);
+            var geo = MeshExtents.LoadFor(info.Path, info.Slot, wearer, bind, parents, out var note);
+            if (note.Length > 0) notes.Add(note);
             if (geo != null && geo.HasVertices) result.Models.Add((info, geo));
             else if (BodySlots.Contains(info.Slot)) result.BodySlotFailed = true;
         }
 
+        result.Reshaped = string.Join("; ", notes);
         result.Arms = ArmTriangles(result, bind);
         return result;
     }

@@ -85,6 +85,16 @@ internal sealed class MdlGeometry
         public readonly List<ushort> Material = new(1 << 13);
     }
 
+    /// A copy with other vertex positions (see RaceDeformer); everything
+    /// else is shared, so neither may be changed afterwards.
+    public MdlGeometry WithPositions(Vector3[] positions, string note)
+    {
+        var copy = (MdlGeometry)MemberwiseClone();
+        copy.Positions = positions;
+        copy.Diagnostic = $"{Diagnostic}, {note}";
+        return copy;
+    }
+
     public uint Version;
     public string Diagnostic = string.Empty;
     public string VertexNote = "not attempted";

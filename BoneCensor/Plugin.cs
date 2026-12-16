@@ -26,6 +26,7 @@ public sealed class Plugin : IDalamudPlugin
     public Plugin(IDalamudPluginInterface pi)
     {
         pi.Create<Svc>();
+        Svc.Log.Open(pi.ConfigDirectory.FullName);
         Tracy.Start(pi.AssemblyLocation.Directory!.FullName);
         StickerPaths.Root = pi.ConfigDirectory.FullName;
 
@@ -186,6 +187,8 @@ public sealed class Plugin : IDalamudPlugin
 
     public void Dispose()
     {
+        // Last, so whatever the rest logs while stopping still gets written.
+        using var closeLog = new LogCloser();
         Svc.Commands.RemoveHandler("/censor");
         Svc.ClientState.TerritoryChanged -= OnTerritoryChanged;
         Svc.ClientState.Logout -= OnLogout;
@@ -200,5 +203,10 @@ public sealed class Plugin : IDalamudPlugin
         painter.Dispose();
         cfg.Save();
         Tracy.Stop();
+    }
+
+    private readonly struct LogCloser : IDisposable
+    {
+        public void Dispose() => Svc.Log.Close();
     }
 }

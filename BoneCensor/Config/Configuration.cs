@@ -67,6 +67,9 @@ public class Configuration : IPluginConfiguration
     /// Draws bone / offset / body-axis markers for calibration.
     public bool DebugMarkers = false;
 
+    /// Lab > Debug: draws your target's fitted skin points (FitPins).
+    public bool ShowFitPoints = false;
+
     /// Cover the whole character when the skeleton can't be read.
     public bool FailSafeFullBody = true;
 

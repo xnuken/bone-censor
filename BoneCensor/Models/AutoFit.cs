@@ -43,6 +43,7 @@ internal sealed class AutoFit
         public bool Ok;
         public Vector3 Offset;
         public float Radius;
+        public FitPins? Pins;
     }
 
     private sealed class Character
@@ -101,11 +102,14 @@ internal sealed class AutoFit
     /// This character's fit for the rule, or false while it's measuring or
     /// when it couldn't be measured; the rule's own placement applies then.
     /// Starts a fit when there's none yet.
+    /// `pins`, when there are any, place the region on the skin it measured
+    /// instead of at the offset (FitPins).
     public bool TryGet(ICharacter chr, CensorRule rule, in RulePlacement.Resolved rr,
-                       out Vector3 offset, out float radius)
+                       out Vector3 offset, out float radius, out FitPins? pins)
     {
         offset = default;
         radius = 0f;
+        pins = null;
 
         if (!characters.TryGetValue(chr.GameObjectId, out var c))
             characters[chr.GameObjectId] = c = new Character();
@@ -147,6 +151,7 @@ internal sealed class AutoFit
                 fit.Retry = !r.Ok && r.Loading;
                 fit.Offset = r.LocalOffset;
                 fit.Radius = r.Radius;
+                fit.Pins = r.Ok ? r.Pins : null;
                 Svc.Log.Debug($"[BoneCensor] Fitted '{rule.Name}' to {NameCache.Name(chr)}: " +
                               (r.Ok ? $"{r.Note}, local offset {r.LocalOffset:F3}" : $"not used: {r.Note}") +
                               (r.Detail.Length > 0 ? $" ({r.Detail})" : string.Empty));
@@ -160,6 +165,7 @@ internal sealed class AutoFit
 
         offset = fit.Offset;
         radius = Math.Clamp(fit.Radius, rr.Radius * MinRadius, rr.Radius * MaxRadius);
+        pins = fit.Pins;
         return fit.Ok;
     }
 

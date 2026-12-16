@@ -63,8 +63,14 @@ internal static unsafe class SkeletonReader
     /// sat when the meshes were skinned. Pos/Rot/Scale are model-space, and
     /// PoseScale mirrors Scale. Chained from the parent-local reference pose.
     public static bool TryGetBindPose(IntPtr address, Dictionary<string, BoneXf> output)
+        => TryGetBindPose(address, output, null);
+
+    /// The same, also filling `parents` with each bone's parent's name.
+    public static bool TryGetBindPose(IntPtr address, Dictionary<string, BoneXf> output,
+                                      Dictionary<string, string>? parents)
     {
         output.Clear();
+        parents?.Clear();
         if (address == IntPtr.Zero) return false;
 
         var go = (CSGameObject*)address;
@@ -76,11 +82,11 @@ internal static unsafe class SkeletonReader
         if (skel == null || skel->PartialSkeletonCount == 0) return false;
 
         var part = Scratch;
-        if (!ReadReferencePose(skel->PartialSkeletons[0].GetHavokPose(0), part)) return false;
+        if (!ReadReferencePose(skel->PartialSkeletons[0].GetHavokPose(0), part, parents)) return false;
         foreach (var (name, xf) in part) output[name] = xf;
 
         for (var p = 1; p < skel->PartialSkeletonCount; p++)
-            if (ReadReferencePose(skel->PartialSkeletons[p].GetHavokPose(0), part))
+            if (ReadReferencePose(skel->PartialSkeletons[p].GetHavokPose(0), part, parents))
                 Merge(output, part);
 
         return output.Count > 0;
@@ -122,7 +128,8 @@ internal static unsafe class SkeletonReader
         return raw[s.Length] == 0;
     }
 
-    private static bool ReadReferencePose(hkaPose* pose, List<(string Name, BoneXf Xf)> into)
+    private static bool ReadReferencePose(hkaPose* pose, List<(string Name, BoneXf Xf)> into,
+                                          Dictionary<string, string>? parents)
     {
         into.Clear();
         if (pose == null || pose->Skeleton == null) return false;
@@ -160,7 +167,12 @@ internal static unsafe class SkeletonReader
             }
 
             var name = BoneName(hk, i, count);
-            if (!string.IsNullOrEmpty(name)) into.Add((name, new BoneXf(pos[i], rot[i], scl[i], scl[i])));
+            if (string.IsNullOrEmpty(name)) continue;
+            into.Add((name, new BoneXf(pos[i], rot[i], scl[i], scl[i])));
+
+            // The main skeleton's parent wins, as its bones do in Merge.
+            if (parents != null && parent >= 0 && parent < i && BoneName(hk, parent, count) is { Length: > 0 } up)
+                parents.TryAdd(name, up);
         }
 
         return into.Count > 0;
