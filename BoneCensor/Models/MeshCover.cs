@@ -813,34 +813,43 @@ internal sealed unsafe class MeshCover
         var zone = Tracy.Begin(ProbeZone);
         try
         {
-            var tris = new List<SurfaceProbe.Tri>(2048);
+            var caster = new SurfaceProbe.Caster(centre, normal, radius);
             var reach = sel + 0.15f;
             var reach2 = reach * reach;
+            Span<Kind> kinds = stackalloc Kind[64];
 
             foreach (var (info, geo) in loaded.Models)
             {
                 if (!geo.HasVertices) continue;
                 if (geo.Triangles.Length == 0) { visibilityKnown = false; continue; }
 
+                // Classified once per material, not per triangle.
+                var materials = Math.Min(info.Shaders.Length, kinds.Length);
+                for (var m = 0; m < materials; m++) kinds[m] = Classify(info, (ushort)m);
+
+                var pos = geo.Positions;
+                var idx = geo.Triangles;
                 for (var t = 0; t < geo.TriangleMaterial.Length; t++)
                 {
                     if ((geo.TriangleAttributes[t] & ~info.EnabledAttributes) != 0) continue;   // part hidden
 
-                    var kind = Classify(info, geo.TriangleMaterial[t]);
+                    var mat = geo.TriangleMaterial[t];
+                    var kind = mat < materials ? kinds[mat] : Classify(info, mat);
                     if (kind == Kind.Ignore) continue;                                         // see-through
 
-                    var pa = geo.Positions[geo.Triangles[t * 3]];
-                    var pb = geo.Positions[geo.Triangles[t * 3 + 1]];
-                    var pc = geo.Positions[geo.Triangles[t * 3 + 2]];
+                    var pa = pos[idx[t * 3]];
+                    var pb = pos[idx[t * 3 + 1]];
+                    var pc = pos[idx[t * 3 + 2]];
                     if (Vector3.DistanceSquared(pa, centre) > reach2 &&
                         Vector3.DistanceSquared(pb, centre) > reach2 &&
                         Vector3.DistanceSquared(pc, centre) > reach2) continue;
 
-                    tris.Add(new SurfaceProbe.Tri(pa, pb, pc, ProbeKind(kind)));
+                    caster.Add(pa, pb, pc, ProbeKind(kind));
                 }
             }
 
-            cover.Rays = SurfaceProbe.Cast(tris, centre, normal, radius);
+            cover.Rays = caster.Tally();
+            Tracy.Value(zone, (ulong)caster.Triangles);
             Tracy.End(zone);
             zone = Tracy.Begin(SkinZone);
 
