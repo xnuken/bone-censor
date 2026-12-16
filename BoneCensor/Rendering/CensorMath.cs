@@ -143,6 +143,52 @@ internal static class CensorMath
         return w < 0.75f ? (dist <= 0.5f ? 1f : 0f) : Math.Clamp(-dist / w, 0f, 1f);
     }
 
+    /// Which colour a copy under text takes.
+    internal enum CopyOf { Shadow, Outline }
+
+    /// The most copies TextCopies makes: a soft shadow (9) and an outline (8).
+    internal const int MaxTextCopies = 17;
+
+    /// The copies drawn under text for its shadow and outline, bottom
+    /// first, as they land on screen once the text is turned by `angle`:
+    /// each one's offset from the text, which colour it takes, and how much
+    /// of that colour's opacity. Returns how many were written to `into`.
+    internal static int TextCopies(bool shadow, Vector2 shadowOffset, float shadowSoftness, float outlineWidth,
+                                   float size, float angle, Span<(Vector2 Offset, CopyOf Of, float Alpha)> into)
+    {
+        var n = 0;
+        if (shadow)
+        {
+            // Laid out turned back by -angle, then turned with the text: the
+            // shadow falls the same way on screen whatever the angle.
+            var off = shadowOffset * size;
+            var soft = Math.Clamp(shadowSoftness, 0f, 1f) * size * 0.15f;
+            if (soft < 0.5f)
+            {
+                into[n++] = (off, CopyOf.Shadow, 1f);
+            }
+            else
+            {
+                // A faint ring of copies round a half-strength one reads as a blur.
+                into[n++] = (off, CopyOf.Shadow, 0.5f);
+                for (var i = 0; i < 8; i++)
+                    into[n++] = (off + Rotate(Ring(i) * soft, angle), CopyOf.Shadow, 0.2f);
+            }
+        }
+
+        if (outlineWidth > 0f)
+            for (var i = 0; i < 8; i++)
+                into[n++] = (Rotate(Ring(i) * outlineWidth, angle), CopyOf.Outline, 1f);
+
+        return n;
+    }
+
+    private static Vector2 Ring(int i)
+    {
+        var a = i * MathF.PI / 4f;
+        return new Vector2(MathF.Cos(a), MathF.Sin(a));
+    }
+
     internal static uint Faded(uint col, float a)
         => (col & 0x00FFFFFFu) | ((uint)MathF.Round((col >> 24) * Math.Clamp(a, 0f, 1f)) << 24);
 

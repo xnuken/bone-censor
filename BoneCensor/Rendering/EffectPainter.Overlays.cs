@@ -109,9 +109,25 @@ internal sealed partial class EffectPainter
         var pick = Pick(e, t.Seed, options);
         var drift = Environment.TickCount64 / 1000.0 * e.Scroll * 2.0 * t.Extent;
 
+        // Shadow and outline are copies of the glyphs. Laying a row out costs
+        // far more than copying its quads, and with both on every row was laid
+        // out 18 times (half the censor's frame time in a crowd, 2026-12-16).
+        // So each row is laid out once, in channel 1, and the copies are
+        // written from its quads into channel 0, which is drawn under it.
+        Span<(Vector2 Offset, CopyOf Of, float Alpha)> copies = stackalloc (Vector2, CopyOf, float)[MaxTextCopies];
+        var copyCount = TextCopies(e.Shadow, e.ShadowOffset, e.ShadowSoftness, e.OutlineWidth, size, angle, copies);
+
         var pad = new Vector2(reach + 2f * lineH);
         var cmd = BeginLoose(dl, centre - pad, centre + pad);
+        if (copyCount > 0)
+        {
+            dl.ChannelsSplit(2);
+            dl.ChannelsSetCurrent(1);
+        }
+
         var first = dl.VtxBuffer.Size;
+        var textCol = Colour(e.Color, e.Opacity);
+        wallLines.Clear();
 
         var rows = Math.Min((int)MathF.Ceiling(reach / lineH) + 1, 100);
         for (var r = -rows; r <= rows; r++)
@@ -128,34 +144,54 @@ internal sealed partial class EffectPainter
 
             var reps = (int)MathF.Ceiling(2f * reach / w) + 2;
             var at = new Vector2(centre.X - reach - (float)shift, centre.Y + r * lineH - size * 0.5f);
-            DrawStyled(dl, font, size, at, WallRow(unit, reps), e, angle);
+            var row = WallRow(unit, reps);
+            wallLines.Add((at, row));
+            cost.TextDraws++;
+            dl.AddText(font, size, at, textCol, row);
         }
 
-        var vtx = dl.VtxBuffer.Data;
-        var end = dl.VtxBuffer.Size;
-        if (MathF.Abs(angle) >= 1e-3f)
-            for (var i = first; i < end; i++)
-                vtx[i].Pos = centre + Rotate(vtx[i].Pos - centre, angle);
-
-        // Every glyph is one quad. Keep those whose middle is on a blob,
-        // faded towards its edge when feathered.
         var feather = Math.Clamp(e.Feather, 0f, 1f);
-        for (var i = first; i < end; i += 4)
-        {
-            var n = Math.Min(4, end - i);
-            var mid = Vector2.Zero;
-            for (var j = 0; j < n; j++) mid += vtx[i + j].Pos;
-            mid /= n;
+        glyphs.Clear();
+        TurnAndFade(dl, first, centre, angle, blobs, feather, copyCount > 0);
 
-            var a = 0f;
-            foreach (var b in blobs)
+        if (copyCount > 0)
+        {
+            // The copies need the texture each glyph came from. Dalamud's
+            // atlases can span several; when this text used more than one,
+            // the copies are laid out like the text instead.
+            var tex = OneTexture(dl);
+            dl.ChannelsSetCurrent(0);
+            var shadowCol = Colour(e.ShadowColor, e.Opacity);
+            var outlineCol = Colour(e.OutlineColor, e.Opacity);
+
+            if (tex is { } one)
             {
-                var minHalf = MathF.Min(b.Half.X, b.Half.Y);
-                a = MathF.Max(a, EdgeAlpha(b, Math.Clamp(b.Rounding, 0f, minHalf), feather * minHalf, mid));
+                dl.PushTextureID(one);
+                for (var c = 0; c < copyCount; c++)
+                {
+                    var (off, of, alpha) = copies[c];
+                    CopyGlyphs(dl, off, Faded(of == CopyOf.Shadow ? shadowCol : outlineCol, alpha));
+                }
+
+                dl.PopTextureID();
+            }
+            else
+            {
+                var copiesFirst = dl.VtxBuffer.Size;
+                for (var c = 0; c < copyCount; c++)
+                {
+                    var (off, of, alpha) = copies[c];
+                    var col = Faded(of == CopyOf.Shadow ? shadowCol : outlineCol, alpha);
+                    var laidOff = Rotate(off, -angle);       // turned with the text below
+                    foreach (var (at, row) in wallLines)
+                        dl.AddText(font, size, at + laidOff, col, row);
+                }
+
+                TurnAndFade(dl, copiesFirst, centre, angle, blobs, feather, false);
             }
 
-            if (a >= 1f) continue;
-            for (var j = 0; j < n; j++) vtx[i + j].Col = Faded(vtx[i + j].Col, a);
+            cost.TextDraws += copyCount * wallLines.Count;
+            dl.ChannelsMerge();
         }
 
         EndLoose(dl, cmd, clipMin, clipMax);
@@ -174,6 +210,86 @@ internal sealed partial class EffectPainter
         if (wallRows.TryGetValue((unit, reps), out var row)) return row;
         if (wallRows.Count > 512) wallRows.Clear();
         return wallRows[(unit, reps)] = string.Concat(System.Linq.Enumerable.Repeat(unit, reps));
+    }
+
+    private readonly List<(Vector2 At, string Row)> wallLines = new(64);
+
+    /// Turns the glyph quads from `first` on round `centre`, then fades each
+    /// by how far its middle is inside the blobs: those off every blob
+    /// vanish. With `collect`, the ones that show go into `glyphs`.
+    private unsafe void TurnAndFade(ImDrawListPtr dl, int first, Vector2 centre, float angle, List<Blob> blobs,
+                                    float feather, bool collect)
+    {
+        var vtx = dl.VtxBuffer.Data;
+        var end = dl.VtxBuffer.Size;
+        if (MathF.Abs(angle) >= 1e-3f)
+            for (var i = first; i < end; i++)
+                vtx[i].Pos = centre + Rotate(vtx[i].Pos - centre, angle);
+
+        for (var i = first; i < end; i += 4)
+        {
+            var n = Math.Min(4, end - i);
+            var mid = Vector2.Zero;
+            for (var j = 0; j < n; j++) mid += vtx[i + j].Pos;
+            mid /= n;
+
+            var a = 0f;
+            foreach (var b in blobs)
+            {
+                var minHalf = MathF.Min(b.Half.X, b.Half.Y);
+                a = MathF.Max(a, EdgeAlpha(b, Math.Clamp(b.Rounding, 0f, minHalf), feather * minHalf, mid));
+            }
+
+            if (collect && a > 0f && n == 4)
+                glyphs.Add(new Glyph(vtx[i].Pos, vtx[i + 1].Pos, vtx[i + 2].Pos, vtx[i + 3].Pos,
+                                     vtx[i].Uv, vtx[i + 1].Uv, vtx[i + 2].Uv, vtx[i + 3].Uv, a));
+
+            if (a >= 1f) continue;
+            for (var j = 0; j < n; j++) vtx[i + j].Col = Faded(vtx[i + j].Col, a);
+        }
+    }
+
+    /// The one texture the current channel's commands draw with, or null
+    /// when they use more than one (or none).
+    private static unsafe ImTextureID? OneTexture(ImDrawListPtr dl)
+    {
+        ImTextureID? tex = null;
+        var cmds = dl.CmdBuffer.Data;
+        for (var i = 0; i < dl.CmdBuffer.Size; i++)
+        {
+            if (cmds[i].ElemCount == 0) continue;
+            if (tex is { } t && !t.Equals(cmds[i].TextureId)) return null;
+            tex = cmds[i].TextureId;
+        }
+
+        return tex;
+    }
+
+    /// One glyph's quad as drawn, and how much of it shows.
+    private readonly record struct Glyph(Vector2 P0, Vector2 P1, Vector2 P2, Vector2 P3,
+                                         Vector2 Uv0, Vector2 Uv1, Vector2 Uv2, Vector2 Uv3, float Alpha);
+
+    private readonly List<Glyph> glyphs = new(1024);
+
+    /// Most quads reserved at once: one reservation must stay well inside
+    /// 16-bit indices, which PrimReserve starts a new vertex offset for.
+    private const int CopyChunk = 2048;
+
+    /// Every glyph in `glyphs` again, moved by `offset`, in `col` faded as
+    /// the glyph is.
+    private void CopyGlyphs(ImDrawListPtr dl, Vector2 offset, uint col)
+    {
+        for (var start = 0; start < glyphs.Count; start += CopyChunk)
+        {
+            var count = Math.Min(CopyChunk, glyphs.Count - start);
+            dl.PrimReserve(6 * count, 4 * count);
+            for (var g = start; g < start + count; g++)
+            {
+                var q = glyphs[g];
+                dl.PrimQuadUV(q.P0 + offset, q.P1 + offset, q.P2 + offset, q.P3 + offset,
+                              q.Uv0, q.Uv1, q.Uv2, q.Uv3, Faded(col, q.Alpha));
+            }
+        }
     }
 
     /// Shadow, outline, then the text, laid out at `at` before the caller
