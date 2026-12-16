@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -11,9 +11,11 @@ using static TerraFX.Interop.DirectX.DirectX;
 
 namespace BoneCensor;
 
-/// Pixelate drawn by a pixel shader: one quad a blob, from an ImGui draw
-/// callback, instead of a textured quad a cell built on the CPU (up to
-/// thousands a region; 0.3-0.4 ms a region in a crowd, 2026-12-16).
+/// Blob fills drawn by pixel shaders (shapes.hlsl), one quad a blob, from
+/// an ImGui draw callback. Pixelate, instead of a textured quad a cell
+/// built on the CPU (up to thousands a region; 0.3 ms a region in a crowd);
+/// feathered fills (box, noise), instead of a polygon a piece of the fade
+/// (~70 us a blob), both 2026-12-16.
 ///
 /// Queue adds the blob's parameters and a callback to the draw list; when
 /// Dalamud renders the list, on the render thread, the callback draws it
@@ -21,9 +23,11 @@ namespace BoneCensor;
 /// state back. Everything happens within the same frame: our Draw queues,
 /// then ImGui renders. If the shaders can't be made, or a draw fails,
 /// Queue returns false and the painter draws on the CPU as before.
-internal sealed unsafe class PixelateGpu : IDisposable
+internal sealed unsafe class GpuShapes : IDisposable
 {
-    /// Matches cbuffer Params in pixelate.hlsl: 16-byte rows.
+    public enum Kind { Pixelate, Fill, Solid }
+
+    /// Matches cbuffer Params in shapes.hlsl: 16-byte rows.
     [StructLayout(LayoutKind.Sequential)]
     public struct Params
     {
@@ -35,8 +39,17 @@ internal sealed unsafe class PixelateGpu : IDisposable
         public Vector2 GridY;
         public float Cell, Rounding;
         public float FadeW, Opacity, Smooth, Pad;
-        public nint Frame;        // SRV; not in the constant buffer, read before upload
+        public Vector4 Colour;
+        public Vector2 UvAt, UvPerPx;
+
+        // Not in the constant buffer:
+        public nint Frame;        // SRV: the frame capture, or the fill's texture
+        public Kind Kind;
     }
+
+    /// An ImGui colour (ABGR bytes) as straight RGBA.
+    public static Vector4 Rgba(uint col)
+        => new((col & 0xFF) / 255f, ((col >> 8) & 0xFF) / 255f, ((col >> 16) & 0xFF) / 255f, (col >> 24) / 255f);
 
     // The constant buffer is Params up to Frame.
     private static readonly int ConstantBytes = (int)Marshal.OffsetOf<Params>(nameof(Params.Frame));
@@ -45,18 +58,26 @@ internal sealed unsafe class PixelateGpu : IDisposable
     // painter draws, on one thread.
     private static Params[] queue = new Params[64];
     private static int queued;
-    private static PixelateGpu? live;
+    private static GpuShapes? live;
 
     private ID3D11Device* device;
     private ID3D11DeviceContext* context;
     private ID3D11VertexShader* vs;
-    private ID3D11PixelShader* ps;
+    private ID3D11PixelShader* psPixelate;
+    private ID3D11PixelShader* psFill;
+    private ID3D11PixelShader* psSolid;
     private ID3D11Buffer* constants;
     private ID3D11SamplerState* point;
     private bool ready, failed;
 
+    /// Lab > Debug can turn the GPU path off, to compare it with the CPU's.
+    public static bool Enabled = true;
+
     /// Made, and not given up on: Queue will draw.
-    public bool Usable => ready && !failed;
+    public bool Usable => ready && !failed && Enabled;
+
+    /// For Lab > Debug: what the GPU path is doing.
+    public string Status => failed ? "failed, see the log" : !ready ? "not made yet" : Enabled ? "on" : "off";
 
     /// Before any Queue in a frame.
     public void BeginFrame()
@@ -65,11 +86,11 @@ internal sealed unsafe class PixelateGpu : IDisposable
         if (!ready && !failed) Init();
     }
 
-    /// Adds a pixelated blob to `dl`. False when it can't be drawn on the
-    /// GPU; the caller then draws it on the CPU.
+    /// Adds a blob to `dl`. False when it can't be drawn on the GPU; the
+    /// caller then draws it on the CPU.
     public bool Queue(ImDrawListPtr dl, in Params p)
     {
-        if (!Usable || p.Frame == 0) return false;
+        if (!Usable || (p.Frame == 0 && p.Kind != Kind.Solid)) return false;
 
         if (queued == queue.Length) Array.Resize(ref queue, queue.Length * 2);
         var index = queued++;
@@ -98,7 +119,7 @@ internal sealed unsafe class PixelateGpu : IDisposable
         {
             // An exception must not leave an unmanaged callback.
             self.failed = true;
-            Svc.Log.Error(ex, "[BoneCensor] Pixelate shader failed; drawing on the CPU from now on");
+            Svc.Log.Error(ex, "[BoneCensor] Shape shaders failed; drawing on the CPU from now on");
         }
     }
 
@@ -122,14 +143,22 @@ internal sealed unsafe class PixelateGpu : IDisposable
         ctx->IASetInputLayout(null);
         ctx->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY.D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         ctx->VSSetShader(vs, null, 0);
-        ctx->PSSetShader(ps, null, 0);
+        ctx->PSSetShader(p.Kind switch { Kind.Pixelate => psPixelate, Kind.Fill => psFill, _ => psSolid }, null, 0);
         var cb = constants;
         ctx->VSSetConstantBuffers(0, 1, &cb);
         ctx->PSSetConstantBuffers(0, 1, &cb);
-        var srv = (ID3D11ShaderResourceView*)p.Frame;
-        ctx->PSSetShaderResources(0, 1, &srv);
-        var s = point;
-        ctx->PSSetSamplers(0, 1, &s);
+        if (p.Kind != Kind.Solid)
+        {
+            var srv = (ID3D11ShaderResourceView*)p.Frame;
+            ctx->PSSetShaderResources(0, 1, &srv);
+        }
+        if (p.Kind == Kind.Pixelate)
+        {
+            // Fills keep Dalamud's sampler, to look as ImGui draws them.
+            var s = point;
+            ctx->PSSetSamplers(0, 1, &s);
+        }
+
         ctx->Draw(4, 0);
     }
 
@@ -148,14 +177,20 @@ internal sealed unsafe class PixelateGpu : IDisposable
 
             var src = ReadShader();
             var vsCode = Compile(src, "vs_main", "vs_4_0");
-            var psCode = Compile(src, "ps_main", "ps_4_0");
+            var pixelateCode = Compile(src, "ps_pixelate", "ps_4_0");
+            var fillCode = Compile(src, "ps_fill", "ps_4_0");
+            var solidCode = Compile(src, "ps_solid", "ps_4_0");
 
             ID3D11VertexShader* v;
             fixed (byte* c = vsCode) Check(device->CreateVertexShader(c, (nuint)vsCode.Length, null, &v));
             vs = v;
             ID3D11PixelShader* f;
-            fixed (byte* c = psCode) Check(device->CreatePixelShader(c, (nuint)psCode.Length, null, &f));
-            ps = f;
+            fixed (byte* c = pixelateCode) Check(device->CreatePixelShader(c, (nuint)pixelateCode.Length, null, &f));
+            psPixelate = f;
+            fixed (byte* c = fillCode) Check(device->CreatePixelShader(c, (nuint)fillCode.Length, null, &f));
+            psFill = f;
+            fixed (byte* c = solidCode) Check(device->CreatePixelShader(c, (nuint)solidCode.Length, null, &f));
+            psSolid = f;
 
             var bd = new D3D11_BUFFER_DESC
             {
@@ -182,27 +217,31 @@ internal sealed unsafe class PixelateGpu : IDisposable
 
             ready = true;
             live = this;
-            Svc.Log.Information("[BoneCensor] Pixelate shader ready");
+            Svc.Log.Information("[BoneCensor] Shape shaders ready");
         }
         catch (Exception ex)
         {
             failed = true;
-            Svc.Log.Warning(ex, "[BoneCensor] Pixelate shader unavailable; drawing on the CPU");
+            Svc.Log.Warning(ex, "[BoneCensor] Shape shaders unavailable; drawing on the CPU");
         }
     }
 
     private static byte[] ReadShader()
     {
-        using var s = typeof(PixelateGpu).Assembly.GetManifestResourceStream("BoneCensor.pixelate.hlsl")
-                      ?? throw new FileNotFoundException("pixelate.hlsl isn't embedded");
+        using var s = typeof(GpuShapes).Assembly.GetManifestResourceStream("BoneCensor.shapes.hlsl")
+                      ?? throw new FileNotFoundException("shapes.hlsl isn't embedded");
         using var m = new MemoryStream();
         s.CopyTo(m);
-        return m.ToArray();
+
+        // d3dcompiler rejects a byte order mark ("1:1: unexpected invalid
+        // token"); editors and scripts add one easily.
+        var bytes = m.ToArray();
+        return bytes is [0xEF, 0xBB, 0xBF, ..] ? bytes[3..] : bytes;
     }
 
     private static byte[] Compile(byte[] src, string entry, string target)
     {
-        var name = Encoding.ASCII.GetBytes("pixelate.hlsl\0");
+        var name = Encoding.ASCII.GetBytes("shapes.hlsl\0");
         var ep = Encoding.ASCII.GetBytes(entry + "\0");
         var tg = Encoding.ASCII.GetBytes(target + "\0");
         const uint optimizationLevel3 = 1u << 15;
@@ -220,7 +259,7 @@ internal sealed unsafe class PixelateGpu : IDisposable
                 var msg = errors != null
                     ? Encoding.ASCII.GetString((byte*)errors->GetBufferPointer(), (int)errors->GetBufferSize())
                     : $"HRESULT 0x{hr.Value:X8}";
-                throw new InvalidOperationException($"pixelate.hlsl {entry}: {msg}");
+                throw new InvalidOperationException($"shapes.hlsl {entry}: {msg}");
             }
 
             return new ReadOnlySpan<byte>(code->GetBufferPointer(), (int)code->GetBufferSize()).ToArray();
@@ -243,7 +282,9 @@ internal sealed unsafe class PixelateGpu : IDisposable
         if (live == this) live = null;
         ready = false;
         if (vs != null) { vs->Release(); vs = null; }
-        if (ps != null) { ps->Release(); ps = null; }
+        if (psPixelate != null) { psPixelate->Release(); psPixelate = null; }
+        if (psFill != null) { psFill->Release(); psFill = null; }
+        if (psSolid != null) { psSolid->Release(); psSolid = null; }
         if (constants != null) { constants->Release(); constants = null; }
         if (point != null) { point->Release(); point = null; }
         if (context != null) { context->Release(); context = null; }

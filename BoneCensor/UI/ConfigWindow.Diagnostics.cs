@@ -414,6 +414,13 @@ internal sealed partial class ConfigWindow
              "quads are most of it. Smooth pixelation draws four quads per cell, and feathered blur " +
              "two to four passes. The settings window's previews aren't counted.");
 
+        var onGpu = GpuShapes.Enabled;
+        if (ImGui.Checkbox("Draw pixelate, feathered boxes and noise on the GPU", ref onGpu)) GpuShapes.Enabled = onGpu;
+        ImGui.SameLine();
+        Help("Pixel shaders draw these as one quad a blob. Off, the CPU draws them as before; for " +
+             "comparing the two. Not saved: it's on again next time the plugin loads.");
+        ImGui.TextDisabled($"GPU shapes: {painter.GpuStatus}.");
+
         if (Tracy.Running)
             ImGui.TextDisabled(Tracy.Connected
                                    ? "Tracy: profiler connected."

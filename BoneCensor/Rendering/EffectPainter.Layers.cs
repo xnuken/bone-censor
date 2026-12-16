@@ -99,32 +99,20 @@ internal sealed partial class EffectPainter
         // On the GPU when it can: one quad, the cells worked out per pixel.
         // Only on the background list, whose display is the main viewport's;
         // the settings previews draw on the CPU.
-        if (dl.Handle == ImGui.GetBackgroundDrawList().Handle)
+        if (OnGpu(dl))
         {
-            var vp = ImGui.GetMainViewport();
-            var minHalf = MathF.Min(b.Half.X, b.Half.Y);
-            var p = new PixelateGpu.Params
-            {
-                DisplayPos = vp.Pos,
-                DisplaySize = vp.Size,
-                QuadMin = b.Min,
-                QuadMax = b.Max,
-                ViewPos = vpPos,
-                ViewSize = vpSize,
-                BlobCentre = b.Centre,
-                BlobHalf = b.Half,
-                GridOrigin = origin,
-                GridX = ax / cell,
-                GridY = ay / cell,
-                Cell = cell,
-                Rounding = Math.Clamp(b.Rounding, 0f, minHalf),
-                FadeW = fadeOn ? fadeW : 0f,
-                Opacity = Math.Clamp(e.Opacity, 0f, 1f),
-                Smooth = e.Smooth ? 1f : 0f,
-                Frame = (nint)tex.Handle.Handle,
-            };
+            var p = BlobParams(b, GpuShapes.Kind.Pixelate);
+            p.ViewPos = vpPos;
+            p.ViewSize = vpSize;
+            p.GridOrigin = origin;
+            p.GridX = ax / cell;
+            p.GridY = ay / cell;
+            p.Cell = cell;
+            p.Opacity = Math.Clamp(e.Opacity, 0f, 1f);
+            p.Smooth = e.Smooth ? 1f : 0f;
+            p.Frame = (nint)tex.Handle.Handle;
 
-            if (pixelateGpu.Queue(dl, p))
+            if (gpu.Queue(dl, p))
             {
                 cost.PixelQuads++;
                 return;
@@ -220,10 +208,54 @@ internal sealed partial class EffectPainter
             FillBand(dl, n, Vector2.UnitY, y - 0.5f, y + 0.5f, Vector2.Zero, col);
     }
 
+    // ---- the GPU path (GpuShapes) ------------------------------------------
+
+    /// Whether `dl` can take GPU draws: the background list, whose display
+    /// is the main viewport's. The settings previews draw on the CPU.
+    private static unsafe bool OnGpu(ImDrawListPtr dl) => dl.Handle == ImGui.GetBackgroundDrawList().Handle;
+
+    /// The parameters every GPU draw of a blob shares: where, its shape, and
+    /// its feather as set by SetFade.
+    private GpuShapes.Params BlobParams(in Blob b, GpuShapes.Kind kind)
+    {
+        var vp = ImGui.GetMainViewport();
+        return new GpuShapes.Params
+        {
+            DisplayPos = vp.Pos,
+            DisplaySize = vp.Size,
+            QuadMin = b.Min,
+            QuadMax = b.Max,
+            BlobCentre = b.Centre,
+            BlobHalf = b.Half,
+            Rounding = Math.Clamp(b.Rounding, 0f, MathF.Min(b.Half.X, b.Half.Y)),
+            FadeW = fadeOn ? fadeW : 0f,
+            Kind = kind,
+        };
+    }
+
+    /// The whole blob filled and feathered on the GPU: `tex` at
+    /// uvAt + position * uvPerPx times `col`, or `col` alone when tex is 0.
+    /// False when it has to be drawn on the CPU.
+    private bool GpuFill(ImDrawListPtr dl, in Blob b, uint col, nint tex, Vector2 uvAt, Vector2 uvPerPx)
+    {
+        if (!OnGpu(dl)) return false;
+        var p = BlobParams(b, tex == 0 ? GpuShapes.Kind.Solid : GpuShapes.Kind.Fill);
+        p.Colour = GpuShapes.Rgba(col);
+        p.UvAt = uvAt;
+        p.UvPerPx = uvPerPx;
+        p.Frame = tex;
+        return gpu.Queue(dl, p);
+    }
+
     private void Box(ImDrawListPtr dl, in Blob b, CensorEffect e)
     {
-        if (fadeOn) FillFaded(dl, shapePts, Shape(b), Colour(e.Color, e.Opacity), white, Vector2.Zero);
-        else dl.AddRectFilled(b.Min, b.Max, Colour(e.Color, e.Opacity), b.Rounding);
+        var fill = Colour(e.Color, e.Opacity);
+        if (fadeOn)
+        {
+            if (!GpuFill(dl, b, fill, 0, Vector2.Zero, Vector2.Zero))
+                FillFaded(dl, shapePts, Shape(b), fill, white, Vector2.Zero);
+        }
+        else dl.AddRectFilled(b.Min, b.Max, fill, b.Rounding);
 
         if (e.OutlineWidth <= 0f) return;
 
@@ -280,8 +312,11 @@ internal sealed partial class EffectPainter
         }
 
         var uvPerPx = span / size;
+        var uvAt = new Vector2(ox, oy) - b.Min * uvPerPx;
+        if (GpuFill(dl, b, col, (nint)tex.Handle.Handle, uvAt, uvPerPx)) return;
+
         dl.PushTextureID(tex.Handle);
-        FillFaded(dl, shapePts, Shape(b), col, new Vector2(ox, oy) - b.Min * uvPerPx, uvPerPx);
+        FillFaded(dl, shapePts, Shape(b), col, uvAt, uvPerPx);
         dl.PopTextureID();
     }
 

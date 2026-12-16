@@ -85,11 +85,14 @@ internal sealed partial class EffectPainter : IDisposable
 
     public EffectPainter(FrameCost cost) => this.cost = cost;
 
-    private readonly PixelateGpu pixelateGpu = new();
+    private readonly GpuShapes gpu = new();
+
+    /// What the GPU path is doing, for Lab > Debug.
+    public string GpuStatus => gpu.Status;
 
     public void Dispose()
     {
-        pixelateGpu.Dispose();
+        gpu.Dispose();
         noiseGrey?.Dispose();
         noiseColour?.Dispose();
         DropScreen();
@@ -101,7 +104,7 @@ internal sealed partial class EffectPainter : IDisposable
     public void BeginFrame()
     {
         ++frame;
-        pixelateGpu.BeginFrame();
+        gpu.BeginFrame();
         if (screen != null && frame - screenUsed > ScreenIdleFrames) DropScreen();
 
         if (frame % 600 != 0) return;

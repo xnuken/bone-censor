@@ -31,7 +31,7 @@ Rules support per-race and per-player offsets, auto-fitting from the character's
   <!-- The look shared with screen-censor: its themes and the numbers the rest is worked out from. -->
   <ItemGroup>
     <EmbeddedResource Include="UI\Theme\tokens.json" LogicalName="BoneCensor.tokens.json" />
-    <EmbeddedResource Include="Rendering\Gpu\pixelate.hlsl" LogicalName="BoneCensor.pixelate.hlsl" />
+    <EmbeddedResource Include="Rendering\Gpu\shapes.hlsl" LogicalName="BoneCensor.shapes.hlsl" />
   </ItemGroup>
   <!-- Tracy's client, for profiling: Debug builds only, and only once
        Tracy/build-client.sh has made it. Release builds never carry it. -->
