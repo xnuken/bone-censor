@@ -60,7 +60,7 @@ internal sealed partial class EffectPainter
     /// cell once per sample, the k-th at 1/k opacity, which averages them.
     /// The grid sits on the screen, or on the region and turned with the
     /// body. Cells on the shape's edge are cut to it.
-    private void Pixelate(ImDrawListPtr dl, in Blob b, in PaintTarget t, CensorEffect e)
+    private unsafe void Pixelate(ImDrawListPtr dl, in Blob b, in PaintTarget t, CensorEffect e)
     {
         var tex = ScreenTexture();
         if (tex == null)
@@ -94,6 +94,41 @@ internal sealed partial class EffectPainter
             origin = vpPos;
             ax = new Vector2(cell, 0f);
             ay = new Vector2(0f, cell);
+        }
+
+        // On the GPU when it can: one quad, the cells worked out per pixel.
+        // Only on the background list, whose display is the main viewport's;
+        // the settings previews draw on the CPU.
+        if (dl.Handle == ImGui.GetBackgroundDrawList().Handle)
+        {
+            var vp = ImGui.GetMainViewport();
+            var minHalf = MathF.Min(b.Half.X, b.Half.Y);
+            var p = new PixelateGpu.Params
+            {
+                DisplayPos = vp.Pos,
+                DisplaySize = vp.Size,
+                QuadMin = b.Min,
+                QuadMax = b.Max,
+                ViewPos = vpPos,
+                ViewSize = vpSize,
+                BlobCentre = b.Centre,
+                BlobHalf = b.Half,
+                GridOrigin = origin,
+                GridX = ax / cell,
+                GridY = ay / cell,
+                Cell = cell,
+                Rounding = Math.Clamp(b.Rounding, 0f, minHalf),
+                FadeW = fadeOn ? fadeW : 0f,
+                Opacity = Math.Clamp(e.Opacity, 0f, 1f),
+                Smooth = e.Smooth ? 1f : 0f,
+                Frame = (nint)tex.Handle.Handle,
+            };
+
+            if (pixelateGpu.Queue(dl, p))
+            {
+                cost.PixelQuads++;
+                return;
+            }
         }
 
         // Cells covering the blob, in grid steps.

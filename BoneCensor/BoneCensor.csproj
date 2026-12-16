@@ -31,11 +31,20 @@ Rules support per-race and per-player offsets, auto-fitting from the character's
   <!-- The look shared with screen-censor: its themes and the numbers the rest is worked out from. -->
   <ItemGroup>
     <EmbeddedResource Include="UI\Theme\tokens.json" LogicalName="BoneCensor.tokens.json" />
+    <EmbeddedResource Include="Rendering\Gpu\pixelate.hlsl" LogicalName="BoneCensor.pixelate.hlsl" />
   </ItemGroup>
   <!-- Tracy's client, for profiling: Debug builds only, and only once
        Tracy/build-client.sh has made it. Release builds never carry it. -->
   <ItemGroup Condition="'$(Configuration)' != 'Release' And Exists('Tracy\TracyClient.dll')">
     <None Include="Tracy\TracyClient.dll" CopyToOutputDirectory="PreserveNewest" Link="TracyClient.dll" />
+  </ItemGroup>
+  <!-- Dalamud ships TerraFX; its copy, so we share one set of D3D11 bindings
+       with Dalamud (the pixelate shader). -->
+  <ItemGroup>
+    <Reference Include="TerraFX.Interop.Windows">
+      <HintPath>$(DalamudLibPath)TerraFX.Interop.Windows.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />

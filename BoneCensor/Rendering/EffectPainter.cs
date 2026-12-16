@@ -85,8 +85,11 @@ internal sealed partial class EffectPainter : IDisposable
 
     public EffectPainter(FrameCost cost) => this.cost = cost;
 
+    private readonly PixelateGpu pixelateGpu = new();
+
     public void Dispose()
     {
+        pixelateGpu.Dispose();
         noiseGrey?.Dispose();
         noiseColour?.Dispose();
         DropScreen();
@@ -98,6 +101,7 @@ internal sealed partial class EffectPainter : IDisposable
     public void BeginFrame()
     {
         ++frame;
+        pixelateGpu.BeginFrame();
         if (screen != null && frame - screenUsed > ScreenIdleFrames) DropScreen();
 
         if (frame % 600 != 0) return;
