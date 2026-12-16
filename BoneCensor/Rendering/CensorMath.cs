@@ -183,6 +183,21 @@ internal static class CensorMath
         return n;
     }
 
+    /// How much to fade each of `n` stacked copies, each drawn at
+    /// `copyAlpha`, so that together they show `a` times as much as
+    /// unfaded. Fading every copy by `a` instead leaves a stack of 8 nearly
+    /// solid (1 - 0.5^8 at half), so a feathered outline kept its strength
+    /// while the text over it faded.
+    internal static float CopyFade(float a, int n, float copyAlpha)
+    {
+        a = Math.Clamp(a, 0f, 1f);
+        if (n <= 1 || copyAlpha <= 0f || a >= 1f) return a;
+        copyAlpha = MathF.Min(copyAlpha, 1f);
+        var whole = 1f - MathF.Pow(1f - copyAlpha, n);
+        var each = 1f - MathF.Pow(1f - a * whole, 1f / n);
+        return Math.Clamp(each / copyAlpha, 0f, 1f);
+    }
+
     private static Vector2 Ring(int i)
     {
         var a = i * MathF.PI / 4f;

@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Dalamud.Bindings.ImGui;
 using static BoneCensor.CensorMath;
 
@@ -83,8 +84,7 @@ internal sealed partial class EffectPainter
         if (options.Count == 0) return;
 
         var font = ImGui.GetFont();
-        var baseSize = ImGui.GetFontSize();
-        if (baseSize < 1f) return;
+        if (font.FontSize < 1f) return;
 
         var lo = blobs[0].Min;
         var hi = blobs[0].Max;
@@ -104,37 +104,30 @@ internal sealed partial class EffectPainter
         if (lineH < 2f) return;
 
         var size = lineH * 0.8f;
-        var scale = size / baseSize;
+        var scale = size / font.FontSize;
         var angle = Upright(Radians(e.Angle) + (e.FollowBody ? t.BodyAngle : 0f));
         var pick = Pick(e, t.Seed, options);
         var drift = Environment.TickCount64 / 1000.0 * e.Scroll * 2.0 * t.Extent;
+        var feather = Math.Clamp(e.Feather, 0f, 1f);
 
-        // Shadow and outline are copies of the glyphs. Laying a row out costs
-        // far more than copying its quads, and with both on every row was laid
-        // out 18 times (half the censor's frame time in a crowd, 2026-12-16).
-        // So each row is laid out once, in channel 1, and the copies are
-        // written from its quads into channel 0, which is drawn under it.
-        Span<(Vector2 Offset, CopyOf Of, float Alpha)> copies = stackalloc (Vector2, CopyOf, float)[MaxTextCopies];
-        var copyCount = TextCopies(e.Shadow, e.ShadowOffset, e.ShadowSoftness, e.OutlineWidth, size, angle, copies);
-
-        var pad = new Vector2(reach + 2f * lineH);
-        var cmd = BeginLoose(dl, centre - pad, centre + pad);
-        if (copyCount > 0)
-        {
-            dl.ChannelsSplit(2);
-            dl.ChannelsSetCurrent(1);
-        }
-
-        var first = dl.VtxBuffer.Size;
-        var textCol = Colour(e.Color, e.Opacity);
-        wallLines.Clear();
+        // The glyph quads are placed here, already turned, rather than laid
+        // out with AddText and turned after: laying out cost most of the
+        // wall, and most of the square it covered was outside the blobs
+        // (drawn at alpha 0). Only glyphs that show are kept, with how much.
+        var ux = Rotate(Vector2.UnitX, angle) * scale;
+        var uy = Rotate(Vector2.UnitY, angle) * scale;
+        var cullLo = lo - Vector2.One;          // EdgeAlpha counts half a pixel out as in
+        var cullHi = hi + Vector2.One;
+        glyphs.Clear();
+        var zone = Tracy.Begin(PlaceZone);
 
         var rows = Math.Min((int)MathF.Ceiling(reach / lineH) + 1, 100);
         for (var r = -rows; r <= rows; r++)
         {
-            var (unit, unitW) = WallUnit(options.Values[e.WallSameLine ? pick : Mod(pick + r, options.Count)]);
-            var w = unitW * scale;
-            if (w < 1f) continue;
+            var run = WallRun(font, options.Values[e.WallSameLine ? pick : Mod(pick + r, options.Count)]);
+            var w = run.Width * scale;
+            if (w < 1f || run.Glyphs.Length == 0) continue;
+            cost.TextDraws++;
 
             // Alternate rows sit half a unit over, like brickwork, and drift
             // the other way.
@@ -142,153 +135,208 @@ internal sealed partial class EffectPainter
             var shift = (odd ? w * 0.5 - drift : drift) % w;
             if (shift < 0) shift += w;
 
+            // Row origin relative to the centre, in font units (ux, uy carry the scale).
+            var y = (r * lineH - size * 0.5f) / scale;
             var reps = (int)MathF.Ceiling(2f * reach / w) + 2;
-            var at = new Vector2(centre.X - reach - (float)shift, centre.Y + r * lineH - size * 0.5f);
-            var row = WallRow(unit, reps);
-            wallLines.Add((at, row));
-            cost.TextDraws++;
-            dl.AddText(font, size, at, textCol, row);
+            for (var k = 0; k < reps; k++)
+            {
+                var x = (-reach - (float)shift + k * w) / scale;
+                var origin = centre + ux * x + uy * y;
+                foreach (var g in run.Glyphs)
+                {
+                    var p0 = origin + ux * g.Min.X + uy * g.Min.Y;
+                    var p2 = origin + ux * g.Max.X + uy * g.Max.Y;
+                    var mid = (p0 + p2) * 0.5f;
+                    if (mid.X < cullLo.X || mid.Y < cullLo.Y || mid.X > cullHi.X || mid.Y > cullHi.Y) continue;
+
+                    var a = 0f;
+                    foreach (var b in blobs)
+                    {
+                        var minHalf = MathF.Min(b.Half.X, b.Half.Y);
+                        a = MathF.Max(a, EdgeAlpha(b, Math.Clamp(b.Rounding, 0f, minHalf), feather * minHalf, mid));
+                        if (a >= 1f) break;
+                    }
+
+                    if (a <= 0f) continue;
+                    var p1 = origin + ux * g.Max.X + uy * g.Min.Y;
+                    var p3 = origin + ux * g.Min.X + uy * g.Max.Y;
+                    glyphs.Add(new Glyph(p0, p1, p2, p3, g.Uv0, new Vector2(g.Uv1.X, g.Uv0.Y), g.Uv1,
+                                         new Vector2(g.Uv0.X, g.Uv1.Y), a, g.Texture));
+                }
+            }
         }
 
-        var feather = Math.Clamp(e.Feather, 0f, 1f);
-        glyphs.Clear();
-        TurnAndFade(dl, first, centre, angle, blobs, feather, copyCount > 0);
+        Tracy.Value(zone, (ulong)glyphs.Count);
+        Tracy.End(zone);
+        if (glyphs.Count == 0) return;
+        using var emitZone = Tracy.Scope(EmitZone);
+
+        Span<(Vector2 Offset, CopyOf Of, float Alpha)> copies = stackalloc (Vector2, CopyOf, float)[MaxTextCopies];
+        var copyCount = TextCopies(e.Shadow, e.ShadowOffset, e.ShadowSoftness, e.OutlineWidth, size, angle, copies);
+        cost.TextDraws += copyCount * (2 * rows + 1);
+
+        var pad = new Vector2(reach + 2f * lineH);
+        var cmd = BeginLoose(dl, centre - pad, centre + pad);
+
+        // Copies first, so they lie under the text. Where a glyph is
+        // feathered, each group of copies (shadow, outline) is faded so the
+        // group as a whole shows as much as the glyph does.
+        int shadowN = 0, outlineN = 0;
+        float shadowSum = 0f, outlineSum = 0f;
+        for (var c = 0; c < copyCount; c++)
+        {
+            if (copies[c].Of == CopyOf.Shadow) { shadowN++; shadowSum += copies[c].Alpha; }
+            else { outlineN++; outlineSum += copies[c].Alpha; }
+        }
 
         if (copyCount > 0)
         {
-            // The copies need the texture each glyph came from. Dalamud's
-            // atlases can span several; when this text used more than one,
-            // the copies are laid out like the text instead.
-            var tex = OneTexture(dl);
-            dl.ChannelsSetCurrent(0);
-            var shadowCol = Colour(e.ShadowColor, e.Opacity);
-            var outlineCol = Colour(e.OutlineColor, e.Opacity);
-
-            if (tex is { } one)
+            shadowFade.Clear();
+            outlineFade.Clear();
+            foreach (var g in glyphs)
             {
-                dl.PushTextureID(one);
-                for (var c = 0; c < copyCount; c++)
-                {
-                    var (off, of, alpha) = copies[c];
-                    CopyGlyphs(dl, off, Faded(of == CopyOf.Shadow ? shadowCol : outlineCol, alpha));
-                }
-
-                dl.PopTextureID();
+                shadowFade.Add(shadowN > 0 ? CopyFade(g.Alpha, shadowN, shadowSum / shadowN) : 0f);
+                outlineFade.Add(outlineN > 0 ? CopyFade(g.Alpha, outlineN, outlineSum / outlineN) : 0f);
             }
-            else
-            {
-                var copiesFirst = dl.VtxBuffer.Size;
-                for (var c = 0; c < copyCount; c++)
-                {
-                    var (off, of, alpha) = copies[c];
-                    var col = Faded(of == CopyOf.Shadow ? shadowCol : outlineCol, alpha);
-                    var laidOff = Rotate(off, -angle);       // turned with the text below
-                    foreach (var (at, row) in wallLines)
-                        dl.AddText(font, size, at + laidOff, col, row);
-                }
-
-                TurnAndFade(dl, copiesFirst, centre, angle, blobs, feather, false);
-            }
-
-            cost.TextDraws += copyCount * wallLines.Count;
-            dl.ChannelsMerge();
         }
 
+        var shadowCol = Colour(e.ShadowColor, e.Opacity);
+        var outlineCol = Colour(e.OutlineColor, e.Opacity);
+        for (var c = 0; c < copyCount; c++)
+        {
+            var (off, of, alpha) = copies[c];
+            var shadow = of == CopyOf.Shadow;
+            EmitGlyphs(dl, font, off, Faded(shadow ? shadowCol : outlineCol, alpha), shadow ? shadowFade : outlineFade);
+        }
+
+        EmitGlyphs(dl, font, Vector2.Zero, Colour(e.Color, e.Opacity), null);
         EndLoose(dl, cmd, clipMin, clipMax);
     }
 
-    private (string Unit, float Width) WallUnit(string line)
+    private static readonly nint PlaceZone = Tracy.Location("wall: place glyphs");
+    private static readonly nint EmitZone = Tracy.Location("wall: emit");
+
+    /// One glyph of a wall unit, in the font's own units from the pen.
+    private readonly record struct RunGlyph(Vector2 Min, Vector2 Max, Vector2 Uv0, Vector2 Uv1, int Texture);
+
+    private sealed class Run(RunGlyph[] glyphs, float width)
     {
-        if (wallUnits.TryGetValue(line, out var u)) return u;
-        if (wallUnits.Count > 256) wallUnits.Clear();
-        var unit = line + WallGap;
-        return wallUnits[line] = (unit, ImGui.CalcTextSize(unit).X);
+        public readonly RunGlyph[] Glyphs = glyphs;
+        public readonly float Width = width;
     }
 
-    private string WallRow(string unit, int reps)
+    // Wall units by line, for the font they were made with: remade when the
+    // font or its atlas changes (UVs and textures move on a rebuild).
+    private readonly Dictionary<string, Run> wallRuns = new(StringComparer.Ordinal);
+    private nint wallRunsFont;
+    private nint wallRunsTex;
+
+    /// `line` and the gap after it, as glyph quads at the font's size.
+    private unsafe Run WallRun(ImFontPtr font, string line)
     {
-        if (wallRows.TryGetValue((unit, reps), out var row)) return row;
-        if (wallRows.Count > 512) wallRows.Clear();
-        return wallRows[(unit, reps)] = string.Concat(System.Linq.Enumerable.Repeat(unit, reps));
-    }
-
-    private readonly List<(Vector2 At, string Row)> wallLines = new(64);
-
-    /// Turns the glyph quads from `first` on round `centre`, then fades each
-    /// by how far its middle is inside the blobs: those off every blob
-    /// vanish. With `collect`, the ones that show go into `glyphs`.
-    private unsafe void TurnAndFade(ImDrawListPtr dl, int first, Vector2 centre, float angle, List<Blob> blobs,
-                                    float feather, bool collect)
-    {
-        var vtx = dl.VtxBuffer.Data;
-        var end = dl.VtxBuffer.Size;
-        if (MathF.Abs(angle) >= 1e-3f)
-            for (var i = first; i < end; i++)
-                vtx[i].Pos = centre + Rotate(vtx[i].Pos - centre, angle);
-
-        for (var i = first; i < end; i += 4)
+        var atlas = font.ContainerAtlas;
+        var tex = atlas.Textures.Size > 0 ? (nint)atlas.Textures[0].TexID.Handle : 0;
+        if ((nint)font.Handle != wallRunsFont || tex != wallRunsTex || wallRuns.Count > 256)
         {
-            var n = Math.Min(4, end - i);
-            var mid = Vector2.Zero;
-            for (var j = 0; j < n; j++) mid += vtx[i + j].Pos;
-            mid /= n;
-
-            var a = 0f;
-            foreach (var b in blobs)
-            {
-                var minHalf = MathF.Min(b.Half.X, b.Half.Y);
-                a = MathF.Max(a, EdgeAlpha(b, Math.Clamp(b.Rounding, 0f, minHalf), feather * minHalf, mid));
-            }
-
-            if (collect && a > 0f && n == 4)
-                glyphs.Add(new Glyph(vtx[i].Pos, vtx[i + 1].Pos, vtx[i + 2].Pos, vtx[i + 3].Pos,
-                                     vtx[i].Uv, vtx[i + 1].Uv, vtx[i + 2].Uv, vtx[i + 3].Uv, a));
-
-            if (a >= 1f) continue;
-            for (var j = 0; j < n; j++) vtx[i + j].Col = Faded(vtx[i + j].Col, a);
-        }
-    }
-
-    /// The one texture the current channel's commands draw with, or null
-    /// when they use more than one (or none).
-    private static unsafe ImTextureID? OneTexture(ImDrawListPtr dl)
-    {
-        ImTextureID? tex = null;
-        var cmds = dl.CmdBuffer.Data;
-        for (var i = 0; i < dl.CmdBuffer.Size; i++)
-        {
-            if (cmds[i].ElemCount == 0) continue;
-            if (tex is { } t && !t.Equals(cmds[i].TextureId)) return null;
-            tex = cmds[i].TextureId;
+            wallRuns.Clear();
+            wallRunsFont = (nint)font.Handle;
+            wallRunsTex = tex;
         }
 
-        return tex;
+        if (wallRuns.TryGetValue(line, out var run)) return run;
+
+        var list = new List<RunGlyph>(line.Length);
+        var pen = 0f;
+        foreach (var rune in (line + WallGap).EnumerateRunes())
+        {
+            var raw = font.FindGlyph((ushort)Math.Min(rune.Value, 0xFFFF));
+            if (raw == null) continue;
+            var g = new ImFontGlyphPtr(raw);
+            if (g.Visible != 0)
+                list.Add(new RunGlyph(new Vector2(pen + g.X0, g.Y0), new Vector2(pen + g.X1, g.Y1),
+                                      new Vector2(g.U0, g.V0), new Vector2(g.U1, g.V1), (int)g.TextureIndex));
+            pen += g.AdvanceX;
+        }
+
+        return wallRuns[line] = new Run(list.ToArray(), pen);
     }
 
     /// One glyph's quad as drawn, and how much of it shows.
     private readonly record struct Glyph(Vector2 P0, Vector2 P1, Vector2 P2, Vector2 P3,
-                                         Vector2 Uv0, Vector2 Uv1, Vector2 Uv2, Vector2 Uv3, float Alpha);
+                                         Vector2 Uv0, Vector2 Uv1, Vector2 Uv2, Vector2 Uv3, float Alpha,
+                                         int Texture);
 
     private readonly List<Glyph> glyphs = new(1024);
+
+    // Per glyph, the fade for its shadow and outline copies (see CopyFade).
+    private readonly List<float> shadowFade = new(1024);
+    private readonly List<float> outlineFade = new(1024);
 
     /// Most quads reserved at once: one reservation must stay well inside
     /// 16-bit indices, which PrimReserve starts a new vertex offset for.
     private const int CopyChunk = 2048;
 
-    /// Every glyph in `glyphs` again, moved by `offset`, in `col` faded as
-    /// the glyph is.
-    private void CopyGlyphs(ImDrawListPtr dl, Vector2 offset, uint col)
+    /// Every glyph in `glyphs`, moved by `offset`, in `col` faded as the
+    /// glyph is (or by `fade`, per glyph, for copies), each with its atlas
+    /// texture.
+    private unsafe void EmitGlyphs(ImDrawListPtr dl, ImFontPtr font, Vector2 offset, uint col, List<float>? fade)
     {
-        for (var start = 0; start < glyphs.Count; start += CopyChunk)
+        var all = CollectionsMarshal.AsSpan(glyphs);
+        var fades = fade != null ? CollectionsMarshal.AsSpan(fade) : default;
+        var rgb = col & 0x00FFFFFFu;
+        var alpha = (float)(col >> 24);
+        var atlas = font.ContainerAtlas;
+        var texCount = atlas.Textures.Size;
+        for (var tex = 0; tex < texCount; tex++)
         {
-            var count = Math.Min(CopyChunk, glyphs.Count - start);
-            dl.PrimReserve(6 * count, 4 * count);
-            for (var g = start; g < start + count; g++)
+            var count = 0;
+            foreach (ref readonly var g in all)
+                if (g.Texture == tex) count++;
+            if (count == 0) continue;
+
+            dl.PushTextureID(atlas.Textures[tex].TexID);
+            var g0 = 0;
+            while (count > 0)
             {
-                var q = glyphs[g];
-                dl.PrimQuadUV(q.P0 + offset, q.P1 + offset, q.P2 + offset, q.P3 + offset,
-                              q.Uv0, q.Uv1, q.Uv2, q.Uv3, Faded(col, q.Alpha));
+                var n = Math.Min(CopyChunk, count);
+                dl.PrimReserve(6 * n, 4 * n);
+
+                // Written straight into what PrimReserve set aside, as
+                // PrimQuadUV would: one native call a quad, 18 a glyph with
+                // outline and soft shadow, was most of the wall's time.
+                var list = dl.Handle;
+                var vtx = list->VtxWritePtr;
+                var idx = list->IdxWritePtr;
+                var at = list->VtxCurrentIdx;
+                for (var left = n; left > 0; g0++)
+                {
+                    ref readonly var q = ref all[g0];
+                    if (q.Texture != tex) continue;
+                    var a = fade != null ? fades[g0] : q.Alpha;
+                    var c = rgb | ((uint)(alpha * Math.Clamp(a, 0f, 1f) + 0.5f) << 24);
+                    vtx[0].Pos = q.P0 + offset; vtx[0].Uv = q.Uv0; vtx[0].Col = c;
+                    vtx[1].Pos = q.P1 + offset; vtx[1].Uv = q.Uv1; vtx[1].Col = c;
+                    vtx[2].Pos = q.P2 + offset; vtx[2].Uv = q.Uv2; vtx[2].Col = c;
+                    vtx[3].Pos = q.P3 + offset; vtx[3].Uv = q.Uv3; vtx[3].Col = c;
+                    idx[0] = (ushort)at;
+                    idx[1] = (ushort)(at + 1);
+                    idx[2] = (ushort)(at + 2);
+                    idx[3] = (ushort)at;
+                    idx[4] = (ushort)(at + 2);
+                    idx[5] = (ushort)(at + 3);
+                    vtx += 4;
+                    idx += 6;
+                    at += 4;
+                    left--;
+                }
+
+                list->VtxWritePtr = vtx;
+                list->IdxWritePtr = idx;
+                list->VtxCurrentIdx = at;
+                count -= n;
             }
+
+            dl.PopTextureID();
         }
     }
 

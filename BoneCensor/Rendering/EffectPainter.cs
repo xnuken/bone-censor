@@ -37,8 +37,6 @@ internal sealed partial class EffectPainter : IDisposable
 
     // Text wall: one line plus its gap and that unit's width at the base
     // font size; and whole rows of a unit repeated.
-    private readonly Dictionary<string, (string Unit, float Width)> wallUnits = new(StringComparer.Ordinal);
-    private readonly Dictionary<(string Unit, int Reps), string> wallRows = new();
     private const string WallGap = "   ";
 
     // Last sticker image actually drawn per region and layer, shown while the

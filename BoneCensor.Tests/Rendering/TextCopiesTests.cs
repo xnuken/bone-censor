@@ -54,4 +54,28 @@ public class TextCopiesTests
         Assert.All(c[9..], x => Assert.Equal(CopyOf.Outline, x.Of));
         Assert.All(c[9..], x => Assert.Equal(2f, x.Offset.Length(), 4));
     }
+
+    [Theory]
+    [InlineData(8, 1f)]
+    [InlineData(9, 0.233f)]
+    [InlineData(1, 1f)]
+    public void FadedCopiesStackToTheGlyphsShare(int n, float copyAlpha)
+    {
+        var whole = 1f - MathF.Pow(1f - copyAlpha, n);
+        foreach (var a in new[] { 0.1f, 0.5f, 0.9f })
+        {
+            var each = copyAlpha * CopyFade(a, n, copyAlpha);
+            var stacked = 1f - MathF.Pow(1f - each, n);
+            Assert.Equal(a * whole, stacked, 4);
+        }
+    }
+
+    [Fact]
+    public void CopyFadeLeavesTheEndsAlone()
+    {
+        Assert.Equal(1f, CopyFade(1f, 8, 1f));
+        Assert.Equal(0f, CopyFade(0f, 8, 1f));
+        // Each outline copy at half the glyph's share would stack to 99.6%.
+        Assert.True(CopyFade(0.5f, 8, 1f) < 0.1f);
+    }
 }
