@@ -59,7 +59,7 @@ internal sealed partial class ConfigWindow
     {
         if (cfg.Rules.Count == 0)
         {
-            ImGui.TextDisabled("No rules yet: add one on the Regions tab.");
+            ImGui.TextDisabled("No regions yet: add one on the Regions tab.");
             return;
         }
 
@@ -67,7 +67,7 @@ internal sealed partial class ConfigWindow
         var rule = cfg.Rules.Find(r => r.Id == selectedRule) ?? cfg.Rules[0];
         selectedRule = rule.Id;
         ImGui.SetNextItemWidth(-ImGui.GetFontSize() * 3f);
-        if (ImGui.BeginCombo("Rule", RuleLabel(rule)))
+        if (ImGui.BeginCombo("Region", RuleLabel(rule)))
         {
             foreach (var r in cfg.Rules)
             {
@@ -96,8 +96,8 @@ internal sealed partial class ConfigWindow
         var v = skeletonView;
         v.Highlight = labBone;
         v.DrawToolbar(pickerFrozen ? $"{pose.Name}'s pose, frozen" : $"{pose.Name}'s skeleton",
-                      "Click a bone for the rule's Bone A, right-click one for Bone B. The shaded shape is " +
-                      "where the rule's region sits from Bone A's offset and radius, without auto-fit or a " +
+                      "Click a bone for the region's Bone A, right-click one for Bone B. The shaded shape is " +
+                      "where the region sits from Bone A's offset and radius, without auto-fit or a " +
                       "surface anchor. With no player targeted, it shows you.",
                       true);
         // Beside the toolbar when it fits, under it otherwise.
@@ -107,7 +107,7 @@ internal sealed partial class ConfigWindow
         ImGui.Checkbox("Freeze pose", ref pickerFrozen);
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Holds the figure as it is now, so it stops moving with their animation and " +
-                             "stays when you change target. The region still follows the rule's settings.");
+                             "stays when you change target. The region still follows its own settings.");
 
         // The figure takes what's left above the bones line.
         var avail = ImGui.GetContentRegionAvail();

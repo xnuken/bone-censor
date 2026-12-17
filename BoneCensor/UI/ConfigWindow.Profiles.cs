@@ -75,7 +75,7 @@ internal sealed partial class ConfigWindow
 
     private void DrawProfiles()
     {
-        ImGui.TextWrapped("A profile saves who is censored, the regions and the presets, so you can switch " +
+        ImGui.TextWrapped("A profile saves who is censored, the regions and the styles, so you can switch " +
                           "between setups in one click. Switching never changes what a controller sets for you.");
         ImGui.Spacing();
 

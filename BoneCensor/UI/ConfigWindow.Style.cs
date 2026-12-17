@@ -86,8 +86,8 @@ internal sealed partial class ConfigWindow
             Changed();
         }
 
-        Tip("Adds a style, starting as a copy of the default one. Styles are effect stacks that rules " +
-            "link to: change a style and every rule using it changes with it.");
+        Tip("Adds a style, starting as a copy of the default one. Styles are effect stacks that regions " +
+            "link to: change a style and every region using it changes with it.");
 
         ImGui.SameLine();
         DrawStyleSources();
@@ -102,7 +102,7 @@ internal sealed partial class ConfigWindow
                 Changed();
             }
 
-            Tip("Brings the style back, and every rule that used it goes back to using it.");
+            Tip("Brings the style back, and every region that used it goes back to using it.");
         }
 
         EndLock(locked);
@@ -146,7 +146,7 @@ internal sealed partial class ConfigWindow
         {
             if (ImGui.Selectable($"Default  ({Uses(Guid.Empty)})###default", !showPacks && selectedStyle == Guid.Empty))
                 Select(Guid.Empty);
-            Tip("Used by rules with no style of their own. The number is how many rules use it.");
+            Tip("Used by regions with no style of their own. The number is how many regions use it.");
 
             for (var i = 0; i < cfg.Styles.Count; i++)
             {
@@ -172,7 +172,7 @@ internal sealed partial class ConfigWindow
     {
         ImGui.PushID("style-default");
         ImGui.TextUnformatted("Default");
-        ImGui.TextDisabled("Used by rules with no style of their own, and when a style is deleted.");
+        ImGui.TextDisabled("Used by regions with no style of their own, and when a style is deleted.");
         CopyButton("Default", cfg.DefaultEffects);
         Heading("Layers");
         DrawEffectStack(cfg.DefaultEffects, RegionShape.Circle);
@@ -192,7 +192,7 @@ internal sealed partial class ConfigWindow
             Changed();
         }
 
-        Tip("Adds a copy of this style. Rules stay linked to this one.");
+        Tip("Adds a copy of this style. Regions stay linked to this one.");
         ImGui.SameLine();
         if (ImGui.Button("Delete"))
         {
@@ -202,7 +202,7 @@ internal sealed partial class ConfigWindow
             Changed();
         }
 
-        Tip("Rules using a deleted style go back to the default. An Undo button appears at the top.");
+        Tip("Regions using a deleted style go back to the default. An Undo button appears at the top.");
         ImGui.SameLine();
         CopyButton(st.Name, st.Effects);
 
@@ -352,11 +352,11 @@ internal sealed partial class ConfigWindow
             var added = new CensorStyle { Name = preset.Name, Effects = preset.Make() };
             cfg.Styles.Add(added);
             Select(added.Id);
-            Note($"Added \"{preset.Name}\". Link rules to it from the Regions tab, under Look.");
+            Note($"Added \"{preset.Name}\". Link regions to it from the Regions tab, under Look.");
             Changed();
         }
 
-        Tip("Adds the ready-made style picked on the left to your styles. No rule changes until you " +
+        Tip("Adds the ready-made style picked on the left to your styles. No region changes until you " +
             "link it to the style. Hover a style in the drop-down for what it does.");
     }
 
@@ -398,7 +398,7 @@ internal sealed partial class ConfigWindow
     private void DrawRuleStyle(CensorRule rule)
     {
         var linked = cfg.StyleById(rule.StyleId);
-        var current = rule.Effects.Count > 0 ? "Custom (this rule only)" : linked?.Name ?? "Default";
+        var current = rule.Effects.Count > 0 ? "Custom (this region only)" : linked?.Name ?? "Default";
 
         if (ImGui.BeginCombo("Style", current))
         {
@@ -422,7 +422,7 @@ internal sealed partial class ConfigWindow
                 ImGui.PopID();
             }
 
-            if (ImGui.Selectable("Custom (this rule only)", rule.Effects.Count > 0) && rule.Effects.Count == 0)
+            if (ImGui.Selectable("Custom (this region only)", rule.Effects.Count > 0) && rule.Effects.Count == 0)
             {
                 // Starts from what the rule looks like now.
                 foreach (var e in cfg.EffectsFor(rule)) rule.Effects.Add(e.Clone());
@@ -435,8 +435,8 @@ internal sealed partial class ConfigWindow
         }
 
         ImGui.SameLine();
-        Help("Link the rule to a style so it changes with every other rule on that style, or pick " +
-             "Custom to give this rule layers of its own. Styles are edited in the Looks tab.");
+        Help("Link the region to a style so it changes with every other region on that style, or pick " +
+             "Custom to give this region layers of its own. Styles are edited in the Looks tab.");
 
         if (rule.Effects.Count > 0)
         {
@@ -450,12 +450,12 @@ internal sealed partial class ConfigWindow
             }
 
             ImGui.SameLine();
-            Help("Turns these layers into a named style and links this rule to it, so other rules can use it too.");
+            Help("Turns these layers into a named style and links this region to it, so other regions can use it too.");
 
             if (ImGui.Button("Copy layers"))
             {
                 ImGui.SetClipboardText(StyleShare.Export(rule.Name, rule.Effects));
-                Note("Copied this rule's layers.", rule.Id);
+                Note("Copied this region's layers.", rule.Id);
             }
 
             ImGui.SameLine();
@@ -476,14 +476,14 @@ internal sealed partial class ConfigWindow
 
             ImGui.SameLine();
             Help("Copy and paste work with the same text as the Looks tab's copy and import, so a " +
-                 "style can become one rule's own layers and back.");
+                 "style can become one region's own layers and back.");
             if (shareNoteRule == rule.Id && shareNote.Length > 0) ImGui.TextWrapped(shareNote);
 
             DrawEffectStack(rule.Effects, rule.Shape);
         }
         else
         {
-            ImGui.TextDisabled("Edit this style in the Looks tab. Preview with this rule's shape:");
+            ImGui.TextDisabled("Edit this style in the Looks tab. Preview with this region's shape:");
             DrawPreview(cfg.EffectsFor(rule), rule.Shape);
         }
     }

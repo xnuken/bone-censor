@@ -102,7 +102,7 @@ internal static class SetupShare
 
         if (read?.Rules is not { Count: > 0 })
         {
-            error = "that setup has no rules";
+            error = "that setup has no regions";
             return false;
         }
 

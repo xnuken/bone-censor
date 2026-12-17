@@ -178,7 +178,7 @@ internal sealed partial class ConfigWindow
 
         ImGui.TextUnformatted("Meant for");
         ImGui.SameLine();
-        Help($"Rules set to one of these body parts prefer this {what}. Bare and Clothed say whether " +
+        Help($"Regions set to one of these body parts prefer this {what}. Bare and Clothed say whether " +
              "it suits the part when mesh cover finds skin there or only cloth; while that isn't " +
              "known, either counts. Nothing ticked = any part.");
 

@@ -43,7 +43,7 @@ internal sealed partial class ConfigWindow
 
         if (Advanced)
         {
-            if (ImGui.SliderFloat("Skin search radius (x rule radius)", ref cfg.MeshSelectScale, 0.8f, 3f)) Changed();
+            if (ImGui.SliderFloat("Skin search radius (x region radius)", ref cfg.MeshSelectScale, 0.8f, 3f)) Changed();
             ImGui.SameLine();
             Help("How far from the region centre skin still counts as part of the region. " +
                  "Raise it if edges of the area show; lower it if the cover spreads too far.");
@@ -246,7 +246,7 @@ internal sealed partial class ConfigWindow
              "happens next is easy to find. It also starts over by itself at 20 MB.");
 
         Heading("Markers");
-        if (ImGui.Checkbox("On-screen markers", ref cfg.DebugMarkers)) Changed();
+        if (ImGui.Checkbox("Show markers", ref own.DebugMarkers)) Changed();
         ImGui.SameLine();
         Help("Yellow = raw bone, green = offset point, blue line = body forward. " +
              "The ring around the offset point is green when drawn, red when suppressed.");
@@ -358,7 +358,7 @@ internal sealed partial class ConfigWindow
              "reaches too far. Boxes are pulled in by this factor.");
         if (ImGui.Checkbox("Fit by skin weights", ref cfg.FitUseWeights)) Changed();
         ImGui.SameLine();
-        Help("Measures the vertices weighted to the rule's bone. Off: only the spatial fallback " +
+        Help("Measures the vertices weighted to the region's bone. Off: only the spatial fallback " +
              "below is used, so keep that on.");
         if (ImGui.SliderFloat("Weight threshold", ref cfg.FitWeightThreshold, 0.01f, 1f)) Changed();
         ImGui.SameLine();
@@ -427,14 +427,14 @@ internal sealed partial class ConfigWindow
                 ImGui.SameLine();
                 if (ImGui.SmallButton($"Bone B of \"{RuleLabel(rule)}\"##labB")) SetBone(rule, labBone, true);
                 ImGui.SameLine();
-                Help("Sets the bone on the rule selected in the Regions tab.");
+                Help("Sets the bone on the region selected in the Regions tab.");
             }
         }
 
         ImGui.InputText("Filter", ref boneFilter, 64);
         ImGui.SameLine();
         Help("Shows only bones whose name contains this. Click a bone to select it and copy its name, " +
-             "for a rule's Bone A or B; the bone picker rings it.");
+             "for a region's Bone A or B; the bone picker rings it.");
 
         // Old ImGui.NET: BeginChild(id, size, bool border).
         if (ImGui.BeginChild("##bonelist", new Vector2(0, 320), true))

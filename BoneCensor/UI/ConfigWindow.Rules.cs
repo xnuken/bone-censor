@@ -51,7 +51,7 @@ internal sealed partial class ConfigWindow
         LockBanner(ControlAreas.Looks, "How regions look");
 
         var locked = BeginLock(ControlAreas.Regions);
-        if (ImGui.Button("Add rule"))
+        if (ImGui.Button("Add region"))
         {
             var added = new CensorRule();
             cfg.Rules.Add(added);
@@ -59,7 +59,7 @@ internal sealed partial class ConfigWindow
             Changed();
         }
 
-        Tip("Adds a region, starting on the left chest bone (j_mune_l). Each rule is one region drawn " +
+        Tip("Adds a region, starting on the left chest bone (j_mune_l). Each region is drawn " +
             "on every character that's censored.");
         EndLock(locked);
 
@@ -87,7 +87,7 @@ internal sealed partial class ConfigWindow
 
         if (cfg.Rules.Count == 0)
         {
-            ImGui.TextDisabled("No rules yet. Add one above, or import a setup someone shared with you.");
+            ImGui.TextDisabled("No regions yet. Add one above, or import a setup someone shared with you.");
             return;
         }
 
@@ -149,8 +149,8 @@ internal sealed partial class ConfigWindow
         var locked = BeginLock(ControlAreas.Regions);
         if (ImGui.InputText("Name", ref rule.Name, 64)) Changed();
         ImGui.SameLine();
-        if (ImGui.Button("Delete rule")) deleteRule = rule;
-        Tip("Removes this rule. An Undo button appears at the top of the tab.");
+        if (ImGui.Button("Delete region")) deleteRule = rule;
+        Tip("Removes this region. An Undo button appears at the top of the tab.");
         EndLock(locked);
 
         DrawTargetPanel(rule);
@@ -187,9 +187,9 @@ internal sealed partial class ConfigWindow
 
         if (key != null && rule.Players.ContainsKey(key))
             ImGui.TextColored(new Vector4(1f, 0.8f, 0.3f, 1f),
-                              "They have their own offset for this rule (a player override) - edit it under Overrides.");
+                              "They have their own offset for this region (a player override) - edit it under Overrides.");
         else if (traits.Valid && rule.Overrides.ContainsKey(traits.Key))
-            ImGui.TextDisabled("Their race and body type use their own offset for this rule (a race override).");
+            ImGui.TextDisabled("Their race and body type use their own offset for this region (a race override).");
 
         // ---- fit and pick ----
         var busy = fitTask != null;
@@ -207,7 +207,7 @@ internal sealed partial class ConfigWindow
         Tip("Measures how far the model surface sits from this bone along the current offset direction, " +
             "then rewrites Offset and Radius in bone-local space. Stand in a neutral pose. The first press " +
             "parses every equipped model.\n\nIf the target has a player override, that is refitted " +
-            "instead; otherwise their race override if there is one. Switching a rule to bone-local space " +
+            "instead; otherwise their race override if there is one. Switching a region to bone-local space " +
             "clears its race overrides, since they were saved in the old space. Player overrides keep " +
             "their own space.");
 
@@ -245,7 +245,7 @@ internal sealed partial class ConfigWindow
             }
 
             Tip("Saves the current Offset as a race override: every character of your target's race and " +
-                "body type uses it, everyone else keeps the rule's offset. Set the Offset first, then save.");
+                "body type uses it, everyone else keeps the region's offset. Set the Offset first, then save.");
 
             if (rule.Overrides.ContainsKey(traits.Key))
             {
@@ -256,7 +256,7 @@ internal sealed partial class ConfigWindow
                     Changed();
                 }
 
-                Tip("This race and body type go back to the rule's own offset.");
+                Tip("This race and body type go back to the region's own offset.");
             }
 
             ImGui.SameLine();
@@ -272,7 +272,7 @@ internal sealed partial class ConfigWindow
                 Changed();
             }
 
-            Tip($"Adds a player override for {key}: their own offset, radius and offset space for this rule, " +
+            Tip($"Adds a player override for {key}: their own offset, radius and offset space for this region, " +
                 "matched by name and home world. It wins over race overrides. Use it for players whose " +
                 "body mods or scaling the defaults don't fit. Edit it under Overrides.");
         }
@@ -291,7 +291,7 @@ internal sealed partial class ConfigWindow
         if (!useful) ImGui.EndDisabled();
         ImGui.SameLine();
         Help("Covers Bone A's body part on both sides of the body, and on whichever bone each " +
-             "character's skeleton has for it, such as an IVCS body's breast bones, from this one rule. " +
+             "character's skeleton has for it, such as an IVCS body's breast bones, from this one region. " +
              "Set it up on one side; the other side gets the same offset, radius and look, mirrored. " +
              "A surface anchor stays on the side it was picked on. Bones in the middle of the body " +
              "have no other side, so it does nothing for them.");
@@ -325,13 +325,13 @@ internal sealed partial class ConfigWindow
         if (ImGui.InputText("Bone B (optional)", ref rule.BoneB, 64)) Changed();
         ImGui.SameLine();
         Help("With a second bone, the region stretches from Bone A to it as a capsule, like a thigh " +
-             "between hip and knee. Ignored while the rule has a surface anchor.");
+             "between hip and knee. Ignored while the region has a surface anchor.");
 
         DrawBlanket(rule);
 
         if (ImGui.Button("Open bone picker")) picker.IsOpen = true;
         Tip("Opens a window with your target's skeleton (or yours, with no player targeted) as a figure " +
-            "you can turn, with this rule's region on it. Click a bone for Bone A, right-click one for Bone B.");
+            "you can turn, with this region on it. Click a bone for Bone A, right-click one for Bone B.");
 
         if (Advanced)
         {
@@ -367,9 +367,9 @@ internal sealed partial class ConfigWindow
              "above, larger or smaller, so Radius still sets the size. Until a character is " +
              "measured, or if they can't be, Offset and Radius above are used. A player override still " +
              "wins, and the fits aren't saved. Not for capsules (with a Bone B), since it measures Bone A " +
-             "only. Lab > Debug can turn it off for every rule.");
+             "only. Lab > Debug can turn it off for every region.");
         if (rule.AutoFit && !cfg.AutoFitEveryone)
-            ImGui.TextDisabled("Fitting to each character is turned off for every rule in Lab > Debug.");
+            ImGui.TextDisabled("Fitting to each character is turned off for every region in Lab > Debug.");
         else if (rule.AutoFit && !string.IsNullOrEmpty(rule.BoneB))
             ImGui.TextDisabled("Capsules aren't fitted to each character; Offset and Radius above are used.");
 
@@ -383,12 +383,12 @@ internal sealed partial class ConfigWindow
             if (ImGui.Checkbox("Mirror X on _r bones", ref rule.MirrorRight)) Changed();
             ImGui.SameLine();
             Help("Flips the offset's X when the bone is a right-side one (its name ends in _r). Leave it " +
-                 "off when left and right are separate rules.");
+                 "off when left and right are separate regions.");
 
             if (ImGui.SliderFloat("Bust sensitivity", ref rule.BustSensitivity, 0f, 1f)) Changed();
             ImGui.SameLine();
             Help("Grows the offset and radius with the vanilla bust slider above its middle, and shrinks " +
-                 "them below it. ~0.4 on chest rules, 0 elsewhere.");
+                 "them below it. ~0.4 on chest regions, 0 elsewhere.");
 
             if (rule.Space != OffsetSpace.World && rule.Offset == Vector3.Zero)
                 ImGui.TextDisabled("Occlusion needs a non-zero offset to tell which way the region faces.");
@@ -495,7 +495,7 @@ internal sealed partial class ConfigWindow
             ImGui.TextUnformatted("By race and body type");
             ImGui.SameLine();
             Help("Offsets saved with \"Save offset for...\". Characters of that race and body type use them " +
-                 "instead of the rule's offset. Keys are race:body type, e.g. 3:1 = feminine Lalafell.");
+                 "instead of the region's offset. Keys are race:body type, e.g. 3:1 = feminine Lalafell.");
 
             string? removeKey = null;
             foreach (var (k, v) in rule.Overrides)
@@ -517,7 +517,7 @@ internal sealed partial class ConfigWindow
         ImGui.Spacing();
         ImGui.TextUnformatted("By player");
         ImGui.SameLine();
-        Help("A player override replaces this rule's offset, radius and offset space for one character " +
+        Help("A player override replaces this region's offset, radius and offset space for one character " +
              "(matched by name and home world). It wins over race overrides.");
 
         var key = Svc.Targets.Target is ICharacter tgt ? PlayerKey.For(tgt) : null;
@@ -575,7 +575,7 @@ internal sealed partial class ConfigWindow
         if (ImGui.Button("Copy setup"))
         {
             ImGui.SetClipboardText(SetupShare.Export(cfg));
-            setupNote = $"Copied {cfg.Rules.Count} rules and the styles they use. Player overrides " +
+            setupNote = $"Copied {cfg.Rules.Count} regions and the styles they use. Player overrides " +
                         "aren't included, since they name other players.";
         }
 
@@ -588,9 +588,9 @@ internal sealed partial class ConfigWindow
                 var before = (cfg.Rules.ConvertAll(SetupShare.Copy), cfg.Styles.ConvertAll(SetupShare.Copy));
                 var r = SetupShare.Merge(cfg, setup);
                 beforeSetup = before;
-                setupNote = $"Added {r.RulesAdded} rules and {r.StylesAdded} styles. " +
+                setupNote = $"Added {r.RulesAdded} regions and {r.StylesAdded} styles. " +
                             (r.RulesMerged > 0
-                                ? $"{r.RulesMerged} rules you already had kept your placement" +
+                                ? $"{r.RulesMerged} regions you already had kept your placement" +
                                   (r.OverridesAdded > 0 ? $" and gained {r.OverridesAdded} race overrides." : ".")
                                 : "") +
                             (r.StylesKept > 0 ? $" {r.StylesKept} styles were already here." : "");
@@ -605,9 +605,9 @@ internal sealed partial class ConfigWindow
         EndLock(locked);
 
         ImGui.SameLine();
-        Help("Copy setup puts every rule, with the styles they use, on the clipboard as text to share " +
-             "or back up. Import setup adds one from the clipboard without overwriting yours: rules you " +
-             "already have (same rule, or same name and Bone A) keep your bones, offsets, radius, anchor, " +
+        Help("Copy setup puts every region, with the styles they use, on the clipboard as text to share " +
+             "or back up. Import setup adds one from the clipboard without overwriting yours: regions you " +
+             "already have (same region, or same name and Bone A) keep your bones, offsets, radius, anchor, " +
              "style and overrides, and only gain race overrides for races you hadn't set. Styles you " +
              "have stay as they are; a shared one that differs comes in as a copy. Player overrides " +
              "are never shared.");
@@ -626,7 +626,7 @@ internal sealed partial class ConfigWindow
                 Changed();
             }
 
-            Tip("Puts every rule and style back as they were before the import.");
+            Tip("Puts every region and style back as they were before the import.");
         }
     }
 
@@ -666,7 +666,7 @@ internal sealed partial class ConfigWindow
         if (rule == null || chr == null)
         {
             pickRule = null;
-            pickNote = rule == null ? "Rule was deleted." : "Target is gone.";
+            pickNote = rule == null ? "Region was deleted." : "Target is gone.";
             return;
         }
 
@@ -725,7 +725,7 @@ internal sealed partial class ConfigWindow
         if (!fit.Ok) return;
 
         var rule = cfg.Rules.Find(r => r.Id == fitRule);
-        if (rule == null) { fitNote = "rule was deleted before the fit finished"; return; }
+        if (rule == null) { fitNote = "region was deleted before the fit finished"; return; }
 
         if (fitPlayer != null && rule.Players.TryGetValue(fitPlayer, out var po))
         {

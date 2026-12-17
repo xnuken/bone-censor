@@ -180,7 +180,7 @@ internal sealed partial class ConfigWindow
             }
 
             ImGui.SameLine();
-            Help("\"Same as the region\" uses the rule's Shape. The others give just this layer its own outline.\n\n" +
+            Help("\"Same as the region\" uses the region's Shape. The others give just this layer its own outline.\n\n" +
                  "The silhouettes cut this layer to the body, from the equipped models: the skin under the " +
                  "region, or the whole character (hair and clothes included, once per character however " +
                  "many regions have it). They need \"Draw under the game's UI\" (Targets tab); without it, " +
@@ -293,7 +293,7 @@ internal sealed partial class ConfigWindow
                 ImGui.SameLine();
                 Help("Unpacks a .pstp sticker pack into a folder of images in the plugin's settings " +
                      "folder and points this layer at it. Each sticker keeps its chance and the body " +
-                     "parts it's meant for; set a rule's Body part to use them. Imported packs are " +
+                     "parts it's meant for; set a region's Body part to use them. Imported packs are " +
                      "listed under Sticker packs in the Looks tab.");
                 if (importEffect == e && importNote.Length > 0) ImGui.TextDisabled(importNote);
                 var stickerPath = StickerPaths.Resolve(e.Path);
@@ -562,7 +562,7 @@ internal sealed partial class ConfigWindow
         Help($"How the {what} are chosen. \"Shown\" means the region comes back into view: after being " +
              "hidden behind something, off screen, or out of range.\n\n" +
              "Chances (from an imported pack, or set on a caption) make the random and one-pick modes " +
-             "favour some options; the in-order modes go through every option. When the rule has a " +
+             "favour some options; the in-order modes go through every option. When the region has a " +
              "body part, options meant for other parts are left out.");
 
         if (e.Cycle is not (CycleMode.InOrder or CycleMode.Random)) return;
