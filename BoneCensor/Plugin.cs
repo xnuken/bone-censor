@@ -126,20 +126,14 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnDraw()
     {
-        Projection.BeginFrame();
-        painter.BeginFrame();
-        cost.Begin();
+        // Under the game's UI, the censor is drawn from UnderUi's hook, right
+        // after the game records the world (same thread, this frame's camera
+        // and skeletons); here only while it's an overlay.
+        var under = cfg.DrawUnderGameUi || painter.HasUnder ? painter.Under : null;
+        if (under != null) under.Record ??= DrawCensor;
 
-        try
-        {
-            renderer.Draw();
-        }
-        catch (Exception ex)
-        {
-            Svc.Log.Error(ex, "BoneCensor draw failed");
-        }
+        if (under?.Want(cfg.DrawUnderGameUi, cfg.UnderNameplates) != true) DrawCensor();
 
-        cost.End();
         status.Update();
         try
         {
@@ -151,6 +145,24 @@ public sealed class Plugin : IDalamudPlugin
         }
 
         windows.Draw();
+    }
+
+    /// Everything censored this frame, once a frame.
+    private void DrawCensor()
+    {
+        Projection.BeginFrame();
+        painter.BeginFrame();
+        cost.Begin();
+        try
+        {
+            renderer.Draw();
+        }
+        catch (Exception ex)
+        {
+            Svc.Log.Error(ex, "BoneCensor draw failed");
+        }
+
+        cost.End();
     }
 
     private void OnCommand(string _, string args)

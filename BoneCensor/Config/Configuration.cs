@@ -64,6 +64,16 @@ public class Configuration : IPluginConfiguration
     public bool DisableInCutscene = true;
     public bool DisableInGpose = false;
 
+    /// Draw the censor into the game's frame before its UI, so hotbars,
+    /// chat and nameplates stay on top (UnderUi). Off: an overlay over
+    /// everything, as before. Falls back to that when the game's renderer
+    /// can't be hooked.
+    public bool DrawUnderGameUi = false;
+
+    /// With DrawUnderGameUi: under the nameplates too, not only the rest of
+    /// the UI (GameRender's two points in the frame).
+    public bool UnderNameplates = true;
+
     /// Draws bone / offset / body-axis markers for calibration.
     public bool DebugMarkers = false;
 

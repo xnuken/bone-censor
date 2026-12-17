@@ -17,6 +17,7 @@ public enum EffectKind
     Text = 6,
     Glitch = 7,
     Pixelate = 8,
+    Silhouette = 9,
 }
 
 /// Outline every layer of a region is drawn inside.
@@ -25,6 +26,11 @@ public enum RegionShape
     Circle = 0,
     Rounded = 1,
     Square = 2,
+
+    /// The skin under the region, from the equipped models. Drawn under the
+    /// game's UI only (a stencil); otherwise, and until the models load, a
+    /// rounded square.
+    Silhouette = 3,
 }
 
 /// A layer's own outline, or the region's.
@@ -34,6 +40,13 @@ public enum LayerShape
     Circle = 1,
     Rounded = 2,
     Square = 3,
+
+    /// The skin under the region, as RegionShape.Silhouette.
+    Silhouette = 4,
+
+    /// The character's whole outline, hair and clothes included; drawn
+    /// once per character. Same conditions as Silhouette.
+    BodySilhouette = 5,
 }
 
 /// How a layer with several options (text lines, the images of a sticker
@@ -72,7 +85,7 @@ public class CensorEffect
     public EffectKind Kind = EffectKind.Blur;
     public bool Enabled = true;
 
-    /// Box, Bars, Sticker, Noise, Text, Glitch, Pixelate, and the Mosaic grid. Blur
+    /// Box, Bars, Sticker, Noise, Text, Glitch, Pixelate, Silhouette, and the Mosaic grid. Blur
     /// can't fade; use its tint instead.
     public float Opacity = 1f;
 
@@ -131,7 +144,7 @@ public class CensorEffect
     /// Alpha of the grid lines between cells. 0 = none.
     public float GridAlpha = 0.25f;
 
-    // ---- Box, Bars, Text, Noise; Sticker's fill when the image won't load ----
+    // ---- Box, Bars, Text, Noise, Silhouette; Sticker's fill when the image won't load ----
 
     public Vector4 Color = new(0f, 0f, 0f, 1f);
 
@@ -206,6 +219,17 @@ public class CensorEffect
     /// 0 = a hard copy of the text, 1 = widely spread.
     public float ShadowSoftness = 0.25f;
 
+    // ---- Silhouette ----
+
+    /// Fill the whole character's outline instead of just the skin under
+    /// the region. Drawn once per character, however many regions have it.
+    public bool WholeBody;
+
+    /// Pixels each triangle is pushed outwards, to close seams and cover
+    /// for the posed model being a little off. Also any layer cut to a
+    /// silhouette shape.
+    public float Grow = 1.5f;
+
     // ---- Noise ----
 
     /// Pixels per grain.
@@ -224,6 +248,29 @@ public class CensorEffect
     public float Intensity = 0.25f;
 
     public CensorEffect Clone() => (CensorEffect)MemberwiseClone();
+
+    /// Kinds that are drawn over the region's pieces, so they can be cut to a
+    /// silhouette shape; stickers and single captions sit on the region.
+    internal bool CanBeCut => Kind is not (EffectKind.Sticker or EffectKind.Silhouette) &&
+                              !(Kind == EffectKind.Text && !Wall);
+
+    /// This layer is cut to the skin under the region (its shape, or the
+    /// region's).
+    internal bool CutToSkin(RegionShape region)
+        => CanBeCut && (Shape == LayerShape.Silhouette ||
+                        Shape == LayerShape.Region && region == RegionShape.Silhouette);
+
+    /// This layer is cut to the whole body.
+    internal bool CutToBody => CanBeCut && Shape == LayerShape.BodySilhouette;
+
+    /// Needs the skin under the region on screen: a Silhouette layer, or one
+    /// cut to it when cuts can be drawn.
+    internal bool NeedsSkin(RegionShape region, bool cuts)
+        => Kind == EffectKind.Silhouette ? !WholeBody : cuts && CutToSkin(region);
+
+    /// Needs the whole body on screen.
+    internal bool NeedsBody(bool cuts)
+        => Kind == EffectKind.Silhouette ? WholeBody : cuts && CutToBody;
 
     /// A layer of `kind` with settings that look right on their own.
     public static CensorEffect Create(EffectKind kind)

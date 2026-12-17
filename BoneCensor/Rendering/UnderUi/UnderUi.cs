@@ -1,0 +1,1130 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Text;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Utility;
+using FFXIVClientStructs.FFXIV.Client.Graphics.Render;
+using TerraFX.Interop.DirectX;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.DirectX.DirectX;
+using KernelDevice = FFXIVClientStructs.FFXIV.Client.Graphics.Kernel.Device;
+using KernelTexture = FFXIVClientStructs.FFXIV.Client.Graphics.Kernel.Texture;
+
+namespace BoneCensor;
+
+/// Censoring drawn into the game's frame before its nameplates and UI, so
+/// they stay on top of it.
+///
+/// While it's on, the censor isn't drawn in UiBuilder.Draw at all: GameRender
+/// calls Record on the main thread right after the game has recorded the
+/// world, so the camera and skeletons are this frame's, and the painter
+/// draws into a draw list of ours instead of ImGui's background list. (Drawn
+/// in UiBuilder.Draw, a frame later, it trailed the image, in game
+/// 2026-12-17.) The list is then copied into a frame (vertices, indices,
+/// commands, and the GPU blobs, blurs and masks it calls for) and handed
+/// over; the render thread replays it at GameRender's callback, into
+/// RenderTargetManager+0x370 (the tonemapped image the nameplates and UI then
+/// draw into), with ImGui's shading. Dalamud's blur is a callback only its
+/// own renderer can draw, so blurs here are our own shader (underui.hlsl).
+/// Pixelate and the arm pass read a copy of the frame taken there, which has
+/// no UI in it. Silhouette shapes cut a layer to the body with the stencil:
+/// BeginMask draws the triangles into it, EndMask stops testing.
+///
+/// The main thread records frame N while the render thread still runs N-1,
+/// so each callback carries the number of the frame recorded with it, and
+/// the render thread draws exactly that one: frames wait in `ready` until
+/// their callback comes, then go back to `pool`. Every texture a frame uses is AddRef'd when it's filled and released
+/// when it's filled again, so a sticker freed meanwhile can't be drawn freed.
+internal sealed unsafe class UnderUi : IDisposable
+{
+    /// Stands for the frame as it was before the UI (and before censoring)
+    /// wherever a texture goes: Pixelate's and the arm pass's reads.
+    public const nint SceneTexture = 1;
+
+    private enum CmdKind : byte { Draw, Reset, Shape, Blur, MaskBegin, MaskEnd }
+
+    private struct Cmd
+    {
+        public CmdKind Kind;
+        public Vector4 Clip;
+        public nint Tex;
+        public uint VtxOffset, IdxOffset, ElemCount;
+        public int Data;
+    }
+
+    private struct BlurCmd
+    {
+        public Vector2 Min, Max;
+        public float Strength, Rounding, Grain;
+        public Vector4 Tint;
+    }
+
+    private sealed class Frame
+    {
+        public ImDrawVert[] Vtx = new ImDrawVert[4096];
+        public ushort[] Idx = new ushort[8192];
+        public Cmd[] Cmds = new Cmd[256];
+        public GpuShapes.Params[] Shapes = new GpuShapes.Params[64];
+        public BlurCmd[] Blurs = new BlurCmd[64];
+
+        /// Stencil triangles, in runs that each fit 16-bit indices: a
+        /// MaskBegin command draws ElemCount runs from Data.
+        public (uint VtxOffset, uint IdxOffset, uint ElemCount)[] MaskRuns = new (uint, uint, uint)[16];
+        public int VtxCount, IdxCount, CmdCount, ShapeCount, BlurCount, MaskRunCount;
+        public Vector2 DisplayPos, DisplaySize;
+        public bool UsesScene;
+        public long Stamp, Seq;
+        public readonly List<nint> Refs = new();
+
+        public void Clear()
+        {
+            foreach (var r in Refs) ((IUnknown*)r)->Release();
+            Refs.Clear();
+            VtxCount = IdxCount = CmdCount = ShapeCount = BlurCount = MaskRunCount = 0;
+            UsesScene = false;
+        }
+    }
+
+    /// Matches cbuffer Params in underui.hlsl.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Params
+    {
+        public Vector2 DisplayPos, DisplaySize;
+        public Vector2 RectMin, RectMax;
+        public Vector2 TexelSize, Direction;
+        public Vector4 Tint;
+        public float Sigma, Rounding, Grain, PxScale;
+    }
+
+    private readonly GpuShapes shapes;
+    private readonly GameRender render;
+
+    // Main thread: our draw list, and the last frame number.
+    private ImDrawList* list;
+    private long seq;
+    private readonly HashSet<nint> refd = new();
+    private readonly List<BlurCmd> blurs = new(64);
+    private readonly List<(int Start, int Count)> masks = new(16);
+    private readonly List<Vector2> maskPts = new(4096);
+
+    private bool active, wanted;
+
+    // The font atlas, as the background list starts on it, taken in Want:
+    // Record runs between ImGui frames, where GetBackgroundDrawList reads
+    // the current window's viewport, which is null then (crashed the game
+    // on loading, 2026-12-17).
+    private ImTextureID fontTexture;
+
+    /// The censor's drawing, run by GameRender on the main thread once the
+    /// world is recorded, between BeginFrame and EndFrame.
+    public Action? Record;
+
+    // Shared, under `gate`: finished frames waiting for their callback, oldest
+    // first, and frames free to fill.
+    private readonly object gate = new();
+    private readonly List<Frame> ready = new(4);
+    private readonly Stack<Frame> pool = new();
+    private const int MaxReady = 4;
+
+    // Render thread: the frame being drawn, and our D3D11 objects.
+    private Frame? drawing;
+    private ID3D11Device* device;
+    private ID3D11VertexShader* vsImgui, vsQuad;
+    private ID3D11PixelShader* psImgui, psBlurH, psBlurV;
+    private ID3D11InputLayout* layout;
+    private ID3D11Buffer* constants, vb, ib;
+    private int vbSize, ibSize;
+    private ID3D11BlendState* blend, opaque, noColour;
+    private ID3D11RasterizerState* raster;
+    private ID3D11DepthStencilState* noDepth, stencilWrite, stencilTest;
+    private ID3D11Texture2D* stencilTex;
+    private ID3D11DepthStencilView* stencil;
+    private nint stencilFor;
+    private bool masking;
+    private ID3D11SamplerState* linear;
+    private Copy scene, blurA, blurB;
+    private bool initialised, failed;
+
+    // cimgui, for a draw list that isn't any window's.
+    private static delegate* unmanaged<void*> getSharedData;
+    private static delegate* unmanaged<void*, ImDrawList*> newList;
+    private static delegate* unmanaged<ImDrawList*, void> destroyList;
+    private static delegate* unmanaged<ImDrawList*, void> resetList;
+
+    /// Why the last frame wasn't drawn under the UI, or empty, for Lab > Debug.
+    public string Problem { get; private set; } = string.Empty;
+
+    public UnderUi(GpuShapes shapes)
+    {
+        this.shapes = shapes;
+        render = new GameRender(RecordFrame, Draw);
+    }
+
+    /// Whether the hook is in; without it everything stays on the overlay.
+    public bool Available => render.Ok && !failed;
+
+    public string Status => !render.Ok ? render.Status
+                          : failed ? "failed, see the log"
+                          : !wanted ? "ready (off)"
+                          : Problem.Length > 0 ? $"on, but {Problem}"
+                          : $"on ({GameRender.Executed} frames drawn)";
+
+    /// While Record runs: the censor goes into our list. That's between
+    /// ImGui frames, on the main thread: nothing drawing then may call ImGui
+    /// functions that need a current window (Get*DrawList, Begin, ...).
+    /// The font, its size and the shared draw data are still the last
+    /// frame's, which is what text and fills need.
+    public bool Active => active;
+    public ImDrawListPtr List => new(list);
+    public bool Is(ImDrawListPtr dl) => active && dl.Handle == list;
+
+    // ================= main thread =================
+
+    /// Once a frame, from UiBuilder.Draw: whether the censor is drawn under
+    /// the UI from now on (by Record, from the hook). False: draw it there
+    /// as an overlay, as before.
+    public bool Want(bool want, bool underNameplates)
+    {
+        wanted = want && Available && EnsureList();
+        if (wanted) fontTexture = ImGui.GetBackgroundDrawList().Handle->CmdHeader.TextureId;
+        render.UnderNameplates = underNameplates;
+        render.Wanted = wanted;
+        return wanted;
+    }
+
+    private long RecordFrame()
+    {
+        if (!wanted || Record == null || fontTexture.Handle == 0) return 0;
+
+        BeginFrame();
+        try
+        {
+            Record();
+        }
+        catch (Exception ex)
+        {
+            Svc.Log.Error(ex, "BoneCensor draw failed");
+        }
+        finally
+        {
+            EndFrame();
+        }
+
+        return seq;
+    }
+
+    private void BeginFrame()
+    {
+        active = true;
+
+        resetList(list);
+        var vp = ImGuiHelpers.MainViewport;
+        var dl = List;
+        dl.PushClipRect(vp.Pos, vp.Pos + vp.Size);
+        // The font atlas, which text and plain fills draw from.
+        dl.PushTextureID(fontTexture);
+        blurs.Clear();
+        masks.Clear();
+        maskPts.Clear();
+    }
+
+    /// After the painter: copies the list into a frame for the render thread.
+    private void EndFrame()
+    {
+        active = false;
+
+        Frame f;
+        lock (gate) f = pool.Count > 0 ? pool.Pop() : new Frame();
+        f.Clear();
+        f.Seq = ++seq;
+        refd.Clear();
+        var vp = ImGuiHelpers.MainViewport;
+        f.DisplayPos = vp.Pos;
+        f.DisplaySize = vp.Size;
+        f.Stamp = Environment.TickCount64;
+
+        var dl = List;
+        var vtx = dl.VtxBuffer;
+        var idx = dl.IdxBuffer;
+        Fit(ref f.Vtx, vtx.Size);
+        Fit(ref f.Idx, idx.Size);
+        new ReadOnlySpan<ImDrawVert>(vtx.Data, vtx.Size).CopyTo(f.Vtx);
+        new ReadOnlySpan<ushort>(idx.Data, idx.Size).CopyTo(f.Idx);
+        f.VtxCount = vtx.Size;
+        f.IdxCount = idx.Size;
+
+        var shapeCallback = GpuShapes.Callback;
+        var blurCallback = (nint)(delegate* unmanaged<ImDrawList*, ImDrawCmd*, void>)&BlurMarker;
+        var maskCallback = (nint)(delegate* unmanaged<ImDrawList*, ImDrawCmd*, void>)&MaskMarker;
+        var reset = (nint)ImDrawCallbackEnum.ResetRenderState;
+
+        var cmds = dl.CmdBuffer;
+        Fit(ref f.Cmds, cmds.Size);
+        for (var i = 0; i < cmds.Size; i++)
+        {
+            var c = cmds[i];
+            var cb = (nint)c.UserCallback;
+            var cmd = new Cmd { Clip = c.ClipRect };
+
+            if (cb == 0)
+            {
+                if (c.ElemCount == 0) continue;
+                cmd.Kind = CmdKind.Draw;
+                cmd.Tex = (nint)c.TextureId.Handle;
+                cmd.VtxOffset = c.VtxOffset;
+                cmd.IdxOffset = c.IdxOffset;
+                cmd.ElemCount = c.ElemCount;
+                Use(f, cmd.Tex);
+            }
+            else if (cb == reset)
+            {
+                cmd.Kind = CmdKind.Reset;
+            }
+            else if (cb == shapeCallback)
+            {
+                if (!shapes.TryGetQueued((int)(nint)c.UserCallbackData, out var p)) continue;
+                Fit(ref f.Shapes, f.ShapeCount + 1);
+                cmd.Kind = CmdKind.Shape;
+                cmd.Data = f.ShapeCount;
+                f.Shapes[f.ShapeCount++] = p;
+                Use(f, p.Frame);
+            }
+            else if (cb == blurCallback)
+            {
+                var b = (int)(nint)c.UserCallbackData;
+                if ((uint)b >= (uint)blurs.Count) continue;
+                Fit(ref f.Blurs, f.BlurCount + 1);
+                cmd.Kind = CmdKind.Blur;
+                cmd.Data = f.BlurCount;
+                f.Blurs[f.BlurCount++] = blurs[b];
+            }
+            else if (cb == maskCallback)
+            {
+                var m = (int)(nint)c.UserCallbackData;
+                if (m < 0) cmd.Kind = CmdKind.MaskEnd;
+                else if (m < masks.Count)
+                {
+                    cmd.Kind = CmdKind.MaskBegin;
+                    cmd.Data = f.MaskRunCount;
+                    cmd.ElemCount = AddMask(f, masks[m].Start, masks[m].Count);
+                }
+                else continue;
+            }
+            else continue;    // nobody else's callbacks go in this list
+
+            f.Cmds[f.CmdCount++] = cmd;
+        }
+
+        lock (gate)
+        {
+            ready.Add(f);
+
+            // The render thread has fallen behind or stopped calling: drop the oldest.
+            while (ready.Count > MaxReady)
+            {
+                pool.Push(ready[0]);
+                ready.RemoveAt(0);
+            }
+        }
+    }
+
+    /// A blur over [min, max], drawn by our shader at the replay.
+    public void AddBlur(ImDrawListPtr dl, Vector2 min, Vector2 max, float strength, float rounding, Vector4 tint,
+                        float grain)
+    {
+        var index = blurs.Count;
+        blurs.Add(new BlurCmd { Min = min, Max = max, Strength = strength, Rounding = rounding, Tint = tint, Grain = grain });
+        var cb = (delegate* unmanaged<ImDrawList*, ImDrawCmd*, void>)&BlurMarker;
+        ImGuiNative.AddCallback(dl, (delegate*<ImDrawList*, ImDrawCmd*, void>)cb, (void*)(nint)index);
+    }
+
+    // Marks blur commands in our list; never called (the list isn't Dalamud's).
+    [UnmanagedCallersOnly]
+    private static void BlurMarker(ImDrawList* list, ImDrawCmd* cmd)
+    {
+    }
+
+    // Marks the start (data = mask) and end (data = -1) of a masked layer.
+    [UnmanagedCallersOnly]
+    private static void MaskMarker(ImDrawList* list, ImDrawCmd* cmd)
+    {
+    }
+
+    /// From here to EndMask, what's drawn into `dl` only lands on `tris`,
+    /// each pushed `grow` pixels out from its middle (as Silhouette fills).
+    public void BeginMask(ImDrawListPtr dl, ScreenTris tris, float grow)
+    {
+        var start = maskPts.Count;
+        for (var i = 0; i < tris.Count; i++)
+        {
+            var a = new Vector2(tris.Ax[i], tris.Ay[i]);
+            var b = new Vector2(tris.Bx[i], tris.By[i]);
+            var c = new Vector2(tris.Cx[i], tris.Cy[i]);
+            if (grow > 0f)
+            {
+                var mid = (a + b + c) / 3f;
+                a = Out(a, mid, grow);
+                b = Out(b, mid, grow);
+                c = Out(c, mid, grow);
+            }
+
+            maskPts.Add(a);
+            maskPts.Add(b);
+            maskPts.Add(c);
+        }
+
+        var index = masks.Count;
+        masks.Add((start, tris.Count));
+        var cb = (delegate* unmanaged<ImDrawList*, ImDrawCmd*, void>)&MaskMarker;
+        ImGuiNative.AddCallback(dl, (delegate*<ImDrawList*, ImDrawCmd*, void>)cb, (void*)(nint)index);
+    }
+
+    public void EndMask(ImDrawListPtr dl)
+    {
+        var cb = (delegate* unmanaged<ImDrawList*, ImDrawCmd*, void>)&MaskMarker;
+        ImGuiNative.AddCallback(dl, (delegate*<ImDrawList*, ImDrawCmd*, void>)cb, (void*)(nint)(-1));
+    }
+
+    private static Vector2 Out(Vector2 p, Vector2 mid, float grow)
+    {
+        var d = p - mid;
+        var len = d.Length();
+        return len > 1e-3f ? p + d * (grow / len) : p;
+    }
+
+    /// Mask `count` triangles from maskPts[start * 3..] appended to the
+    /// frame's geometry, in runs of at most 21,845 (65,535 corners). Returns
+    /// how many runs.
+    private uint AddMask(Frame f, int start, int count)
+    {
+        const int Run = 65535 / 3;
+        var runs = 0u;
+        for (var done = 0; done < count; done += Run)
+        {
+            var n = Math.Min(Run, count - done);
+            Fit(ref f.Vtx, f.VtxCount + 3 * n);
+            Fit(ref f.Idx, f.IdxCount + 3 * n);
+            Fit(ref f.MaskRuns, f.MaskRunCount + 1);
+            f.MaskRuns[f.MaskRunCount++] = ((uint)f.VtxCount, (uint)f.IdxCount, (uint)(3 * n));
+
+            for (var k = 0; k < 3 * n; k++)
+            {
+                f.Vtx[f.VtxCount + k] = new ImDrawVert { Pos = maskPts[(start + done) * 3 + k], Col = 0xFFFFFFFF };
+                f.Idx[f.IdxCount + k] = (ushort)k;
+            }
+
+            f.VtxCount += 3 * n;
+            f.IdxCount += 3 * n;
+            runs++;
+        }
+
+        return runs;
+    }
+
+    private void Use(Frame f, nint tex)
+    {
+        if (tex == SceneTexture)
+        {
+            f.UsesScene = true;
+            return;
+        }
+
+        if (tex == 0 || !refd.Add(tex)) return;
+        ((IUnknown*)tex)->AddRef();
+        f.Refs.Add(tex);
+    }
+
+    private static void Fit<T>(ref T[] a, int n)
+    {
+        if (a.Length < n) Array.Resize(ref a, Math.Max(n, a.Length * 2));
+    }
+
+    private bool EnsureList()
+    {
+        if (list != null) return true;
+        try
+        {
+            var lib = NativeLibrary.Load("cimgui", typeof(ImGui).Assembly, null);
+            getSharedData = (delegate* unmanaged<void*>)NativeLibrary.GetExport(lib, "igGetDrawListSharedData");
+            newList = (delegate* unmanaged<void*, ImDrawList*>)NativeLibrary.GetExport(lib, "ImDrawList_ImDrawList");
+            destroyList = (delegate* unmanaged<ImDrawList*, void>)NativeLibrary.GetExport(lib, "ImDrawList_destroy");
+            resetList = (delegate* unmanaged<ImDrawList*, void>)NativeLibrary.GetExport(lib, "ImDrawList__ResetForNewFrame");
+            list = newList(getSharedData());
+            return list != null;
+        }
+        catch (Exception ex)
+        {
+            failed = true;
+            Svc.Log.Warning(ex, "[BoneCensor] Couldn't make a draw list for drawing under the UI; staying on the overlay");
+            return false;
+        }
+    }
+
+    // ================= render thread =================
+
+    /// At frame `seq`'s callback. Draws the frame recorded with it; if that
+    /// one was dropped, the newest before it, else the last one drawn, so a
+    /// region is never left bare for a frame.
+    private void Draw(nint seq)
+    {
+        lock (gate)
+        {
+            var pick = -1;
+            for (var i = 0; i < ready.Count && ready[i].Seq <= seq; i++) pick = i;
+            if (pick >= 0)
+            {
+                if (drawing != null) pool.Push(drawing);
+                drawing = ready[pick];
+                for (var i = 0; i < pick; i++) pool.Push(ready[i]);
+                ready.RemoveRange(0, pick + 1);
+            }
+        }
+
+        var f = drawing;
+
+        // Nothing new for a while (censoring went off, or the plugin is
+        // going): draw nothing rather than a frozen censor.
+        if (f == null || f.CmdCount == 0 || Environment.TickCount64 - f.Stamp > 250) return;
+
+        var ctx = (ID3D11DeviceContext*)KernelDevice.Instance()->D3D11DeviceContext;
+        if (ctx == null) return;
+        if (!initialised && !Init()) return;
+
+        var target = Final();
+        if (target == null) { Problem = "the game's frame isn't there"; return; }
+        if (target->MipRenderTargets == null) { Problem = "the game's frame has no render target"; return; }
+        var tex = (ID3D11Texture2D*)target->D3D11Texture2D;
+        var rtv = (ID3D11RenderTargetView*)target->GetMipRenderTarget(0)->D3D11RenderTargetViewOrDepthStencilView;
+        if (tex == null || rtv == null) { Problem = "the game's frame has no render target"; return; }
+
+        var state = default(StateBlock);
+        state.Save(ctx);
+        try
+        {
+            Replay(ctx, f, target, tex, rtv);
+            Problem = string.Empty;
+        }
+        catch (Exception ex)
+        {
+            failed = true;
+            Svc.Log.Error(ex, "[BoneCensor] Drawing under the UI failed; back to the overlay");
+        }
+        finally
+        {
+            state.Restore(ctx);
+        }
+    }
+
+    /// RenderTargetManager+0x370: the tonemapped image the UI draws into,
+    /// and that list 31 then copies to the back buffer (Hearthlight's frame dumps).
+    private static KernelTexture* Final()
+    {
+        var m = RenderTargetManager.Instance();
+        return m == null ? null : *(KernelTexture**)((byte*)m + 0x370);
+    }
+
+    private void Replay(ID3D11DeviceContext* ctx, Frame f, KernelTexture* target, ID3D11Texture2D* tex,
+                        ID3D11RenderTargetView* rtv)
+    {
+        var w = target->ActualWidth;
+        var h = target->ActualHeight;
+        if (w == 0 || h == 0 || f.DisplaySize.X < 1f || f.DisplaySize.Y < 1f) return;
+        var scale = new Vector2(w / f.DisplaySize.X, h / f.DisplaySize.Y);
+
+        if (f.UsesScene && !scene.Update(device, ctx, target, tex, false))
+        {
+            Problem = "couldn't copy the frame";
+            return;
+        }
+
+        if (f.BlurCount > 0 && (!blurA.Ensure(device, target, tex, false) || !blurB.Ensure(device, target, tex, true)))
+        {
+            Problem = "couldn't make the blur's textures";
+            return;
+        }
+
+        if (f.MaskRunCount > 0 && !EnsureStencil(tex, w, h))
+        {
+            Problem = "couldn't make the stencil for silhouette shapes";
+            return;
+        }
+
+        Upload(ctx, f);
+        masking = false;
+
+        var viewport = new D3D11_VIEWPORT { Width = w, Height = h, MaxDepth = 1f };
+        var p = new Params { DisplayPos = f.DisplayPos, DisplaySize = f.DisplaySize, PxScale = 1f / scale.X };
+        SetImgui(ctx, rtv, viewport, p);
+
+        for (var i = 0; i < f.CmdCount; i++)
+        {
+            ref readonly var c = ref f.Cmds[i];
+            var sc = Scissor(c.Clip, f.DisplayPos, scale, w, h);
+            switch (c.Kind)
+            {
+                case CmdKind.Draw:
+                {
+                    if (sc.left >= sc.right || sc.top >= sc.bottom) break;
+                    ctx->RSSetScissorRects(1, &sc);
+                    var srv = c.Tex == SceneTexture ? scene.Srv : (ID3D11ShaderResourceView*)c.Tex;
+                    ctx->PSSetShaderResources(0, 1, &srv);
+                    ctx->DrawIndexed(c.ElemCount, c.IdxOffset, (int)c.VtxOffset);
+                    break;
+                }
+
+                case CmdKind.Reset:
+                    SetImgui(ctx, rtv, viewport, p);
+                    break;
+
+                case CmdKind.Shape:
+                {
+                    var sp = f.Shapes[c.Data];
+                    if (sp.Frame == SceneTexture) sp.Frame = (nint)scene.Srv;
+                    sp.PxScale = 1f / scale.X;
+                    var s = linear;
+                    ctx->PSSetSamplers(0, 1, &s);
+                    shapes.DrawOn(ctx, sp, sc);
+                    SetImgui(ctx, rtv, viewport, p);
+                    break;
+                }
+
+                case CmdKind.Blur:
+                    Blur(ctx, f.Blurs[c.Data], rtv, tex, viewport, p, scale, sc, w, h);
+                    SetImgui(ctx, rtv, viewport, p);
+                    break;
+
+                case CmdKind.MaskBegin:
+                {
+                    // The triangles into a cleared stencil, colour untouched;
+                    // from here on, draws only land where it's set.
+                    masking = true;
+                    ctx->ClearDepthStencilView(stencil, (uint)D3D11_CLEAR_FLAG.D3D11_CLEAR_STENCIL, 1f, 0);
+                    SetImgui(ctx, rtv, viewport, p);
+                    var factor = stackalloc float[4];
+                    ctx->OMSetBlendState(noColour, factor, 0xFFFFFFFF);
+                    ctx->OMSetDepthStencilState(stencilWrite, 1);
+                    var all = new RECT(0, 0, (int)w, (int)h);
+                    ctx->RSSetScissorRects(1, &all);
+                    for (var r = 0; r < c.ElemCount; r++)
+                    {
+                        var run = f.MaskRuns[c.Data + r];
+                        ctx->DrawIndexed(run.ElemCount, run.IdxOffset, (int)run.VtxOffset);
+                    }
+
+                    SetImgui(ctx, rtv, viewport, p);
+                    break;
+                }
+
+                case CmdKind.MaskEnd:
+                    masking = false;
+                    SetImgui(ctx, rtv, viewport, p);
+                    break;
+            }
+        }
+    }
+
+    private static RECT Scissor(Vector4 clip, Vector2 displayPos, Vector2 scale, uint w, uint h)
+        => new((int)Math.Clamp(MathF.Floor((clip.X - displayPos.X) * scale.X), 0, w),
+               (int)Math.Clamp(MathF.Floor((clip.Y - displayPos.Y) * scale.Y), 0, h),
+               (int)Math.Clamp(MathF.Ceiling((clip.Z - displayPos.X) * scale.X), 0, w),
+               (int)Math.Clamp(MathF.Ceiling((clip.W - displayPos.Y) * scale.Y), 0, h));
+
+    private void Upload(ID3D11DeviceContext* ctx, Frame f)
+    {
+        if (vb == null || vbSize < f.VtxCount)
+        {
+            if (vb != null) vb->Release();
+            vbSize = Math.Max(f.VtxCount + 4096, vbSize * 2);
+            vb = MakeBuffer((uint)(vbSize * sizeof(ImDrawVert)), D3D11_BIND_FLAG.D3D11_BIND_VERTEX_BUFFER);
+        }
+
+        if (ib == null || ibSize < f.IdxCount)
+        {
+            if (ib != null) ib->Release();
+            ibSize = Math.Max(f.IdxCount + 8192, ibSize * 2);
+            ib = MakeBuffer((uint)(ibSize * sizeof(ushort)), D3D11_BIND_FLAG.D3D11_BIND_INDEX_BUFFER);
+        }
+
+        D3D11_MAPPED_SUBRESOURCE m;
+        Check(ctx->Map((ID3D11Resource*)vb, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &m));
+        f.Vtx.AsSpan(0, f.VtxCount).CopyTo(new Span<ImDrawVert>(m.pData, f.VtxCount));
+        ctx->Unmap((ID3D11Resource*)vb, 0);
+        Check(ctx->Map((ID3D11Resource*)ib, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &m));
+        f.Idx.AsSpan(0, f.IdxCount).CopyTo(new Span<ushort>(m.pData, f.IdxCount));
+        ctx->Unmap((ID3D11Resource*)ib, 0);
+    }
+
+    private ID3D11Buffer* MakeBuffer(uint bytes, D3D11_BIND_FLAG bind)
+    {
+        var d = new D3D11_BUFFER_DESC
+        {
+            ByteWidth = bytes,
+            Usage = D3D11_USAGE.D3D11_USAGE_DYNAMIC,
+            BindFlags = (uint)bind,
+            CPUAccessFlags = (uint)D3D11_CPU_ACCESS_FLAG.D3D11_CPU_ACCESS_WRITE,
+        };
+        ID3D11Buffer* b;
+        Check(device->CreateBuffer(&d, null, &b));
+        return b;
+    }
+
+    private void SetConstants(ID3D11DeviceContext* ctx, in Params p)
+    {
+        D3D11_MAPPED_SUBRESOURCE m;
+        Check(ctx->Map((ID3D11Resource*)constants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &m));
+        *(Params*)m.pData = p;
+        ctx->Unmap((ID3D11Resource*)constants, 0);
+    }
+
+    /// ImGui's pipeline over the frame: straight alpha, scissored, no depth.
+    private void SetImgui(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, in D3D11_VIEWPORT viewport,
+                          in Params p)
+    {
+        SetConstants(ctx, p);
+        ctx->OMSetRenderTargets(1, &rtv, masking ? stencil : null);
+        fixed (D3D11_VIEWPORT* v = &viewport) ctx->RSSetViewports(1, v);
+
+        var stride = (uint)sizeof(ImDrawVert);
+        var offset = 0u;
+        var b = vb;
+        ctx->IASetInputLayout(layout);
+        ctx->IASetVertexBuffers(0, 1, &b, &stride, &offset);
+        ctx->IASetIndexBuffer(ib, DXGI_FORMAT.DXGI_FORMAT_R16_UINT, 0);
+        ctx->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY.D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(vsImgui, null, 0);
+        ctx->PSSetShader(psImgui, null, 0);
+        var cb = constants;
+        ctx->VSSetConstantBuffers(0, 1, &cb);
+        ctx->PSSetConstantBuffers(0, 1, &cb);
+        var s = linear;
+        ctx->PSSetSamplers(0, 1, &s);
+        var factor = stackalloc float[4];
+        ctx->OMSetBlendState(blend, factor, 0xFFFFFFFF);
+        ctx->OMSetDepthStencilState(masking ? stencilTest : noDepth, 1);
+        ctx->RSSetState(raster);
+        ctx->GSSetShader(null, null, 0);
+        ctx->HSSetShader(null, null, 0);
+        ctx->DSSetShader(null, null, 0);
+    }
+
+    /// A separable Gaussian: copy what's under the blob (and as far around
+    /// as the blur reaches) out of the frame, blur it across into a second
+    /// texture, then down into the frame, cut to the blob, tinted.
+    private void Blur(ID3D11DeviceContext* ctx, in BlurCmd b, ID3D11RenderTargetView* rtv, ID3D11Texture2D* tex,
+                      in D3D11_VIEWPORT viewport, Params p, Vector2 scale, RECT clip, uint w, uint h)
+    {
+        // Dalamud's strength 1.5 is a light blur, 16 a heavy one.
+        var sigma = MathF.Max(b.Strength, 0.25f) * 2.5f * scale.X;
+        var reach = MathF.Min(sigma * 3f, 96f) + 2f;
+
+        var lo = (b.Min - p.DisplayPos) * scale;
+        var hi = (b.Max - p.DisplayPos) * scale;
+        var x0 = (int)Math.Clamp(MathF.Floor(MathF.Max(lo.X, clip.left)), 0, w);
+        var y0 = (int)Math.Clamp(MathF.Floor(MathF.Max(lo.Y, clip.top)), 0, h);
+        var x1 = (int)Math.Clamp(MathF.Ceiling(MathF.Min(hi.X, clip.right)), 0, w);
+        var y1 = (int)Math.Clamp(MathF.Ceiling(MathF.Min(hi.Y, clip.bottom)), 0, h);
+        if (x1 - x0 < 1 || y1 - y0 < 1) return;
+
+        var r = (int)MathF.Ceiling(reach);
+        var box = new D3D11_BOX
+        {
+            left = (uint)Math.Max(x0 - 2 * r, 0), top = (uint)Math.Max(y0 - 2 * r, 0),
+            right = (uint)Math.Min(x1 + 2 * r, (int)w), bottom = (uint)Math.Min(y1 + 2 * r, (int)h),
+            front = 0, back = 1,
+        };
+        ctx->CopySubresourceRegion((ID3D11Resource*)blurA.Tex, 0, box.left, box.top, 0, (ID3D11Resource*)tex, 0, &box);
+
+        var factor = stackalloc float[4];
+        ctx->IASetInputLayout(null);
+        ctx->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY.D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        ctx->VSSetShader(vsQuad, null, 0);
+
+        // Across, over the blob grown by the reach up and down.
+        var nothing = (ID3D11ShaderResourceView*)null;
+        ctx->PSSetShaderResources(0, 1, &nothing);
+        var rb = blurB.Rtv;
+        ctx->OMSetRenderTargets(1, &rb, null);
+        ctx->OMSetBlendState(opaque, factor, 0xFFFFFFFF);
+        ctx->OMSetDepthStencilState(noDepth, 0);
+        var across = new RECT(x0, Math.Max(y0 - r, 0), x1, Math.Min(y1 + r, (int)h));
+        ctx->RSSetScissorRects(1, &across);
+        p.RectMin = p.DisplayPos + new Vector2(across.left, across.top) / scale;
+        p.RectMax = p.DisplayPos + new Vector2(across.right, across.bottom) / scale;
+        p.TexelSize = new Vector2(1f / w, 1f / h);
+        p.Direction = new Vector2(1f / w, 0f);
+        p.Sigma = sigma;
+        SetConstants(ctx, p);
+        var a = blurA.Srv;
+        ctx->PSSetShaderResources(0, 1, &a);
+        ctx->PSSetShader(psBlurH, null, 0);
+        ctx->Draw(4, 0);
+
+        // Down, into the frame (through the stencil, in a masked layer).
+        ctx->PSSetShaderResources(0, 1, &nothing);
+        ctx->OMSetRenderTargets(1, &rtv, masking ? stencil : null);
+        ctx->OMSetBlendState(blend, factor, 0xFFFFFFFF);
+        ctx->OMSetDepthStencilState(masking ? stencilTest : noDepth, 1);
+        var down = new RECT(x0, y0, x1, y1);
+        ctx->RSSetScissorRects(1, &down);
+        p.RectMin = b.Min;
+        p.RectMax = b.Max;
+        p.Direction = new Vector2(0f, 1f / h);
+        p.Tint = b.Tint;
+        p.Rounding = b.Rounding;
+        p.Grain = b.Grain;
+        SetConstants(ctx, p);
+        var bs = blurB.Srv;
+        ctx->PSSetShaderResources(0, 1, &bs);
+        ctx->PSSetShader(psBlurV, null, 0);
+        ctx->Draw(4, 0);
+        ctx->PSSetShaderResources(0, 1, &nothing);
+    }
+
+    // ================= D3D11 objects =================
+
+    private bool Init()
+    {
+        if (failed) return false;
+        try
+        {
+            var handle = Svc.Pi.UiBuilder.DeviceHandle;
+            if (handle == 0) return false;
+            device = (ID3D11Device*)handle;
+            device->AddRef();
+
+            var src = ReadShader();
+            var vsCode = GpuShapes.Compile(src, "underui.hlsl", "vs_imgui", "vs_4_0");
+            var quadCode = GpuShapes.Compile(src, "underui.hlsl", "vs_quad", "vs_4_0");
+
+            ID3D11VertexShader* v;
+            fixed (byte* c = vsCode) Check(device->CreateVertexShader(c, (nuint)vsCode.Length, null, &v));
+            vsImgui = v;
+            fixed (byte* c = quadCode) Check(device->CreateVertexShader(c, (nuint)quadCode.Length, null, &v));
+            vsQuad = v;
+            psImgui = Pixel(src, "ps_imgui");
+            psBlurH = Pixel(src, "ps_blur_h");
+            psBlurV = Pixel(src, "ps_blur_v");
+
+            var pos = Encoding.ASCII.GetBytes("POSITION\0");
+            var uv = Encoding.ASCII.GetBytes("TEXCOORD\0");
+            var col = Encoding.ASCII.GetBytes("COLOR\0");
+            fixed (byte* pPos = pos, pUv = uv, pCol = col, code = vsCode)
+            {
+                var elems = stackalloc D3D11_INPUT_ELEMENT_DESC[3]
+                {
+                    new() { SemanticName = (sbyte*)pPos, Format = DXGI_FORMAT.DXGI_FORMAT_R32G32_FLOAT, AlignedByteOffset = 0 },
+                    new() { SemanticName = (sbyte*)pUv, Format = DXGI_FORMAT.DXGI_FORMAT_R32G32_FLOAT, AlignedByteOffset = 8 },
+                    new() { SemanticName = (sbyte*)pCol, Format = DXGI_FORMAT.DXGI_FORMAT_R8G8B8A8_UNORM, AlignedByteOffset = 16 },
+                };
+                ID3D11InputLayout* il;
+                Check(device->CreateInputLayout(elems, 3, code, (nuint)vsCode.Length, &il));
+                layout = il;
+            }
+
+            constants = MakeConstantBuffer((uint)((sizeof(Params) + 15) & ~15));
+
+            var bd = new D3D11_BLEND_DESC();
+            bd.RenderTarget[0] = new D3D11_RENDER_TARGET_BLEND_DESC
+            {
+                BlendEnable = true,
+                SrcBlend = D3D11_BLEND.D3D11_BLEND_SRC_ALPHA,
+                DestBlend = D3D11_BLEND.D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOp = D3D11_BLEND_OP.D3D11_BLEND_OP_ADD,
+                SrcBlendAlpha = D3D11_BLEND.D3D11_BLEND_ONE,
+                DestBlendAlpha = D3D11_BLEND.D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOpAlpha = D3D11_BLEND_OP.D3D11_BLEND_OP_ADD,
+                RenderTargetWriteMask = (byte)D3D11_COLOR_WRITE_ENABLE.D3D11_COLOR_WRITE_ENABLE_ALL,
+            };
+            ID3D11BlendState* bs;
+            Check(device->CreateBlendState(&bd, &bs));
+            blend = bs;
+            bd.RenderTarget[0].BlendEnable = false;
+            Check(device->CreateBlendState(&bd, &bs));
+            opaque = bs;
+            bd.RenderTarget[0].RenderTargetWriteMask = 0;
+            Check(device->CreateBlendState(&bd, &bs));
+            noColour = bs;
+
+            var rd = new D3D11_RASTERIZER_DESC
+            {
+                FillMode = D3D11_FILL_MODE.D3D11_FILL_SOLID,
+                CullMode = D3D11_CULL_MODE.D3D11_CULL_NONE,
+                ScissorEnable = true,
+                DepthClipEnable = true,
+            };
+            ID3D11RasterizerState* rs;
+            Check(device->CreateRasterizerState(&rd, &rs));
+            raster = rs;
+
+            var dd = new D3D11_DEPTH_STENCIL_DESC
+            {
+                DepthEnable = false,
+                DepthWriteMask = D3D11_DEPTH_WRITE_MASK.D3D11_DEPTH_WRITE_MASK_ALL,
+                DepthFunc = D3D11_COMPARISON_FUNC.D3D11_COMPARISON_ALWAYS,
+            };
+            ID3D11DepthStencilState* ds;
+            Check(device->CreateDepthStencilState(&dd, &ds));
+            noDepth = ds;
+
+            // Silhouette masks: write 1 wherever a triangle is, then draw
+            // only where it's 1.
+            var write = new D3D11_DEPTH_STENCILOP_DESC
+            {
+                StencilFailOp = D3D11_STENCIL_OP.D3D11_STENCIL_OP_KEEP,
+                StencilDepthFailOp = D3D11_STENCIL_OP.D3D11_STENCIL_OP_KEEP,
+                StencilPassOp = D3D11_STENCIL_OP.D3D11_STENCIL_OP_REPLACE,
+                StencilFunc = D3D11_COMPARISON_FUNC.D3D11_COMPARISON_ALWAYS,
+            };
+            dd.StencilEnable = true;
+            dd.StencilReadMask = 0xFF;
+            dd.StencilWriteMask = 0xFF;
+            dd.FrontFace = dd.BackFace = write;
+            Check(device->CreateDepthStencilState(&dd, &ds));
+            stencilWrite = ds;
+            var test = write with
+            {
+                StencilPassOp = D3D11_STENCIL_OP.D3D11_STENCIL_OP_KEEP,
+                StencilFunc = D3D11_COMPARISON_FUNC.D3D11_COMPARISON_EQUAL,
+            };
+            dd.StencilWriteMask = 0;
+            dd.FrontFace = dd.BackFace = test;
+            Check(device->CreateDepthStencilState(&dd, &ds));
+            stencilTest = ds;
+
+            var sd = new D3D11_SAMPLER_DESC
+            {
+                Filter = D3D11_FILTER.D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                AddressU = D3D11_TEXTURE_ADDRESS_MODE.D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressV = D3D11_TEXTURE_ADDRESS_MODE.D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressW = D3D11_TEXTURE_ADDRESS_MODE.D3D11_TEXTURE_ADDRESS_CLAMP,
+                MaxLOD = float.MaxValue,
+            };
+            ID3D11SamplerState* smp;
+            Check(device->CreateSamplerState(&sd, &smp));
+            linear = smp;
+
+            initialised = true;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            failed = true;
+            Svc.Log.Warning(ex, "[BoneCensor] Couldn't set up drawing under the UI; staying on the overlay");
+            return false;
+        }
+    }
+
+    /// A stencil the size of the game's frame (its texture, which can be
+    /// bigger than the part in use), remade with it.
+    private bool EnsureStencil(ID3D11Texture2D* frame, uint w, uint h)
+    {
+        if (stencil != null && stencilFor == (nint)frame) return true;
+        ReleaseStencil();
+
+        D3D11_TEXTURE2D_DESC fd;
+        frame->GetDesc(&fd);
+        var d = new D3D11_TEXTURE2D_DESC
+        {
+            Width = fd.Width,
+            Height = fd.Height,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = DXGI_FORMAT.DXGI_FORMAT_D24_UNORM_S8_UINT,
+            SampleDesc = new DXGI_SAMPLE_DESC(1, 0),
+            Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
+            BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_DEPTH_STENCIL,
+        };
+        ID3D11Texture2D* t;
+        if (device->CreateTexture2D(&d, null, &t).FAILED || t == null) return false;
+        ID3D11DepthStencilView* v;
+        if (device->CreateDepthStencilView((ID3D11Resource*)t, null, &v).FAILED || v == null)
+        {
+            t->Release();
+            return false;
+        }
+
+        stencilTex = t;
+        stencil = v;
+        stencilFor = (nint)frame;
+        return true;
+    }
+
+    private void ReleaseStencil()
+    {
+        Release(ref stencil);
+        Release(ref stencilTex);
+        stencilFor = 0;
+    }
+
+    private ID3D11PixelShader* Pixel(byte[] src, string entry)
+    {
+        var code = GpuShapes.Compile(src, "underui.hlsl", entry, "ps_4_0");
+        ID3D11PixelShader* ps;
+        fixed (byte* c = code) Check(device->CreatePixelShader(c, (nuint)code.Length, null, &ps));
+        return ps;
+    }
+
+    private ID3D11Buffer* MakeConstantBuffer(uint bytes)
+    {
+        var d = new D3D11_BUFFER_DESC
+        {
+            ByteWidth = bytes,
+            Usage = D3D11_USAGE.D3D11_USAGE_DYNAMIC,
+            BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_CONSTANT_BUFFER,
+            CPUAccessFlags = (uint)D3D11_CPU_ACCESS_FLAG.D3D11_CPU_ACCESS_WRITE,
+        };
+        ID3D11Buffer* b;
+        Check(device->CreateBuffer(&d, null, &b));
+        return b;
+    }
+
+    private static byte[] ReadShader()
+    {
+        using var s = typeof(UnderUi).Assembly.GetManifestResourceStream("BoneCensor.underui.hlsl")
+                      ?? throw new FileNotFoundException("underui.hlsl isn't embedded");
+        using var m = new MemoryStream();
+        s.CopyTo(m);
+        var bytes = m.ToArray();
+        return bytes is [0xEF, 0xBB, 0xBF, ..] ? bytes[3..] : bytes;
+    }
+
+    private static void Check(HRESULT hr)
+    {
+        if (hr.FAILED) Marshal.ThrowExceptionForHR(hr.Value);
+    }
+
+    public void Dispose()
+    {
+        // The hook first: after this no render-thread draw is running or can start.
+        render.Dispose();
+
+        if (list != null) destroyList(list);
+        list = null;
+        foreach (var f in ready) f.Clear();
+        foreach (var f in pool) f.Clear();
+        drawing?.Clear();
+        ReleaseStencil();
+
+        scene.Release();
+        blurA.Release();
+        blurB.Release();
+        Release(ref vsImgui);
+        Release(ref vsQuad);
+        Release(ref psImgui);
+        Release(ref psBlurH);
+        Release(ref psBlurV);
+        Release(ref layout);
+        Release(ref constants);
+        Release(ref vb);
+        Release(ref ib);
+        Release(ref blend);
+        Release(ref opaque);
+        Release(ref noColour);
+        Release(ref raster);
+        Release(ref noDepth);
+        Release(ref stencilWrite);
+        Release(ref stencilTest);
+        Release(ref linear);
+        Release(ref device);
+    }
+
+    private static void Release<T>(ref T* p) where T : unmanaged
+    {
+        if (p != null) ((IUnknown*)p)->Release();
+        p = null;
+    }
+
+    /// A texture shaped like the game's frame that we can read (and, for the
+    /// blur's middle step, draw into). Remade when the game remakes its frame.
+    private struct Copy
+    {
+        public ID3D11Texture2D* Tex;
+        public ID3D11ShaderResourceView* Srv;
+        public ID3D11RenderTargetView* Rtv;
+        private nint forTexture;
+
+        /// Copies the whole frame in.
+        public bool Update(ID3D11Device* device, ID3D11DeviceContext* ctx, KernelTexture* target,
+                           ID3D11Texture2D* tex, bool drawable)
+        {
+            if (!Ensure(device, target, tex, drawable)) return false;
+            ctx->CopyResource((ID3D11Resource*)Tex, (ID3D11Resource*)tex);
+            return true;
+        }
+
+        public bool Ensure(ID3D11Device* device, KernelTexture* target, ID3D11Texture2D* tex, bool drawable)
+        {
+            if ((nint)tex == forTexture && Tex != null) return true;
+            Release();
+
+            D3D11_TEXTURE2D_DESC desc;
+            tex->GetDesc(&desc);
+            desc.Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT;
+            desc.BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE |
+                             (drawable ? (uint)D3D11_BIND_FLAG.D3D11_BIND_RENDER_TARGET : 0);
+            desc.CPUAccessFlags = 0;
+            desc.MiscFlags = 0;
+            desc.MipLevels = 1;
+            desc.ArraySize = 1;
+            ID3D11Texture2D* t;
+            if (device->CreateTexture2D(&desc, null, &t).FAILED || t == null) return false;
+
+            // The game's frame may be typeless: read and draw through the
+            // format of its own view.
+            var format = desc.Format;
+            var gameSrv = (ID3D11ShaderResourceView*)target->D3D11ShaderResourceView;
+            if (gameSrv != null)
+            {
+                D3D11_SHADER_RESOURCE_VIEW_DESC gd;
+                gameSrv->GetDesc(&gd);
+                format = gd.Format;
+            }
+
+            var sd = new D3D11_SHADER_RESOURCE_VIEW_DESC
+            {
+                Format = format,
+                ViewDimension = D3D_SRV_DIMENSION.D3D11_SRV_DIMENSION_TEXTURE2D,
+            };
+            sd.Texture2D.MipLevels = 1;
+            ID3D11ShaderResourceView* v;
+            if (device->CreateShaderResourceView((ID3D11Resource*)t, &sd, &v).FAILED || v == null)
+            {
+                t->Release();
+                return false;
+            }
+
+            ID3D11RenderTargetView* r = null;
+            if (drawable)
+            {
+                var rd = new D3D11_RENDER_TARGET_VIEW_DESC
+                {
+                    Format = format,
+                    ViewDimension = D3D11_RTV_DIMENSION.D3D11_RTV_DIMENSION_TEXTURE2D,
+                };
+                if (device->CreateRenderTargetView((ID3D11Resource*)t, &rd, &r).FAILED || r == null)
+                {
+                    v->Release();
+                    t->Release();
+                    return false;
+                }
+            }
+
+            Tex = t;
+            Srv = v;
+            Rtv = r;
+            forTexture = (nint)tex;
+            return true;
+        }
+
+        public void Release()
+        {
+            if (Rtv != null) { Rtv->Release(); Rtv = null; }
+            if (Srv != null) { Srv->Release(); Srv = null; }
+            if (Tex != null) { Tex->Release(); Tex = null; }
+            forTexture = 0;
+        }
+    }
+}

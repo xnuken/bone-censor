@@ -46,9 +46,12 @@ internal sealed partial class CensorRenderer
     /// The pinned points as small cyan dots, and the centre they give as a
     /// ring, so a screenshot shows whether they sit on the skin. On the
     /// foreground list: the region itself, painted later, would hide them.
-    private static void DrawFitPoints(FitPins pins, IReadOnlyDictionary<string, BoneXf> bones, Vector3 centre)
+    /// Under the UI there is no ImGui frame to get that list from, so they go
+    /// into `censor`, where the region does hide them.
+    private void DrawFitPoints(Dalamud.Bindings.ImGui.ImDrawListPtr censor, FitPins pins,
+                               IReadOnlyDictionary<string, BoneXf> bones, Vector3 centre)
     {
-        var dl = Dalamud.Bindings.ImGui.ImGui.GetForegroundDrawList();
+        var dl = painter.HasUnder && painter.Under.Active ? censor : Dalamud.Bindings.ImGui.ImGui.GetForegroundDrawList();
         foreach (var p in pins.Points(bones))
             if (Projection.WorldToScreen(p, out var s, out _))
                 dl.AddCircleFilled(s, 2.5f, 0xFFFFFF00u);

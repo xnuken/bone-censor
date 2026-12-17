@@ -84,12 +84,22 @@ internal sealed partial class EffectPainter : IDisposable
     public EffectPainter(FrameCost cost) => this.cost = cost;
 
     private readonly GpuShapes gpu = new();
+    private UnderUi? under;
 
     /// What the GPU path is doing, for Lab > Debug.
     public string GpuStatus => gpu.Status;
 
+    /// Drawing under the game's UI; see UnderUi. Made on first use, since
+    /// it hooks the game's renderer.
+    public UnderUi Under => under ??= new UnderUi(gpu);
+
+    /// Whether the under-UI hook has been made, so its status is worth showing.
+    public bool HasUnder => under != null;
+
     public void Dispose()
     {
+        // First: it stops the render thread drawing with anything below.
+        under?.Dispose();
         gpu.Dispose();
         noiseGrey?.Dispose();
         noiseColour?.Dispose();
@@ -105,6 +115,7 @@ internal sealed partial class EffectPainter : IDisposable
         gpu.BeginFrame();
         if (screen != null && frame - screenUsed > ScreenIdleFrames) DropScreen();
 
+        bodiesDrawn.Clear();
         if (frame % 600 != 0) return;
 
         PruneAnimations();
@@ -156,6 +167,7 @@ internal sealed partial class EffectPainter : IDisposable
     private void PaintOne(ImDrawListPtr dl, List<Blob> regionBlobs, in PaintTarget region, CensorEffect e)
     {
         using var zone = Tracy.Scope(e.Kind == EffectKind.Text && e.Wall ? TextWallZone : LayerZones[(int)e.Kind]);
+        if (Cut(dl, region, e)) return;
         cost.Layers++;
         var blobs = BlobsFor(regionBlobs, e);
         var size = Math.Clamp(e.Size, 0.1f, 4f);
@@ -177,6 +189,10 @@ internal sealed partial class EffectPainter : IDisposable
 
             case EffectKind.Text:
                 Text(dl, region with { Seed = t.Seed }, e, PickLine(e, t));
+                return;
+
+            case EffectKind.Silhouette:
+                Silhouette(dl, blobs, region, e);
                 return;
         }
 
@@ -212,7 +228,9 @@ internal sealed partial class EffectPainter : IDisposable
             var rounding = e.Shape switch
             {
                 LayerShape.Circle  => MathF.Min(h.X, h.Y),
-                LayerShape.Rounded => MathF.Min(h.X, h.Y) * Blob.RoundingFor(RegionShape.Rounded),
+                // A silhouette that can't be cut (an overlay, models loading).
+                LayerShape.Rounded or LayerShape.Silhouette or LayerShape.BodySilhouette
+                    => MathF.Min(h.X, h.Y) * Blob.RoundingFor(RegionShape.Rounded),
                 LayerShape.Square  => 0f,
                 _                  => b.Rounding * size,
             };

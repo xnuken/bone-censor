@@ -29,18 +29,104 @@ internal static unsafe class Projection
     // The frustum's left, right, bottom and top planes, normalised, facing in.
     private static readonly Vector4[] sides = new Vector4[4];
 
-    /// Once per frame, before anything projects.
+    /// Which camera the frame used, for Lab > Debug.
+    public static string Source { get; private set; } = "none";
+
+    /// Once per frame, before anything projects. Takes the game camera's
+    /// own matrices (its scene camera), which the frame is drawn with.
+    /// Control.ViewProjectionMatrix is a copy a frame behind: the censor
+    /// trailed by 8.5 px with it while the camera turned, 0.0 with this
+    /// (measured in game, 2026-12-17).
     public static void BeginFrame()
     {
         var control = Control.Instance();
         var device = Device.Instance();
         valid = control != null && device != null;
-        if (!valid) return;
+        if (!valid)
+        {
+            Source = "none";
+            return;
+        }
 
         viewProj = control->ViewProjectionMatrix;
+        if (TrySceneCamera(control, out var scene, out var why))
+        {
+            viewProj = scene;
+            Source = "game camera";
+        }
+        else
+        {
+            Source = $"Control, a frame behind ({why})";
+        }
+
         size = new Vector2(device->Width, device->Height);
         viewportPos = ImGuiHelpers.MainViewport.Pos;
         MakeSides();
+    }
+
+    /// The active game camera's view (its M44 isn't kept at 1, see
+    /// CameraInfo) times its render camera's projection, if it agrees with
+    /// Control's about where the player is (same side of the lens, within a
+    /// fraction of the screen): a wrong offset after a patch then falls back
+    /// instead of throwing every censor across the screen.
+    private static bool TrySceneCamera(Control* control, out Matrix4x4 vp, out string why)
+    {
+        vp = default;
+        var cm = CameraManager.Instance();
+        var active = cm == null ? null : cm->GetActiveCamera();
+        if (active == null)
+        {
+            why = "no active camera";
+            return false;
+        }
+
+        var sc = &active->CameraBase.SceneCamera;
+        if (sc->RenderCamera == null || sc->RenderCamera->IsOrtho)
+        {
+            why = "no render camera";
+            return false;
+        }
+
+        var view = sc->ViewMatrix;
+        view.M44 = 1f;
+        vp = view * sc->RenderCamera->ProjectionMatrix;
+        if (!float.IsFinite(vp.M11) || !float.IsFinite(vp.M44))
+        {
+            why = "camera unreadable";
+            return false;
+        }
+
+        var player = control->LocalPlayer;
+        if (player == null)
+        {
+            why = "no player to check against";
+            return false;
+        }
+
+        var at = new Vector4((Vector3)((FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)player)->Position + new Vector3(0f, 1f, 0f), 1f);
+        var a = Vector4.Transform(at, control->ViewProjectionMatrix);
+        var b = Vector4.Transform(at, vp);
+        if (a.W < MinDepth || b.W < MinDepth)
+        {
+            // Player behind either lens (first person, or the camera
+            // inside them): nothing to compare, but the depths must agree.
+            if (MathF.Sign(a.W) == MathF.Sign(b.W) && MathF.Abs(a.W - b.W) < 0.5f) return Agree(out why);
+            why = "disagrees with Control";
+            return false;
+        }
+
+        var na = new Vector2(a.X, a.Y) / a.W;
+        var nb = new Vector2(b.X, b.Y) / b.W;
+        if (Vector2.Distance(na, nb) < 0.35f && MathF.Abs(a.W - b.W) < 1f + 0.3f * a.W) return Agree(out why);
+
+        why = "disagrees with Control";
+        return false;
+    }
+
+    private static bool Agree(out string why)
+    {
+        why = string.Empty;
+        return true;
     }
 
     private static void MakeSides()

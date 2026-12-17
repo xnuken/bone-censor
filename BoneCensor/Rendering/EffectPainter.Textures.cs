@@ -53,19 +53,34 @@ internal sealed partial class EffectPainter
         return screen.IsCompletedSuccessfully ? screen.Result : null;
     }
 
+    /// The game frame as it was before any censoring, for drawing into `dl`:
+    /// under the UI, the copy UnderUi takes there (which has no UI in it);
+    /// otherwise Dalamud's capture. False until there is one.
+    private bool Screen(ImDrawListPtr dl, out ImTextureID id)
+    {
+        if (under?.Is(dl) == true)
+        {
+            id = new ImTextureID(UnderUi.SceneTexture);
+            return true;
+        }
+
+        var tex = ScreenTexture();
+        id = tex?.Handle ?? default;
+        return tex != null;
+    }
+
     /// Paints `rects` back from the game frame as it was before any censoring.
     /// False, painting nothing, until the frame has been captured.
     public bool Restore(ImDrawListPtr dl, List<Blob> rects)
     {
-        var tex = ScreenTexture();
-        if (tex == null) return false;
+        if (!Screen(dl, out var tex)) return false;
 
         var vpPos = ImGuiHelpers.MainViewport.Pos;
         var vpSize = ImGuiHelpers.MainViewport.Size;
         if (vpSize.X < 1f || vpSize.Y < 1f) return false;
 
         foreach (var r in rects)
-            dl.AddImage(tex.Handle, r.Min, r.Max, (r.Min - vpPos) / vpSize, (r.Max - vpPos) / vpSize);
+            dl.AddImage(tex, r.Min, r.Max, (r.Min - vpPos) / vpSize, (r.Max - vpPos) / vpSize);
         return true;
     }
 

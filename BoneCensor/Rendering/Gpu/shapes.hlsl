@@ -25,7 +25,7 @@ cbuffer Params : register(b0)
     float FadeW;         // feather width (px); under 0.75 a hard edge
     float Opacity;
     float Smooth;        // 1: average four samples a cell
-    float Pad;
+    float PxScale;       // display px per render target px; 0 = 1
     float4 Colour;       // ps_fill: straight alpha
     float2 UvAt;         // ps_fill: texture coordinates at screen position 0,
     float2 UvPerPx;      //          and their change a pixel
@@ -66,7 +66,7 @@ float EdgeAlpha(float2 p)
 
 float4 ps_pixelate(VSOut i) : SV_Target
 {
-    float2 p = i.pos.xy + DisplayPos;
+    float2 p = i.pos.xy * (PxScale > 0 ? PxScale : 1) + DisplayPos;
     float2 d = p - GridOrigin;
     float2 cell = floor(float2(dot(d, GridX), dot(d, GridY)) / Cell);
 
@@ -80,12 +80,12 @@ float4 ps_pixelate(VSOut i) : SV_Target
 
 float4 ps_solid(VSOut i) : SV_Target
 {
-    return float4(Colour.rgb, Colour.a * EdgeAlpha(i.pos.xy + DisplayPos));
+    return float4(Colour.rgb, Colour.a * EdgeAlpha(i.pos.xy * (PxScale > 0 ? PxScale : 1) + DisplayPos));
 }
 
 float4 ps_fill(VSOut i) : SV_Target
 {
-    float2 p = i.pos.xy + DisplayPos;
+    float2 p = i.pos.xy * (PxScale > 0 ? PxScale : 1) + DisplayPos;
     float4 c = Frame.Sample(Smp, UvAt + p * UvPerPx) * Colour;
     return float4(c.rgb, c.a * EdgeAlpha(p));
 }

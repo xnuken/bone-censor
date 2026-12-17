@@ -22,5 +22,7 @@ public sealed class Svc
     [PluginService] public static IDtrBar DtrBar { get; private set; } = null!;
     [PluginService] public static IChatGui Chat { get; private set; } = null!;
     [PluginService] public static IContextMenu ContextMenu { get; private set; } = null!;
+    [PluginService] internal static ISigScanner Scanner { get; private set; } = null!;
+    [PluginService] internal static IGameInteropProvider Interop { get; private set; } = null!;
 
 }

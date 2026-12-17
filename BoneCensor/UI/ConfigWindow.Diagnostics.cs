@@ -479,6 +479,8 @@ internal sealed partial class ConfigWindow
         Help("Pixel shaders draw these as one quad a blob. Off, the CPU draws them as before; for " +
              "comparing the two. Not saved: it's on again next time the plugin loads.");
         ImGui.TextDisabled($"GPU shapes: {painter.GpuStatus}.");
+        if (painter.HasUnder) ImGui.TextDisabled($"Under the UI: {painter.Under.Status}.");
+        ImGui.TextDisabled($"Camera: {Projection.Source}.");
 
         if (Tracy.Running)
             ImGui.TextDisabled(Tracy.Connected

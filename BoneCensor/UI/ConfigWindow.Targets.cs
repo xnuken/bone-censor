@@ -87,6 +87,32 @@ internal sealed partial class ConfigWindow
         Help("Nothing is censored while you're in group pose (/gpose).");
         EndLock(locked);
 
+        Heading("Drawing");
+
+        if (ImGui.Checkbox("Draw under the game's UI", ref own.DrawUnderGameUi)) Changed();
+        ImGui.SameLine();
+        Help("Draws the censor into the game's own frame before its UI, so hotbars, chat, " +
+             "nameplates and the target bar stay on top of it, and Pixelate doesn't pixelate them. " +
+             "It's drawn from the frame's own camera and poses, so it doesn't trail behind moving " +
+             "characters. Silhouette shapes need this on. " +
+             "Off: the censor is an overlay over everything, plugin windows excepted.\n\n" +
+             "This hooks the game's renderer (as Hearthlight does). If that isn't possible, for " +
+             "example right after a game update, the censor stays an overlay and the reason shows here.");
+        if (own.DrawUnderGameUi)
+        {
+            ImGui.Indent();
+            if (ImGui.Checkbox("Under nameplates too", ref own.UnderNameplates)) Changed();
+            ImGui.SameLine();
+            Help("Draws before the game's nameplates as well, so names, titles and markers over " +
+                 "characters stay readable. Off: only the rest of the UI is on top. Turn it off if " +
+                 "nameplates ever look wrong with it on.");
+            ImGui.Unindent();
+        }
+
+        if (own.DrawUnderGameUi && painter.HasUnder && !painter.Under.Available)
+            ImGui.TextColored(new System.Numerics.Vector4(1f, 0.6f, 0.4f, 1f),
+                              $"Staying an overlay: {painter.Under.Status}.");
+
         Heading("Server info bar");
 
         if (ImGui.Checkbox("Show on/off in the server info bar", ref own.ShowInStatusBar)) Changed();

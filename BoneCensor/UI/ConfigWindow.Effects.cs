@@ -167,17 +167,36 @@ internal sealed partial class ConfigWindow
         ImGui.SameLine();
         Help(KindAbout[(int)e.Kind] + "\n\nSwitching kind keeps this layer's other settings.");
 
-        if (e.Kind is not (EffectKind.Sticker or EffectKind.Text) || e is { Kind: EffectKind.Text, Wall: true })
+        if (e.Kind is not (EffectKind.Sticker or EffectKind.Text or EffectKind.Silhouette) ||
+            e is { Kind: EffectKind.Text, Wall: true })
         {
             var shape = (int)e.Shape;
-            if (ImGui.Combo("Layer shape", ref shape, "Same as the region\0Circle\0Rounded square\0Square\0"))
+            if (ImGui.Combo("Layer shape", ref shape,
+                            "Same as the region\0Circle\0Rounded square\0Square\0Silhouette (skin)\0" +
+                            "Silhouette (whole body)\0"))
             {
                 e.Shape = (LayerShape)shape;
                 Changed();
             }
 
             ImGui.SameLine();
-            Help("\"Same as the region\" uses the rule's Shape. The others give just this layer its own outline.");
+            Help("\"Same as the region\" uses the rule's Shape. The others give just this layer its own outline.\n\n" +
+                 "The silhouettes cut this layer to the body, from the equipped models: the skin under the " +
+                 "region, or the whole character (hair and clothes included, once per character however " +
+                 "many regions have it). They need \"Draw under the game's UI\" (Targets tab); without it, " +
+                 "and while the models load, the layer is a rounded square. Size and Feather don't apply to them.");
+
+            var cut = e.Shape is LayerShape.Silhouette or LayerShape.BodySilhouette ||
+                      e.Shape == LayerShape.Region && cfg.Rules.Exists(r => r.Shape == RegionShape.Silhouette);
+            if (cut)
+            {
+                if (ImGui.SliderFloat("Grow (px)", ref e.Grow, 0f, 8f, "%.1f")) Changed();
+                ImGui.SameLine();
+                Help("For silhouette shapes: pushes the cut out by this many pixels, covering for the posed " +
+                     "model being a little off the real one.");
+                if (!own.DrawUnderGameUi)
+                    ImGui.TextDisabled("Silhouette shapes need \"Draw under the game's UI\" (Targets tab).");
+            }
 
             if (ImGui.SliderFloat("Layer size", ref e.Size, 0.25f, 2.5f, "%.2fx")) Changed();
             ImGui.SameLine();
@@ -371,6 +390,25 @@ internal sealed partial class ConfigWindow
                     ImGui.SameLine();
                     Help("0 = a crisp copy of the text, 1 = widely spread.");
                 }
+                break;
+
+            case EffectKind.Silhouette:
+                if (ImGui.Checkbox("Whole body", ref e.WholeBody)) Changed();
+                ImGui.SameLine();
+                Help("Fills the character's whole outline, hair and clothes included, instead of just " +
+                     "the skin under the region. Drawn once per character, however many of their regions " +
+                     "use this layer.");
+                Colour(e, "Fill colour");
+                Opacity(e);
+                ImGui.SameLine();
+                Help("Below 1, where the body overlaps itself (an arm in front of the chest) it shows " +
+                     "darker, since each part is faded on its own.");
+                if (ImGui.SliderFloat("Grow (px)", ref e.Grow, 0f, 8f, "%.1f")) Changed();
+                ImGui.SameLine();
+                Help("Pushes the shape out by this many pixels, closing hairline seams and covering " +
+                     "for the posed model being a little off the real one.");
+                if (!e.WholeBody && cfg.MeshCover == MeshCoverMode.Off)
+                    ImGui.TextDisabled("Mesh cover is off, but this still reads the skin under the region.");
                 break;
 
             case EffectKind.Glitch:

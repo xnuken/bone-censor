@@ -54,6 +54,14 @@ internal sealed class RegionCover
     internal int NearFrame = -1;
     internal ScreenTris? NearScreen;
 
+    /// The skin triangles under the region, for Silhouette layers. Null
+    /// when none is there, or none was asked for.
+    public PinnedTris? Skin;
+
+    // Skin on screen this frame, from MeshCover.SkinOnScreen. Framework thread only.
+    internal int SkinFrame = -1;
+    internal readonly ScreenTris SkinScreen = new();
+
     public string Note = string.Empty;
 }
 
@@ -92,6 +100,11 @@ internal sealed unsafe class MeshCover
         /// The visible arms and hands, skin and opaque cloth, which can be
         /// painted back over a region they pass in front of.
         public PinnedTris? Arms;
+
+        /// Everything drawn, for whole-body Silhouette layers: built the
+        /// first time one asks, since most setups never do.
+        public PinnedTris? Body;
+        public Task<PinnedTris?>? BodyBuild;
     }
 
     private sealed class RegionState
@@ -195,6 +208,10 @@ internal sealed unsafe class MeshCover
         public readonly ScreenTris ArmScreen = new();
         public int ReachFrame = -1;
         public bool ReachKnown;
+
+        // The whole body on screen, projected once a frame when a layer needs it.
+        public int BodyFrame = -1;
+        public readonly ScreenTris BodyScreen = new();
         public Vector2 ReachMin, ReachMax;
     }
 
@@ -292,7 +309,8 @@ internal sealed unsafe class MeshCover
 
         var tolerance = Math.Max(cfg.ClothedSkinTolerance, 0);
         var withNear = cfg.MeshCoverShowArms;
-        var settings = HashCode.Combine((int)(cfg.MeshSelectScale * 100f), tolerance, withNear);
+        var withSkin = WantSkin;
+        var settings = HashCode.Combine((int)(cfg.MeshSelectScale * 100f), tolerance, withNear, withSkin);
         moveShare = MathF.Max((MathF.Max(cfg.MeshSelectScale, 0.5f) - 1f) * 0.9f, RebuildMoveMinShare);
 
         if (r.Build == null && Volatile.Read(ref buildsRunning) < MaxBuildsRunning &&
@@ -311,7 +329,7 @@ internal sealed unsafe class MeshCover
             {
                 try
                 {
-                    return Build(models, bind, centreBind, normalBind, radiusBind, sel, tolerance, withNear);
+                    return Build(models, bind, centreBind, normalBind, radiusBind, sel, tolerance, withNear, withSkin);
                 }
                 finally
                 {
@@ -658,6 +676,55 @@ internal sealed unsafe class MeshCover
         return cover.NearScreen;
     }
 
+    /// Set by the renderer each frame: some region has a Silhouette layer
+    /// shaped to its skin, so covers are built with their skin triangles.
+    public bool WantSkin;
+
+    /// The skin under the region on screen, posed and projected once a
+    /// frame. Null when there's none to show: the cover isn't built yet,
+    /// or was built without skin.
+    public ScreenTris? SkinOnScreen(RegionCover? cover, IReadOnlyDictionary<string, BoneXf> live)
+    {
+        if (cover?.Skin is not { } skin) return null;
+        if (cover.SkinFrame != frame)
+        {
+            cover.SkinFrame = frame;
+            Project(skin, live, cover.SkinScreen, unbounded: false);
+        }
+
+        return cover.SkinScreen;
+    }
+
+    /// The character's whole body on screen, posed and projected once a
+    /// frame. Null while it's being built, or their models load.
+    public ScreenTris? BodyOnScreen(object? actor, IReadOnlyDictionary<string, BoneXf> live)
+    {
+        if (actor is not ActorState a || a.Models is not { } models) return null;
+
+        if (models.Body == null)
+        {
+            if (models.BodyBuild == null)
+            {
+                var bind = a.Bind;
+                models.BodyBuild = Jobs.Run(Jobs.Kind.ModelLoad, () => BodyTriangles(models, bind));
+            }
+
+            if (!models.BodyBuild.IsCompleted) return null;
+            if (models.BodyBuild.IsFaulted)
+                Svc.Log.Warning(models.BodyBuild.Exception!, "[BoneCensor] Building a body silhouette failed");
+            models.Body = models.BodyBuild.IsCompletedSuccessfully ? models.BodyBuild.Result : null;
+            if (models.Body == null) return null;
+        }
+
+        if (a.BodyFrame != frame)
+        {
+            a.BodyFrame = frame;
+            Project(models.Body, live, a.BodyScreen, unbounded: false);
+        }
+
+        return a.BodyScreen;
+    }
+
     /// The bones the arm meshes hang from, and how far past them (metres)
     /// sleeves, hands and fingers reach.
     private static readonly string[] ReachBones =
@@ -803,7 +870,7 @@ internal sealed unsafe class MeshCover
     /// pass uses (MeshCoverShowArms). Without them the arms pass shows no
     /// arm over this region, which is the safe way round.
     private static RegionCover Build(Loaded loaded, Dictionary<string, BoneXf> bind, Vector3 centre, Vector3 normal,
-                                     float radius, float sel, int skinTolerance, bool withNear)
+                                     float radius, float sel, int skinTolerance, bool withNear, bool withSkin)
     {
         var cover = new RegionCover();
         var sel2 = sel * sel;
@@ -905,6 +972,7 @@ internal sealed unsafe class MeshCover
             PickSupportPoints(skinPos, skinBone, bind, cover);
             Tracy.End(zone);
             zone = default;
+            if (withSkin) cover.Skin = SkinTriangles(loaded, bind, centre, sel);
             if (withNear)
             {
                 zone = Tracy.Begin(NearZone);
@@ -936,6 +1004,60 @@ internal sealed unsafe class MeshCover
     /// Corners of the same bone this close (metres) are merged when
     /// building arms and what's near, which thins out dense bodies.
     private const float Merge = 0.0015f;
+
+    /// Corners of the same bone this close (metres) are merged for whole-body
+    /// silhouettes: coarser than the arms', which a silhouette doesn't miss.
+    private const float BodyMerge = 0.004f;
+
+    /// The visible skin with its middle within `reach` of the region's
+    /// centre, for a Silhouette layer shaped to it.
+    private static PinnedTris? SkinTriangles(Loaded loaded, Dictionary<string, BoneXf> bind, Vector3 centre,
+                                             float reach)
+    {
+        var reach2 = reach * reach;
+        var b = new PinnedTris.Builder(bind, Merge);
+
+        for (var m = 0; m < loaded.Models.Count; m++)
+        {
+            var (info, geo) = loaded.Models[m];
+            for (var t = 0; t < geo.TriangleMaterial.Length; t++)
+            {
+                if ((geo.TriangleAttributes[t] & ~info.EnabledAttributes) != 0) continue;   // part hidden
+                if (Classify(info, geo.TriangleMaterial[t]) != Kind.Skin) continue;
+
+                var mid = (geo.Positions[geo.Triangles[t * 3]] + geo.Positions[geo.Triangles[t * 3 + 1]] +
+                           geo.Positions[geo.Triangles[t * 3 + 2]]) / 3f;
+                if (Vector3.DistanceSquared(mid, centre) > reach2) continue;
+
+                b.Add(m, geo, t);
+            }
+        }
+
+        return b.Count > 0 ? b.Build() : null;
+    }
+
+    /// Everything drawn on the character, hair and see-through parts too:
+    /// they're part of its outline. Only the invisible occlusion meshes
+    /// are left out.
+    private static PinnedTris? BodyTriangles(Loaded loaded, Dictionary<string, BoneXf> bind)
+    {
+        var b = new PinnedTris.Builder(bind, BodyMerge);
+
+        for (var m = 0; m < loaded.Models.Count; m++)
+        {
+            var (info, geo) = loaded.Models[m];
+            for (var t = 0; t < geo.TriangleMaterial.Length; t++)
+            {
+                if ((geo.TriangleAttributes[t] & ~info.EnabledAttributes) != 0) continue;   // part hidden
+                var mat = geo.TriangleMaterial[t];
+                if (mat < info.Shaders.Length && info.Shaders[mat] == "characterocclusion.shpk") continue;
+
+                b.Add(m, geo, t);
+            }
+        }
+
+        return b.Count > 0 ? b.Build() : null;
+    }
 
     /// Arms and hands that are drawn: skin and opaque cloth. One in an
     /// unknown shader could be see-through, so it isn't one; see NearTriangles.

@@ -20,7 +20,8 @@ internal sealed partial class EffectPainter
 
         var rounding = lo == b.Min && hi == b.Max ? b.Rounding : 0f;
         cost.BlurPasses++;
-        ImGuiHelpers.AddBlurBehind(dl, lo, hi, strength, rounding, tint, default, grain);
+        if (under?.Is(dl) == true) under.AddBlur(dl, lo, hi, strength, rounding, tint, grain);
+        else ImGuiHelpers.AddBlurBehind(dl, lo, hi, strength, rounding, tint, default, grain);
     }
 
     /// AddBlurBehind has no soft edge, so a feathered blur is nested steps,
@@ -62,8 +63,7 @@ internal sealed partial class EffectPainter
     /// body. Cells on the shape's edge are cut to it.
     private unsafe void Pixelate(ImDrawListPtr dl, in Blob b, in PaintTarget t, CensorEffect e)
     {
-        var tex = ScreenTexture();
-        if (tex == null)
+        if (!Screen(dl, out var tex))
         {
             // Not captured yet, or capture unavailable: still covered.
             Blur(dl, b, 8f, new Vector4(0f, 0f, 0f, 0.25f), 0.17f, e.Feather);
@@ -110,7 +110,7 @@ internal sealed partial class EffectPainter
             p.Cell = cell;
             p.Opacity = Math.Clamp(e.Opacity, 0f, 1f);
             p.Smooth = e.Smooth ? 1f : 0f;
-            p.Frame = (nint)tex.Handle.Handle;
+            p.Frame = (nint)tex.Handle;
 
             if (gpu.Queue(dl, p))
             {
@@ -143,7 +143,7 @@ internal sealed partial class EffectPainter
         // need cutting along the fade.
         var quickFade = cell * 3f <= fadeW;
 
-        dl.PushTextureID(tex.Handle);
+        dl.PushTextureID(tex);
 
         for (var j = (int)MathF.Floor(j0); j < (int)MathF.Ceiling(j1); j++)
         for (var i = (int)MathF.Floor(i0); i < (int)MathF.Ceiling(i1); i++)
@@ -175,13 +175,13 @@ internal sealed partial class EffectPainter
                 var col = Colour(Vector4.One, e.Opacity / (s + 1));
                 cost.PixelQuads++;
 
-                if (whole) dl.AddImageQuad(tex.Handle, p0, p1, p2, p3, uv, uv, uv, uv, col);
+                if (whole) dl.AddImageQuad(tex, p0, p1, p2, p3, uv, uv, uv, uv, col);
                 else if (fadeOn && quickFade) Emit(dl, clipB, m, col, uv, Vector2.Zero);
                 else if (fadeOn) FillFaded(dl, clipB, m, col, uv, Vector2.Zero);
                 else
                     // Fan of triangles, each as a quad with its last corner doubled.
                     for (var k = 1; k + 1 < m; k++)
-                        dl.AddImageQuad(tex.Handle, clipB[0], clipB[k], clipB[k + 1], clipB[k + 1], uv, uv, uv, uv, col);
+                        dl.AddImageQuad(tex, clipB[0], clipB[k], clipB[k + 1], clipB[k + 1], uv, uv, uv, uv, col);
             }
         }
 
@@ -212,7 +212,9 @@ internal sealed partial class EffectPainter
 
     /// Whether `dl` can take GPU draws: the background list, whose display
     /// is the main viewport's. The settings previews draw on the CPU.
-    private static unsafe bool OnGpu(ImDrawListPtr dl) => dl.Handle == ImGui.GetBackgroundDrawList().Handle;
+    /// While drawing under the UI there's no ImGui frame, so only our list.
+    private unsafe bool OnGpu(ImDrawListPtr dl)
+        => under?.Active == true ? under.Is(dl) : dl.Handle == ImGui.GetBackgroundDrawList().Handle;
 
     /// The parameters every GPU draw of a blob shares: where, its shape, and
     /// its feather as set by SetFade.

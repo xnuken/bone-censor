@@ -96,6 +96,12 @@ internal sealed partial class CensorRenderer
         var anyPlayerOverrides = false;
         var anyAnchors = false;
         var anySkinMin = false;
+        var anySkinSilhouette = false;
+        var anyBodySilhouette = false;
+
+        // Layers cut to a silhouette shape need the stencil drawing under the
+        // UI has; as an overlay they keep a plain outline and need no triangles.
+        var cuts = painter.HasUnder && painter.Under.Active;
         // Blanket rules as one copy per side; the rest as they are.
         RuleSides.Expand(cfg.Rules, drawRules);
         foreach (var r in cfg.Rules)
@@ -103,10 +109,18 @@ internal sealed partial class CensorRenderer
             anyPlayerOverrides |= r.Players.Count > 0;
             anyAnchors |= r.Enabled && r.Anchor != null;
             anySkinMin |= r.Enabled && r.MinSkinPercent > 0;
+            if (!r.Enabled) continue;
+            foreach (var e in cfg.EffectsFor(r))
+            {
+                if (!e.Enabled) continue;
+                anyBodySilhouette |= e.NeedsBody(cuts);
+                anySkinSilhouette |= e.NeedsSkin(r.Shape, cuts);
+            }
         }
 
-        // Background list: over the game, under every ImGui window.
-        var dl = ImGui.GetBackgroundDrawList();
+        // Under the game's UI when that's on and working (UnderUi);
+        // otherwise the background list: over the game, under every ImGui window.
+        var dl = painter.HasUnder && painter.Under.Active ? painter.Under.List : ImGui.GetBackgroundDrawList();
         budget = cfg.MaxRegionsPerFrame;
         copies.BeginFrame(me);
         occlusion.BeginFrame();                                   // occlusion hook 1
@@ -114,9 +128,12 @@ internal sealed partial class CensorRenderer
         autoFit.BeginFrame();
         genitals.BeginFrame();
 
+        // A silhouette shaped to the skin needs the cover's skin triangles,
+        // a whole-body one only the character's models.
+        meshCover.WantSkin = anySkinSilhouette;
         var useCover = cfg.MeshCover != MeshCoverMode.Off || cfg.SkipClothedRegions || anySkinMin ||
-                       cfg.MeshCoverShowArms;
-        var useMesh = useCover || anyAnchors;
+                       cfg.MeshCoverShowArms || anySkinSilhouette;
+        var useMesh = useCover || anyAnchors || anyBodySilhouette;
 
         // Everyone to censor, nearest the camera first: if the cap runs out,
         // it runs out on the far ones, whose cover is small on screen.
@@ -252,7 +269,7 @@ internal sealed partial class CensorRenderer
                     pa = pinAt;
                     nrm = pinNrm;
                     radius = rr.Radius * RulePlacement.RadiusScale(rule, carrier, bustBoost);
-                    if (cfg.ShowFitPoints && isTarget) DrawFitPoints(pins!, bones, pa);
+                    if (cfg.ShowFitPoints && isTarget) DrawFitPoints(dl, pins!, bones, pa);
                 }
 
                 if (isTarget) NoteFit(rule, fitApplies, fitted, pins, posed, bones);
@@ -326,7 +343,7 @@ internal sealed partial class CensorRenderer
 
                     ReportHuge(chr, rule, drewMesh, pa, radius, pb != null);
                     cost.Enter(FrameCost.Stage.Paint);
-                    Paint(dl, chr, rule, frame, pa, traits, cover?.Exposure ?? Exposure.Unknown);
+                    Paint(dl, chr, rule, frame, pa, traits, cover, actor, bones);
                     cost.Leave();
 
                     if (cfg.MeshCoverShowArms && blobs.Count > 0)
@@ -577,9 +594,21 @@ internal sealed partial class CensorRenderer
     // --- the actual censoring --------------------------------------------
 
     private void Paint(ImDrawListPtr dl, ICharacter chr, CensorRule rule, in BodyFrame frame, Vector3 at,
-                       in CharacterTraits traits, Exposure skin)
+                       in CharacterTraits traits, RegionCover? cover, object? actor, LiveBones bones)
     {
         if (blobs.Count == 0) return;
+        var effects = cfg.EffectsFor(rule);
+
+        // The model's triangles on screen, only for a stack with a Silhouette
+        // layer or a layer cut to one.
+        var cuts = painter.HasUnder && painter.Under.Active;
+        ScreenTris? skinTris = null, bodyTris = null;
+        foreach (var e in effects)
+        {
+            if (!e.Enabled) continue;
+            if (e.NeedsBody(cuts)) bodyTris ??= meshCover.BodyOnScreen(actor, bones);
+            if (e.NeedsSkin(rule.Shape, cuts)) skinTris ??= meshCover.SkinOnScreen(cover, bones);
+        }
 
         var min = new Vector2(float.MaxValue);
         var max = new Vector2(float.MinValue);
@@ -599,10 +628,11 @@ internal sealed partial class CensorRenderer
         var half = (max - min) * 0.5f;
         var target = new PaintTarget((min + max) * 0.5f, MathF.Max(half.X, half.Y), bodyAngle,
                                      HashCode.Combine(chr.GameObjectId, rule.Id),
-                                     PartsFor(chr, rule.Part, traits), skin);
+                                     PartsFor(chr, rule.Part, traits), cover?.Exposure ?? Exposure.Unknown,
+                                     chr.GameObjectId, skinTris, bodyTris, rule.Shape);
         cost.Regions++;
         cost.Blobs += blobs.Count;
-        painter.Paint(dl, blobs, target, cfg.EffectsFor(rule));
+        painter.Paint(dl, blobs, target, effects);
     }
 
     /// The screen area the stack just painted over: the blobs, grown by the

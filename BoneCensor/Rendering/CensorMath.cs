@@ -14,16 +14,20 @@ internal readonly record struct Blob(Vector2 Min, Vector2 Max, float Rounding)
         => new(centre - new Vector2(r), centre + new Vector2(r), r * RoundingFor(shape));
 
     public static float RoundingFor(RegionShape shape)
-        => shape switch { RegionShape.Circle => 1f, RegionShape.Rounded => 0.35f, _ => 0f };
+        => shape switch { RegionShape.Circle => 1f, RegionShape.Rounded or RegionShape.Silhouette => 0.35f, _ => 0f };
 }
 
 /// What a whole region looks like on screen, for the layers that are drawn
 /// once per region (stickers, text) or have to line up across its blobs
 /// (bars, glitch bands). Seed is stable per character and rule. Parts is
 /// what the region covers on this character, None when it doesn't say, and
-/// Skin whether mesh cover found it bare or clothed.
+/// Skin whether mesh cover found it bare or clothed. For Silhouette
+/// layers: Owner is the character, SkinTris the skin under the region and
+/// BodyTris their whole body on screen, each null when not known.
 internal readonly record struct PaintTarget(Vector2 Origin, float Extent, float BodyAngle, int Seed,
-                                            BodyParts Parts = BodyParts.None, Exposure Skin = Exposure.Unknown);
+                                            BodyParts Parts = BodyParts.None, Exposure Skin = Exposure.Unknown,
+                                            ulong Owner = 0, ScreenTris? SkinTris = null, ScreenTris? BodyTris = null,
+                                            RegionShape Shape = RegionShape.Circle);
 
 /// The pure maths behind the painter: no ImGui, no game, so it can be tested.
 internal static class CensorMath

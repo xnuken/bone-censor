@@ -424,7 +424,10 @@ internal sealed partial class ConfigWindow
         }
 
         ImGui.SameLine();
-        Help("The region's outline on screen. Layers are drawn inside it, unless a layer sets its own shape.");
+        Help("The region's outline on screen. Layers are drawn inside it, unless a layer sets its own shape.\n\n" +
+             "Silhouette cuts the layers to the skin under the region, from the equipped models, so a blur " +
+             "or pixelation follows the body's edge. It needs \"Draw under the game's UI\" (Targets tab); " +
+             "without it, and while the models load, the region is a rounded square.");
         EndLock(lockLooks);
 
         var lockRegions = BeginLock(ControlAreas.Regions);

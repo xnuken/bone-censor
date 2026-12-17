@@ -38,7 +38,7 @@ internal sealed unsafe class GpuShapes : IDisposable
         public Vector2 GridOrigin, GridX;
         public Vector2 GridY;
         public float Cell, Rounding;
-        public float FadeW, Opacity, Smooth, Pad;
+        public float FadeW, Opacity, Smooth, PxScale;
         public Vector4 Colour;
         public Vector2 UvAt, UvPerPx;
 
@@ -79,6 +79,16 @@ internal sealed unsafe class GpuShapes : IDisposable
     /// For Lab > Debug: what the GPU path is doing.
     public string Status => failed ? "failed, see the log" : !ready ? "not made yet" : Enabled ? "on" : "off";
 
+    /// The callback Queue puts in a draw list, so UnderUi can find its blobs.
+    public static nint Callback => (nint)(delegate* unmanaged<ImDrawList*, ImDrawCmd*, void>)&Draw;
+
+    /// The blob a callback queued this frame drew, for UnderUi's copy.
+    public bool TryGetQueued(int index, out Params p)
+    {
+        p = (uint)index < (uint)queued ? queue[index] : default;
+        return (uint)index < (uint)queued;
+    }
+
     /// Before any Queue in a frame.
     public void BeginFrame()
     {
@@ -113,7 +123,12 @@ internal sealed unsafe class GpuShapes : IDisposable
         {
             var index = (int)(nint)cmd->UserCallbackData;
             if ((uint)index >= (uint)queued) return;
-            self.DrawOne(in queue[index], cmd->ClipRect);
+            ref readonly var p = ref queue[index];
+            var clip = cmd->ClipRect;
+            // The draw command's clip rect, in render target pixels.
+            var scissor = new RECT((int)(clip.X - p.DisplayPos.X), (int)(clip.Y - p.DisplayPos.Y),
+                                   (int)(clip.Z - p.DisplayPos.X), (int)(clip.W - p.DisplayPos.Y));
+            self.DrawOn(self.context, p, scissor);
         }
         catch (Exception ex)
         {
@@ -123,18 +138,17 @@ internal sealed unsafe class GpuShapes : IDisposable
         }
     }
 
-    private void DrawOne(in Params p, Vector4 clip)
+    /// One blob on `ctx`, cut to `scissor` (render target pixels). Dalamud's
+    /// renderer, or UnderUi's, has set the blend, rasteriser and viewport.
+    public void DrawOn(ID3D11DeviceContext* ctx, in Params p, RECT scissor)
     {
-        var ctx = context;
+        if (!Usable) return;
 
         D3D11_MAPPED_SUBRESOURCE mapped;
         if (ctx->Map((ID3D11Resource*)constants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped).FAILED) return;
         fixed (Params* src = &p) Buffer.MemoryCopy(src, mapped.pData, ConstantBytes, ConstantBytes);
         ctx->Unmap((ID3D11Resource*)constants, 0);
 
-        // The draw command's clip rect, in render target pixels.
-        var scissor = new RECT((int)(clip.X - p.DisplayPos.X), (int)(clip.Y - p.DisplayPos.Y),
-                               (int)(clip.Z - p.DisplayPos.X), (int)(clip.W - p.DisplayPos.Y));
         if (scissor.left >= scissor.right || scissor.top >= scissor.bottom) return;
         ctx->RSSetScissorRects(1, &scissor);
 
@@ -176,10 +190,10 @@ internal sealed unsafe class GpuShapes : IDisposable
             context = ctx;
 
             var src = ReadShader();
-            var vsCode = Compile(src, "vs_main", "vs_4_0");
-            var pixelateCode = Compile(src, "ps_pixelate", "ps_4_0");
-            var fillCode = Compile(src, "ps_fill", "ps_4_0");
-            var solidCode = Compile(src, "ps_solid", "ps_4_0");
+            var vsCode = Compile(src, "shapes.hlsl", "vs_main", "vs_4_0");
+            var pixelateCode = Compile(src, "shapes.hlsl", "ps_pixelate", "ps_4_0");
+            var fillCode = Compile(src, "shapes.hlsl", "ps_fill", "ps_4_0");
+            var solidCode = Compile(src, "shapes.hlsl", "ps_solid", "ps_4_0");
 
             ID3D11VertexShader* v;
             fixed (byte* c = vsCode) Check(device->CreateVertexShader(c, (nuint)vsCode.Length, null, &v));
@@ -239,9 +253,9 @@ internal sealed unsafe class GpuShapes : IDisposable
         return bytes is [0xEF, 0xBB, 0xBF, ..] ? bytes[3..] : bytes;
     }
 
-    private static byte[] Compile(byte[] src, string entry, string target)
+    public static byte[] Compile(byte[] src, string file, string entry, string target)
     {
-        var name = Encoding.ASCII.GetBytes("shapes.hlsl\0");
+        var name = Encoding.ASCII.GetBytes(file + "\0");
         var ep = Encoding.ASCII.GetBytes(entry + "\0");
         var tg = Encoding.ASCII.GetBytes(target + "\0");
         const uint optimizationLevel3 = 1u << 15;
@@ -259,7 +273,7 @@ internal sealed unsafe class GpuShapes : IDisposable
                 var msg = errors != null
                     ? Encoding.ASCII.GetString((byte*)errors->GetBufferPointer(), (int)errors->GetBufferSize())
                     : $"HRESULT 0x{hr.Value:X8}";
-                throw new InvalidOperationException($"shapes.hlsl {entry}: {msg}");
+                throw new InvalidOperationException($"{file} {entry}: {msg}");
             }
 
             return new ReadOnlySpan<byte>(code->GetBufferPointer(), (int)code->GetBufferSize()).ToArray();

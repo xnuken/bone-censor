@@ -10,9 +10,9 @@ internal sealed partial class ConfigWindow
 {
     // ================= style =================
 
-    private const string ShapeNames = "Circle\0Rounded square\0Square\0";
-    private const string KindNames = "Blur\0Mosaic\0Box\0Bars\0Sticker\0Noise\0Text\0Glitch\0Pixelate\0";
-    private static readonly string[] KindLabels = { "Blur", "Mosaic", "Box", "Bars", "Sticker", "Noise", "Text", "Glitch", "Pixelate" };
+    private const string ShapeNames = "Circle\0Rounded square\0Square\0Silhouette\0";
+    private const string KindNames = "Blur\0Mosaic\0Box\0Bars\0Sticker\0Noise\0Text\0Glitch\0Pixelate\0Silhouette\0";
+    private static readonly string[] KindLabels = { "Blur", "Mosaic", "Box", "Bars", "Sticker", "Noise", "Text", "Glitch", "Pixelate", "Silhouette" };
 
     /// Hover text for each kind, in KindLabels order.
     private static readonly string[] KindAbout =
@@ -30,6 +30,8 @@ internal sealed partial class ConfigWindow
         "Real pixelation: each cell is one colour taken from the game image. Plugin windows aren't " +
         "captured, so layers under this one don't show through it. Shows a blur until the first " +
         "frame is captured.",
+        "The body's own shape filled in one colour: the skin under the region, or the whole " +
+        "character. Comes from their equipped models; until those load, the region's outline is filled.",
     };
 
     // Result of the last copy, paste or import, shown under the buttons.
