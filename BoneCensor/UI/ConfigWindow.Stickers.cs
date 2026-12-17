@@ -85,8 +85,7 @@ internal sealed partial class ConfigWindow
             if (!(f.Meta.TryGetValue(Path.GetFileName(file), out var m) && m.Off)) on++;
 
         var open = ImGui.TreeNode($"Images - {on} of {f.Files.Count} on###stickergrid");
-        ImGui.SameLine();
-        Help("Click an image to turn it on or off, right-click it to set its chance and body parts. " +
+        Tip("Click an image to turn it on or off, right-click it to set its chance and body parts. " +
              $"Saved in the folder's {StickerPack.SidecarName}, so every layer showing this folder " +
              "follows it.");
         if (!open) return;

@@ -17,8 +17,7 @@ internal sealed partial class ConfigWindow
         var onCount = lines.FindAll(l => !off.Contains(l)).Count;
 
         ImGui.TextUnformatted($"Captions - {onCount} of {lines.Count} on");
-        ImGui.SameLine();
-        Help("Click a caption to turn it on or off, x deletes it, right-click it to set its chance " +
+        Tip("Click a caption to turn it on or off, x deletes it, right-click it to set its chance " +
              "and body parts. Only captions that are on are drawn; Choose below picks between them.");
 
         if (captionsAsText == e)
@@ -55,8 +54,7 @@ internal sealed partial class ConfigWindow
 
         ImGui.SameLine();
         if (ImGui.SmallButton("Import captions (.json)...")) PickCaptions(e);
-        ImGui.SameLine();
-        Help("Replaces the captions with those in a caption collection .json, all turned on, each " +
+        Tip("Replaces the captions with those in a caption collection .json, all turned on, each " +
              "with its chance and the body parts it's for (its content types). Tags aren't used.");
 
         if (captionEffect != e || captionNote.Length == 0) return;
@@ -172,13 +170,11 @@ internal sealed partial class ConfigWindow
         var changed = false;
         ImGui.SetNextItemWidth(Px(160f));
         changed |= ImGui.SliderFloat("Chance", ref chance, 0f, 1f, "%.2f");
-        ImGui.SameLine();
-        Help($"How likely this {what} is next to the others when picked at random. 0 = never; " +
+        Tip($"How likely this {what} is next to the others when picked at random. 0 = never; " +
              "the in-order modes skip it too.");
 
         ImGui.TextUnformatted("Meant for");
-        ImGui.SameLine();
-        Help($"Regions set to one of these body parts prefer this {what}. Bare and Clothed say whether " +
+        Tip($"Regions set to one of these body parts prefer this {what}. Bare and Clothed say whether " +
              "it suits the part when mesh cover finds skin there or only cloth; while that isn't " +
              "known, either counts. Nothing ticked = any part.");
 

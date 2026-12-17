@@ -153,10 +153,13 @@ internal sealed partial class ConfigWindow
         Tip("Removes this region. An Undo button appears at the top of the tab.");
         EndLock(locked);
 
-        DrawTargetPanel(rule);
-
+        ImGui.Spacing();
         if (ImGui.CollapsingHeader("Placement", ImGuiTreeNodeFlags.DefaultOpen)) DrawPlacement(rule);
         if (ImGui.CollapsingHeader("Look", ImGuiTreeNodeFlags.DefaultOpen)) DrawLook(rule);
+
+        // What's done with your target changes with who that is, so it comes
+        // after the settings that stay put, not above them.
+        if (ImGui.CollapsingHeader("Your target", ImGuiTreeNodeFlags.DefaultOpen)) DrawTargetPanel(rule);
 
         var overrides = rule.Overrides.Count + rule.Players.Count;
         if (ImGui.CollapsingHeader($"Overrides ({overrides})###overrides")) DrawOverrides(rule);
@@ -166,8 +169,6 @@ internal sealed partial class ConfigWindow
     /// and saving their own offsets.
     private void DrawTargetPanel(CensorRule rule)
     {
-        Heading("Your target");
-
         if (Svc.Targets.Target is not ICharacter tgt)
         {
             ImGui.TextDisabled("Target a character to fit this region to them, pick a spot on their body, " +
@@ -276,10 +277,13 @@ internal sealed partial class ConfigWindow
                 "matched by name and home world. It wins over race overrides. Use it for players whose " +
                 "body mods or scaling the defaults don't fit. Edit it under Overrides.");
         }
-        else
+        else if (traits.Valid)
         {
+            // The race buttons left the line open.
             ImGui.NewLine();
         }
+
+        ImGui.Spacing();
     }
 
     /// The Blanket switch and what it covers on the rule's Bone A.
@@ -289,8 +293,7 @@ internal sealed partial class ConfigWindow
         if (!useful) ImGui.BeginDisabled();
         if (ImGui.Checkbox("Blanket: both sides, every skeleton", ref rule.Blanket)) Changed();
         if (!useful) ImGui.EndDisabled();
-        ImGui.SameLine();
-        Help("Covers Bone A's body part on both sides of the body, and on whichever bone each " +
+        Tip("Covers Bone A's body part on both sides of the body, and on whichever bone each " +
              "character's skeleton has for it, such as an IVCS body's breast bones, from this one region. " +
              "Set it up on one side; the other side gets the same offset, radius and look, mirrored. " +
              "A surface anchor stays on the side it was picked on. Bones in the middle of the body " +
@@ -311,20 +314,17 @@ internal sealed partial class ConfigWindow
             Changed();
         }
 
-        ImGui.SameLine();
-        Help("Draw this region only on masculine or only on feminine bodies, the body type chosen in " +
+        Tip("Draw this region only on masculine or only on feminine bodies, the body type chosen in " +
              "character creation, for every race. Characters whose body type can't be read get it anyway.");
     }
 
     private void DrawPlacement(CensorRule rule)
     {
         if (ImGui.InputText("Bone A", ref rule.BoneA, 64)) Changed();
-        ImGui.SameLine();
-        Help("The skeleton bone the region follows, such as j_mune_l (_l is the character's own left). " +
+        Tip("The skeleton bone the region follows, such as j_mune_l (_l is the character's own left). " +
              "Open bone picker shows where each bone is; Lab > Bones lists them by name.");
         if (ImGui.InputText("Bone B (optional)", ref rule.BoneB, 64)) Changed();
-        ImGui.SameLine();
-        Help("With a second bone, the region stretches from Bone A to it as a capsule, like a thigh " +
+        Tip("With a second bone, the region stretches from Bone A to it as a capsule, like a thigh " +
              "between hip and knee. Ignored while the region has a surface anchor.");
 
         DrawBlanket(rule);
@@ -342,13 +342,11 @@ internal sealed partial class ConfigWindow
                 Changed();
             }
 
-            ImGui.SameLine();
-            Help(SpaceHelp);
+            Tip(SpaceHelp);
         }
 
         if (ImGui.DragFloat3("Offset", ref rule.Offset, 0.005f)) Changed();
-        ImGui.SameLine();
-        Help("Moves the region away from Bone A, as X, Y and Z" +
+        Tip("Moves the region away from Bone A, as X, Y and Z" +
              (rule.Space switch
              {
                  OffsetSpace.Body      => " across, up and forward of the body, in shares of the torso's length",
@@ -356,12 +354,10 @@ internal sealed partial class ConfigWindow
                  _                     => " along the world's axes, in metres",
              }) + ". Drag a number, or ctrl+click it to type.");
         if (ImGui.DragFloat("Radius", ref rule.Radius, 0.002f, 0.01f, 1f)) Changed();
-        ImGui.SameLine();
-        Help("How big the region is, in metres.");
+        Tip("How big the region is, in metres.");
 
         if (ImGui.Checkbox("Fit to each character", ref rule.AutoFit)) Changed();
-        ImGui.SameLine();
-        Help("Measures every censored character's own model and fits this region to it by itself, the " +
+        Tip("Measures every censored character's own model and fits this region to it by itself, the " +
              "same as Auto-fit from model with them targeted. Offset gives the direction to measure in, " +
              "and the fit replaces how far out the region sits. Its radius stays within a quarter of Radius " +
              "above, larger or smaller, so Radius still sets the size. Until a character is " +
@@ -376,18 +372,14 @@ internal sealed partial class ConfigWindow
         if (Advanced)
         {
             if (ImGui.Checkbox("Scale with bone", ref rule.ScaleWithBone)) Changed();
-            ImGui.SameLine();
-            Help("Follows the bone's live scale, which already includes Customize+.");
+            Tip("Follows the bone's live scale, which already includes Customize+.");
 
-            ImGui.SameLine();
             if (ImGui.Checkbox("Mirror X on _r bones", ref rule.MirrorRight)) Changed();
-            ImGui.SameLine();
-            Help("Flips the offset's X when the bone is a right-side one (its name ends in _r). Leave it " +
+            Tip("Flips the offset's X when the bone is a right-side one (its name ends in _r). Leave it " +
                  "off when left and right are separate regions.");
 
             if (ImGui.SliderFloat("Bust sensitivity", ref rule.BustSensitivity, 0f, 1f)) Changed();
-            ImGui.SameLine();
-            Help("Grows the offset and radius with the vanilla bust slider above its middle, and shrinks " +
+            Tip("Grows the offset and radius with the vanilla bust slider above its middle, and shrinks " +
                  "them below it. ~0.4 on chest regions, 0 elsewhere.");
 
             if (rule.Space != OffsetSpace.World && rule.Offset == Vector3.Zero)
@@ -397,7 +389,10 @@ internal sealed partial class ConfigWindow
         if (rule.Anchor is { } anchor)
         {
             ImGui.Spacing();
-            ImGui.TextUnformatted($"Pinned to a spot on {anchor.Shader}");
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted("Pinned to a spot on the body");
+            Tip($"Picked on a surface drawn with {anchor.Shader}. It's found again on bodies that use the same " +
+                "textures; elsewhere Bone A and Offset place the region.");
             ImGui.SameLine();
             if (ImGui.SmallButton("Unpin")) { rule.Anchor = null; Changed(); }
             Tip("Goes back to placing the region by Bone A and Offset.");
@@ -423,8 +418,7 @@ internal sealed partial class ConfigWindow
             Changed();
         }
 
-        ImGui.SameLine();
-        Help("The region's outline on screen. Layers are drawn inside it, unless a layer sets its own shape.\n\n" +
+        Tip("The region's outline on screen. Layers are drawn inside it, unless a layer sets its own shape.\n\n" +
              "Silhouette cuts the layers to the skin under the region, from the equipped models, so a blur " +
              "or pixelation follows the body's edge. It needs \"Draw under the game's UI\" (Targets tab); " +
              "without it, and while the models load, the region is a rounded square.");
@@ -438,8 +432,7 @@ internal sealed partial class ConfigWindow
             Changed();
         }
 
-        ImGui.SameLine();
-        Help("What this region covers. Sticker folders and captions that say which body part they're for " +
+        Tip("What this region covers. Sticker folders and captions that say which body part they're for " +
              "(imported .pstp packs and caption files do) then only use the ones meant for it, falling back " +
              "to all of them when none are. Face and chest follow the character's body type, genitals what " +
              "they have (see Only if they have). With " +
@@ -455,8 +448,7 @@ internal sealed partial class ConfigWindow
             Changed();
         }
 
-        ImGui.SameLine();
-        Help("Draw this region only on characters who have a penis, or a vagina. It's read from the " +
+        Tip("Draw this region only on characters who have a penis, or a vagina. It's read from the " +
              "genital mods in their models, whatever their body type, so a feminine body with Yet Another " +
              "Hotdog has a penis; one with both has both. Without any, as on a vanilla body, it goes by body " +
              "type. With Body part on Genitals, stickers and captions follow it the same way.");
@@ -468,8 +460,7 @@ internal sealed partial class ConfigWindow
             Changed();
         }
 
-        ImGui.SameLine();
-        Help("Draw this region only when at least this much of what's under it is bare skin. It's probed " +
+        Tip("Draw this region only when at least this much of what's under it is bare skin. It's probed " +
              "with rays against the equipped models, as for clothing detection, whether that's on or not; " +
              "rays that miss the body don't count, and anything they can't classify counts as skin. Until " +
              "it's measured, or if a body piece didn't decode, the region is drawn. Lace or alpha-cut cloth " +
@@ -493,8 +484,7 @@ internal sealed partial class ConfigWindow
         if (rule.Overrides.Count > 0)
         {
             ImGui.TextUnformatted("By race and body type");
-            ImGui.SameLine();
-            Help("Offsets saved with \"Save offset for...\". Characters of that race and body type use them " +
+            Tip("Offsets saved with \"Save offset for...\". Characters of that race and body type use them " +
                  "instead of the region's offset. Keys are race:body type, e.g. 3:1 = feminine Lalafell.");
 
             string? removeKey = null;
@@ -516,8 +506,7 @@ internal sealed partial class ConfigWindow
 
         ImGui.Spacing();
         ImGui.TextUnformatted("By player");
-        ImGui.SameLine();
-        Help("A player override replaces this region's offset, radius and offset space for one character " +
+        Tip("A player override replaces this region's offset, radius and offset space for one character " +
              "(matched by name and home world). It wins over race overrides.");
 
         var key = Svc.Targets.Target is ICharacter tgt ? PlayerKey.For(tgt) : null;
@@ -539,8 +528,7 @@ internal sealed partial class ConfigWindow
             if (ImGui.SmallButton("Remove")) removePlayer = k;
 
             if (ImGui.Checkbox("Censor this region on them", ref po.Enabled)) Changed();
-            ImGui.SameLine();
-            Help("Off: this region is skipped on this player only.");
+            Tip("Off: this region is skipped on this player only.");
 
             if (Advanced)
             {
@@ -551,8 +539,7 @@ internal sealed partial class ConfigWindow
                     Changed();
                 }
 
-                ImGui.SameLine();
-                Help(SpaceHelp);
+                Tip(SpaceHelp);
             }
 
             if (ImGui.DragFloat3("Offset", ref po.Offset, 0.005f)) Changed();
@@ -604,8 +591,7 @@ internal sealed partial class ConfigWindow
 
         EndLock(locked);
 
-        ImGui.SameLine();
-        Help("Copy setup puts every region, with the styles they use, on the clipboard as text to share " +
+        Tip("Copy setup puts every region, with the styles they use, on the clipboard as text to share " +
              "or back up. Import setup adds one from the clipboard without overwriting yours: regions you " +
              "already have (same region, or same name and Bone A) keep your bones, offsets, radius, anchor, " +
              "style and overrides, and only gain race overrides for races you hadn't set. Styles you " +

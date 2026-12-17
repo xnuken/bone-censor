@@ -11,16 +11,13 @@ internal sealed partial class ConfigWindow
 
     private void DrawTargets()
     {
-        ImGui.TextUnformatted("Who to censor");
-        ImGui.Separator();
-        ImGui.Spacing();
-
+        Heading("Who");
         var locked = BeginLock(ControlAreas.Who);
 
         var idx = Array.FindIndex(FilterOptions, o => o.Value == cfg.Filter);
         if (idx < 0) idx = 0;
 
-        if (ImGui.BeginCombo("Who to censor", FilterOptions[idx].Label))
+        if (ImGui.BeginCombo("Who", FilterOptions[idx].Label))
         {
             for (var i = 0; i < FilterOptions.Length; i++)
             {
@@ -32,15 +29,13 @@ internal sealed partial class ConfigWindow
             ImGui.EndCombo();
         }
 
-        ImGui.SameLine();
-        Help("Everyone: every character in range, you included. Everyone but me: the same without " +
+        Tip("Everyone: every character in range, you included. Everyone but me: the same without " +
              "you, or your copies in cutscenes and group pose. Whitelist: only the names listed " +
              "below. Blacklist: everyone except the names listed below, you included unless your " +
              "name is listed.");
 
         if (ImGui.Checkbox("Players only (skip NPCs)", ref cfg.PlayersOnly)) Changed();
-        ImGui.SameLine();
-        Help("Leaves NPCs and enemies alone. The copies of players the game uses in cutscenes and " +
+        Tip("Leaves NPCs and enemies alone. The copies of players the game uses in cutscenes and " +
              "group pose still count as those players, matched by name and appearance. The filter " +
              "above still decides which players are censored.");
 
@@ -51,20 +46,17 @@ internal sealed partial class ConfigWindow
         Heading("Range");
 
         if (ImGui.SliderFloat("Max distance (m)", ref own.MaxDistance, 2f, 60f)) Changed();
-        ImGui.SameLine();
-        Help("Characters further than this from you aren't censored. Lower it to save frame time " +
+        Tip("Characters further than this from you aren't censored. Lower it to save frame time " +
              "in crowds.");
 
         if (Advanced)
         {
             if (ImGui.SliderInt("Max regions per frame", ref own.MaxRegionsPerFrame, 4, 256)) Changed();
-            ImGui.SameLine();
-            Help("Hard cap on the pieces drawn per frame, so crowds can't stall the game. Lab > Debug " +
+            Tip("Hard cap on the pieces drawn per frame, so crowds can't stall the game. Lab > Debug " +
                  "shows how often it's reached.");
 
             if (ImGui.Checkbox("Cover characters past the cap", ref own.CoverPastCap)) Changed();
-            ImGui.SameLine();
-            Help("When the cap is reached, characters it left out (or only partly drew) get one cover " +
+            Tip("When the cap is reached, characters it left out (or only partly drew) get one cover " +
                  "over their whole body instead of their regions, in the look of their first region. " +
                  "The nearest characters are drawn first, so it falls on the furthest. It doesn't count " +
                  "against the cap. Off: they're left uncensored until there's room.");
@@ -76,22 +68,18 @@ internal sealed partial class ConfigWindow
         locked = BeginLock(ControlAreas.Who);
         if (ImGui.Checkbox("Cover whole body if the skeleton can't be read", ref cfg.FailSafeFullBody))
             Changed();
-        ImGui.SameLine();
-        Help("While a character's skeleton can't be read, for example as they load in, their whole " +
+        Tip("While a character's skeleton can't be read, for example as they load in, their whole " +
              "body is covered in the look of their first region. Off: they're left uncensored until it can be read.");
         if (ImGui.Checkbox("Disable during cutscenes", ref cfg.DisableInCutscene)) Changed();
-        ImGui.SameLine();
-        Help("Nothing is censored while a cutscene plays.");
+        Tip("Nothing is censored while a cutscene plays.");
         if (ImGui.Checkbox("Disable in group pose", ref cfg.DisableInGpose)) Changed();
-        ImGui.SameLine();
-        Help("Nothing is censored while you're in group pose (/gpose).");
+        Tip("Nothing is censored while you're in group pose (/gpose).");
         EndLock(locked);
 
         Heading("Drawing");
 
         if (ImGui.Checkbox("Draw under the game's UI", ref own.DrawUnderGameUi)) Changed();
-        ImGui.SameLine();
-        Help("Draws the censor into the game's own frame before its UI, so hotbars, chat, " +
+        Tip("Draws the censor into the game's own frame before its UI, so hotbars, chat, " +
              "nameplates and the target bar stay on top of it, and Pixelate doesn't pixelate them. " +
              "It's drawn from the frame's own camera and poses, so it doesn't trail behind moving " +
              "characters. Silhouette shapes need this on. " +
@@ -102,8 +90,7 @@ internal sealed partial class ConfigWindow
         {
             ImGui.Indent();
             if (ImGui.Checkbox("Under nameplates too", ref own.UnderNameplates)) Changed();
-            ImGui.SameLine();
-            Help("Draws before the game's nameplates as well, so names, titles and markers over " +
+            Tip("Draws before the game's nameplates as well, so names, titles and markers over " +
                  "characters stay readable. Off: only the rest of the UI is on top. Turn it off if " +
                  "nameplates ever look wrong with it on.");
             ImGui.Unindent();
@@ -116,8 +103,7 @@ internal sealed partial class ConfigWindow
         Heading("Server info bar");
 
         if (ImGui.Checkbox("Show on/off in the server info bar", ref own.ShowInStatusBar)) Changed();
-        ImGui.SameLine();
-        Help("Adds \"Censor: on\" to the bar at the top right of the screen. Left-click it to turn " +
+        Tip("Adds \"Censor: on\" to the bar at the top right of the screen. Left-click it to turn " +
              "censoring on or off, right-click it for these settings. Its tooltip shows what " +
              "censoring costs. Dalamud's own settings can also hide or move it.");
     }
@@ -126,8 +112,7 @@ internal sealed partial class ConfigWindow
     {
         ImGui.Spacing();
         ImGui.TextDisabled($"{cfg.NameList.Count} name(s) - matching is case sensitive");
-        ImGui.SameLine();
-        Help("Character names exactly as the game shows them, without the home world.");
+        Tip("Character names exactly as the game shows them, without the home world.");
 
         if (Svc.Targets.Target is ICharacter tgt)
         {
@@ -180,8 +165,7 @@ internal sealed partial class ConfigWindow
     private void DrawBodies()
     {
         ImGui.TextUnformatted("Races to censor");
-        ImGui.SameLine();
-        Help("Characters of an unticked race aren't censored.");
+        Tip("Characters of an unticked race aren't censored.");
 
         // Four to a row, lined up in columns.
         if (ImGui.BeginTable("##races", 4, ImGuiTableFlags.SizingStretchSame))
@@ -204,8 +188,6 @@ internal sealed partial class ConfigWindow
 
         ImGui.Spacing();
 
-        ImGui.Separator();
-
         var g = (int)cfg.Gender;
         if (ImGui.Combo("Body type", ref g, "Any\0Masculine only\0Feminine only\0"))
         {
@@ -213,8 +195,7 @@ internal sealed partial class ConfigWindow
             Changed();
         }
 
-        ImGui.SameLine();
-        Help("Censor only characters with this body type, as set in their appearance.");
+        Tip("Censor only characters with this body type, as set in their appearance.");
 
         var gen = (int)cfg.Genitals;
         if (ImGui.Combo("Only if they have", ref gen, GenitalFilterNames))
@@ -223,8 +204,7 @@ internal sealed partial class ConfigWindow
             Changed();
         }
 
-        ImGui.SameLine();
-        Help("Censor only characters who have a penis, or a vagina. It's read from the genital mods in their " +
+        Tip("Censor only characters who have a penis, or a vagina. It's read from the genital mods in their " +
              "models, whatever their body type, so a feminine body with Yet Another Hotdog has a penis. " +
              "Without any, as on a vanilla body, it goes by body type. Each region can also have its own " +
              "condition, in the Regions tab.");
@@ -236,14 +216,12 @@ internal sealed partial class ConfigWindow
             Changed();
         }
 
-        ImGui.SameLine();
-        Help("Characters whose bust size (the appearance slider, 0 to 100) is below this aren't " +
+        Tip("Characters whose bust size (the appearance slider, 0 to 100) is below this aren't " +
              "censored. 0 = everyone.");
 
         if (ImGui.Checkbox("Skip characters whose appearance can't be read", ref cfg.SkipUnknownRace))
             Changed();
-        ImGui.SameLine();
-        Help("Without their appearance, the race, body type and bust filters can't be checked. " +
+        Tip("Without their appearance, the race, body type and bust filters can't be checked. " +
              "Off (safer): such characters are censored anyway. On: they're skipped.");
     }
 }

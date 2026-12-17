@@ -144,7 +144,6 @@ internal sealed partial class ConfigWindow
         var p = ThemeStyle.P;
         var themes = Palette.Available(ThemesDir);
         var shown = themes.Find(t => t.Id == own.Theme).Label ?? "Redaction";
-        ImGui.SetNextItemWidth(Px(200f));
         if (ImGui.BeginCombo("Theme", shown))
         {
             foreach (var (id, label) in themes)
@@ -164,17 +163,18 @@ internal sealed partial class ConfigWindow
             if (ImGui.ColorEdit3("Accent", ref own.CustomAccent, ImGuiColorEditFlags.NoInputs)) Changed();
         }
 
-        ImGui.TextUnformatted("Titles");
-        ImGui.SameLine();
         if (Ui.Segmented("titles", ref own.TitleFont, (TitleFont.Serif, "Serif"), (TitleFont.Mono, "Mono"), (TitleFont.Terminal, "Terminal"))) Changed();
-        ImGui.TextUnformatted("Reveal");
-        ImGui.SameLine();
+        SideLabel("Titles");
+        Tip("The typeface of page titles and the name at the top.");
         if (Ui.Segmented("reveal", ref own.Reveal, (RevealMode.Ascii, "ASCII"), (RevealMode.Bar, "Bar"), (RevealMode.Off, "Off")))
         {
             Changed();
             Reveal.Mode = own.Reveal;
             Reveal.Restart();
         }
+
+        SideLabel("Reveal");
+        Tip("How a page title appears when you open its tab.");
 
         ImGui.Spacing();
         if (ImGui.Button("Copy this theme"))

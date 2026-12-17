@@ -434,8 +434,7 @@ internal sealed partial class ConfigWindow
             ImGui.EndCombo();
         }
 
-        ImGui.SameLine();
-        Help("Link the region to a style so it changes with every other region on that style, or pick " +
+        Tip("Link the region to a style so it changes with every other region on that style, or pick " +
              "Custom to give this region layers of its own. Styles are edited in the Looks tab.");
 
         if (rule.Effects.Count > 0)
@@ -449,8 +448,7 @@ internal sealed partial class ConfigWindow
                 Changed();
             }
 
-            ImGui.SameLine();
-            Help("Turns these layers into a named style and links this region to it, so other regions can use it too.");
+            Tip("Turns these layers into a named style and links this region to it, so other regions can use it too.");
 
             if (ImGui.Button("Copy layers"))
             {
@@ -474,8 +472,7 @@ internal sealed partial class ConfigWindow
                 }
             }
 
-            ImGui.SameLine();
-            Help("Copy and paste work with the same text as the Looks tab's copy and import, so a " +
+            Tip("Copy and paste work with the same text as the Looks tab's copy and import, so a " +
                  "style can become one region's own layers and back.");
             if (shareNoteRule == rule.Id && shareNote.Length > 0) ImGui.TextWrapped(shareNote);
 
@@ -543,8 +540,7 @@ internal sealed partial class ConfigWindow
             Changed();
         }
 
-        ImGui.SameLine();
-        Help("Adds a layer of the kind picked on the left at the end of the list, so it's drawn " +
+        Tip("Adds a layer of the kind picked on the left at the end of the list, so it's drawn " +
              "over the others.");
 
         if (stack.Count == 0 || !stack.Exists(e => e.Enabled))

@@ -45,8 +45,7 @@ internal sealed partial class ConfigWindow
     private void DrawEditingBar()
     {
         ImGui.TextColored(new Vector4(0.45f, 0.75f, 1f, 1f), $"Editing profile \"{editing!.Name}\"");
-        ImGui.SameLine();
-        Help("The tabs below show this profile, not your own settings, and changes go into it as you " +
+        Tip("The tabs below show this profile, not your own settings, and changes go into it as you " +
              "make them. What's censored right now doesn't change. Range, the server info bar and the " +
              "other tabs' settings aren't part of profiles.");
         ImGui.SameLine();

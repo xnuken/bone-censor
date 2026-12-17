@@ -329,6 +329,25 @@ internal sealed partial class ConfigWindow : Window
         ImGui.PopStyleColor();
     }
 
+    /// A label to the right of the control just drawn, where ImGui puts its
+    /// own, for controls drawn by hand (Ui.Segmented) that have none.
+    private static void SideLabel(string text)
+    {
+        ImGui.SameLine(0f, ImGui.GetStyle().ItemInnerSpacing.X);
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted(text);
+    }
+
+    /// A line or two about the page or sub-page, in the page's quieter text
+    /// colour, before its settings.
+    private static void PageNote(string text)
+    {
+        ImGui.PushStyleColor(ImGuiCol.Text, ThemeStyle.P.Paper2);
+        ImGui.TextWrapped(text);
+        ImGui.PopStyleColor();
+        ImGui.Spacing();
+    }
+
     /// A section title with a line beside it.
     private static void Heading(string title) => Ui.Heading(title);
 
@@ -357,11 +376,35 @@ internal sealed partial class ConfigWindow : Window
         Tip(text);
     }
 
-    /// Tooltip on the item just drawn, for controls too small for a (?).
+    // The item the pointer has rested on, and since when, for Tip's delay.
+    private static Vector2 tipItem;
+    private static double tipSince;
+    private static int tipFrame;
+
+    /// The help for the item just drawn, shown once the pointer rests on it
+    /// (label included) for a moment. Not while it's being dragged or typed
+    /// in, and also on a greyed-out item, so a locked setting still explains
+    /// itself. Settings carry their help this way instead of a (?) each.
     private static void Tip(string text)
     {
-        if (ImGui.IsItemHovered()) WrappedTooltip(text);
+        if (!ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled) || ImGui.IsItemActive()) return;
+
+        // The bindings have no hover delay flags, so time it here: the same
+        // item, hovered in consecutive frames.
+        var at = ImGui.GetItemRectMin();
+        var frame = ImGui.GetFrameCount();
+        var now = ImGui.GetTime();
+        if (at != tipItem || frame - tipFrame > 1)
+        {
+            tipItem = at;
+            tipSince = now;
+        }
+
+        tipFrame = frame;
+        if (now - tipSince >= TipDelay) WrappedTooltip(text);
     }
+
+    private const double TipDelay = 0.35;
 
     /// A tooltip that wraps at about 35 characters' width of the current
     /// font, instead of one line as long as its text.
