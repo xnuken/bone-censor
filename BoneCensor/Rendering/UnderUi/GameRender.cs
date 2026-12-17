@@ -111,8 +111,11 @@ internal sealed unsafe class GameRender : IDisposable
 
     private bool disposed;
 
-    /// Whether the hook is in and commands can be pushed.
-    public bool Ok { get; }
+    /// Whether the hook is in and commands can be pushed. False for good
+    /// once recording or pushing a frame has thrown: the error is logged
+    /// once and censoring goes back over the UI, instead of failing again
+    /// every frame.
+    public bool Ok { get; private set; }
 
     /// What the hook is doing, for Lab > Debug.
     public string Status { get; private set; }
@@ -237,7 +240,8 @@ internal sealed unsafe class GameRender : IDisposable
         catch (Exception ex)
         {
             Wanted = false;
-            Status = "off: pushing the callback failed, see the log";
+            Ok = false;
+            Status = "off: drawing a frame failed, see the log";
             Svc.Log.Error(ex, "[BoneCensor] Couldn't add our draw to the game's frame; censoring goes back over the UI");
         }
     }

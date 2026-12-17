@@ -395,7 +395,7 @@ internal sealed unsafe class UnderUi : IDisposable
         return len > 1e-3f ? p + d * (grow / len) : p;
     }
 
-    /// Mask `count` triangles from maskPts[start * 3..] appended to the
+    /// Mask `count` triangles from maskPts[start..] (corners) appended to the
     /// frame's geometry, in runs of at most 21,845 (65,535 corners). Returns
     /// how many runs.
     private uint AddMask(Frame f, int start, int count)
@@ -412,7 +412,7 @@ internal sealed unsafe class UnderUi : IDisposable
 
             for (var k = 0; k < 3 * n; k++)
             {
-                f.Vtx[f.VtxCount + k] = new ImDrawVert { Pos = maskPts[(start + done) * 3 + k], Col = 0xFFFFFFFF };
+                f.Vtx[f.VtxCount + k] = new ImDrawVert { Pos = maskPts[start + done * 3 + k], Col = 0xFFFFFFFF };
                 f.Idx[f.IdxCount + k] = (ushort)k;
             }
 
