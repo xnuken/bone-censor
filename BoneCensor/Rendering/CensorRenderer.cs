@@ -364,7 +364,7 @@ internal sealed partial class CensorRenderer
                         foreach (var sp in coverScratch) dl.AddCircleFilled(sp, 2f, 0xFFFF00FFu);
                     }
 
-                    if (Svc.GameGui.WorldToScreen(pa, out var sv))
+                    if (Projection.WorldToScreen(pa, out var sv, out _))
                     {
                         dl.AddCircle(sv, 6f, visible ? 0xFF00FF00u : 0xFF0000FFu, 12, 1.5f);
 
@@ -547,16 +547,16 @@ internal sealed partial class CensorRenderer
 
     private static void DrawMarkers(ImDrawListPtr dl, Vector3 raw, Vector3 shifted, in BodyFrame frame)
     {
-        if (!Svc.GameGui.WorldToScreen(raw, out var s0)) return;
+        if (!Projection.WorldToScreen(raw, out var s0, out _)) return;
         dl.AddCircleFilled(s0, 3f, 0xFF00FFFF);                       // raw bone, yellow
 
-        if (Svc.GameGui.WorldToScreen(shifted, out var s1))
+        if (Projection.WorldToScreen(shifted, out var s1, out _))
         {
             dl.AddCircleFilled(s1, 3f, 0xFF00FF00);                   // offset point, green
             dl.AddLine(s0, s1, 0xFF00FF00, 1f);
         }
 
-        if (frame.Valid && Svc.GameGui.WorldToScreen(raw + frame.Fwd * 0.2f, out var sf))
+        if (frame.Valid && Projection.WorldToScreen(raw + frame.Fwd * 0.2f, out var sf, out _))
             dl.AddLine(s0, sf, 0xFFFF0000, 1f);                       // body-forward, red
     }
 
