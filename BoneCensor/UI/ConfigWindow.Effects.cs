@@ -429,7 +429,122 @@ internal sealed partial class ConfigWindow
                 Help("How often the bands jump to new places. 0 = still.");
                 Sync(e);
                 break;
+
+            case EffectKind.Ascii:
+                Cell(e, 4f, 32f, "Size of each character, in screen pixels.");
+                Brightness(e, "the character it picks");
+                InkOrImage(e, "characters");
+                Backdrop(e);
+                PinGrid(e);
+                Opacity(e);
+                break;
+
+            case EffectKind.Halftone:
+                Cell(e, 3f, 32f, "Distance between dots, in screen pixels.");
+                if (ImGui.SliderFloat("Angle", ref e.Angle, -90f, 90f, "%.0f deg")) Changed();
+                ImGui.SameLine();
+                Help("Turns the dot grid; print uses 45.");
+                Brightness(e, "the dot sizes");
+                InkOrImage(e, "dots");
+                Backdrop(e);
+                PinGrid(e);
+                Opacity(e);
+                break;
+
+            case EffectKind.Crystallize:
+                Cell(e, 4f, 64f, "Rough size of each crystal, in screen pixels.");
+                if (ImGui.SliderFloat("Seams", ref e.Seams, 0f, 1f)) Changed();
+                ImGui.SameLine();
+                Help("How dark the lines between crystals are. 0 = none.");
+                PinGrid(e);
+                Opacity(e);
+                break;
+
+            case EffectKind.Swirl:
+                if (ImGui.SliderFloat("Twist", ref e.Twist, -3f, 3f, "%.2f turns")) Changed();
+                ImGui.SameLine();
+                Help("How far the middle is turned, in whole turns; the turn fades to none at the layer's " +
+                     "edge. Negative turns the other way. Grow the layer for a wider swirl.");
+                Opacity(e);
+                break;
+
+            case EffectKind.Frosted:
+                if (ImGui.SliderFloat("Spread (px)", ref e.Spread, 1f, 48f, "%.0f")) Changed();
+                ImGui.SameLine();
+                Help("How far away each grain takes its colour from. Higher hides more.");
+                Cell(e, 1f, 12f, "Size of each grain of the glass, in screen pixels.");
+                if (ImGui.ColorEdit4("Frost", ref e.Frost)) Changed();
+                ImGui.SameLine();
+                Help("Colour laid over the glass; its alpha sets how strong.");
+                Opacity(e);
+                break;
+
+            case EffectKind.Thermal:
+                Cell(e, 1f, 32f, "Size of each block, in screen pixels. 1 = no blocks.");
+                Brightness(e, "the heat colour");
+                PinGrid(e);
+                Opacity(e);
+                break;
+
+            case EffectKind.Sketch:
+                if (ImGui.SliderFloat("Line width (px)", ref e.LineWidth, 0.5f, 8f, "%.1f")) Changed();
+                ImGui.SameLine();
+                Help("Thicker, rougher lines that leave out more of the fine detail.");
+                if (ImGui.SliderFloat("Edge strength", ref e.EdgeGain, 0.5f, 10f, "%.1f")) Changed();
+                ImGui.SameLine();
+                Help("Higher draws fainter edges too.");
+                if (ImGui.ColorEdit4("Ink", ref e.Ink)) Changed();
+                Backdrop(e);
+                Opacity(e);
+                break;
+
+            case EffectKind.Crt:
+                Cell(e, 2f, 24f, "Size of each screen pixel, in game pixels.");
+                if (ImGui.SliderFloat("Colour split (px)", ref e.Spread, 0f, 16f, "%.1f")) Changed();
+                ImGui.SameLine();
+                Help("How far red and blue slide apart.");
+                PinGrid(e);
+                Opacity(e);
+                break;
         }
+    }
+
+    private void Cell(CensorEffect e, float min, float max, string help)
+    {
+        if (ImGui.SliderFloat("Cell (px)", ref e.CellSize, min, max, "%.0f")) Changed();
+        ImGui.SameLine();
+        Help(help);
+    }
+
+    private void Brightness(CensorEffect e, string what)
+    {
+        if (ImGui.SliderFloat("Brightness", ref e.Brightness, 0.5f, 4f, "%.2fx")) Changed();
+        ImGui.SameLine();
+        Help($"Brightens the image before it picks {what}. The game is mostly darker than mid-grey, " +
+             "so above 1 uses more of the range.");
+    }
+
+    private void InkOrImage(CensorEffect e, string what)
+    {
+        if (ImGui.Checkbox("One ink colour", ref e.UseInk)) Changed();
+        ImGui.SameLine();
+        Help($"Draws the {what} in one colour instead of the image's own colours.");
+        if (e.UseInk && ImGui.ColorEdit4("Ink", ref e.Ink)) Changed();
+    }
+
+    private void Backdrop(CensorEffect e)
+    {
+        if (ImGui.ColorEdit4("Background", ref e.Background)) Changed();
+        ImGui.SameLine();
+        Help("Behind the drawing. Lower its alpha to let the layers under this one show through.");
+    }
+
+    private void PinGrid(CensorEffect e)
+    {
+        if (ImGui.Checkbox("Pin the grid to the body", ref e.PinGrid)) Changed();
+        ImGui.SameLine();
+        Help("The cells move and turn with the character instead of staying put on the screen, " +
+             "where they slide over a moving body.");
     }
 
     private void Cycle(CensorEffect e, string what)

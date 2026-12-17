@@ -11,8 +11,13 @@ internal sealed partial class ConfigWindow
     // ================= style =================
 
     private const string ShapeNames = "Circle\0Rounded square\0Square\0Silhouette\0";
-    private const string KindNames = "Blur\0Mosaic\0Box\0Bars\0Sticker\0Noise\0Text\0Glitch\0Pixelate\0Silhouette\0";
-    private static readonly string[] KindLabels = { "Blur", "Mosaic", "Box", "Bars", "Sticker", "Noise", "Text", "Glitch", "Pixelate", "Silhouette" };
+    private static readonly string[] KindLabels = { "Blur", "Mosaic", "Box", "Bars", "Sticker", "Noise", "Text", "Glitch", "Pixelate", "Silhouette",
+                                                         "ASCII", "Halftone", "Crystallize", "Swirl", "Frosted glass",
+                                                         "Thermal", "Sketch", "CRT" };
+
+    /// KindLabels for ImGui.Combo (the add-layer picker); made from them so
+    /// a new kind can't be left out of one.
+    private static readonly string KindNames = string.Join('\0', KindLabels) + '\0';
 
     /// Hover text for each kind, in KindLabels order.
     private static readonly string[] KindAbout =
@@ -32,7 +37,27 @@ internal sealed partial class ConfigWindow
         "frame is captured.",
         "The body's own shape filled in one colour: the skin under the region, or the whole " +
         "character. Comes from their equipped models; until those load, the region's outline is filled.",
+        "The game image redrawn as text characters: each cell's brightness picks a denser or " +
+        "lighter character, in the image's colours or one ink. " + ImageNote,
+        "Newspaper-style dots: each cell of a turned grid has one dot, sized by how dark (ink) or " +
+        "bright (image colours) it is. " + ImageNote,
+        "Stained glass: the image broken into irregular crystals, each one colour, with dark seams. " +
+        ImageNote,
+        "Twists the image around the region's middle. On its own it hides less than a blur, " +
+        "especially near the edge. " + ImageNote,
+        "Rippled glass: every grain of the image is taken from a little way off, scattering " +
+        "detail. " + ImageNote,
+        "A heat camera: brightness mapped from black through purple and red to white, in cells. " +
+        ImageNote,
+        "Only the image's edges, drawn as lines on paper. Outlines still show shapes, so it's best " +
+        "with coarse lines or small regions. " + ImageNote,
+        "An old TV: big pixels, split colours, scanlines and a rolling bright band. " + ImageNote,
     };
+
+    private const string ImageNote =
+        "Drawn from the game image, so layers under this one don't show through (except through a " +
+        "see-through background). Shows a blur until the first frame is captured, and pixelation " +
+        "if the GPU path is off.";
 
     // Result of the last copy, paste or import, shown under the buttons.
     private string shareNote = string.Empty;

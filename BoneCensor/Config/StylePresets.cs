@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Numerics;
 
@@ -62,6 +62,46 @@ internal static class StylePresets
         {
             new CensorEffect { Kind = EffectKind.Blur, BlurStrength = 6f },
             new CensorEffect { Kind = EffectKind.Glitch, Count = 8, Opacity = 0.8f, Speed = 10f },
+        }),
+
+        new("ASCII art", "The image redrawn as text characters in its own colours.", () => new()
+        {
+            new CensorEffect { Kind = EffectKind.Ascii, CellSize = 9f, Feather = 0.1f, Size = 1.1f },
+        }),
+
+        new("Terminal", "Green characters on black, like an old monitor.", () => new()
+        {
+            new CensorEffect
+            {
+                Kind = EffectKind.Ascii, CellSize = 8f, UseInk = true, Ink = new Vector4(0.35f, 1f, 0.45f, 1f),
+                Brightness = 2f, Size = 1.1f,
+            },
+        }),
+
+        new("Newsprint", "Black halftone dots on paper.", () => new()
+        {
+            CensorEffect.Create(EffectKind.Halftone),
+        }),
+
+        new("Stained glass", "The image broken into crystals with dark seams.", () => new()
+        {
+            new CensorEffect { Kind = EffectKind.Crystallize, CellSize = 18f, Seams = 0.5f, Size = 1.1f },
+        }),
+
+        new("Frosted glass", "Rippled glass that scatters what's behind it.", () => new()
+        {
+            new CensorEffect { Kind = EffectKind.Frosted, CellSize = 3f, Spread = 18f, Feather = 0.25f, Size = 1.15f },
+        }),
+
+        new("Thermal camera", "Heat colours in blocks.", () => new()
+        {
+            new CensorEffect { Kind = EffectKind.Thermal, CellSize = 8f, Size = 1.1f },
+        }),
+
+        new("Old TV", "Big pixels, split colours and scanlines, with a little static.", () => new()
+        {
+            new CensorEffect { Kind = EffectKind.Crt, CellSize = 7f, Spread = 5f, Size = 1.1f },
+            new CensorEffect { Kind = EffectKind.Noise, Color = White, Opacity = 0.18f, Speed = 24f },
         }),
 
         new("Sticker", "A blur with an image on top - set the image in the sticker layer.", () => new()

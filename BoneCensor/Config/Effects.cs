@@ -18,6 +18,16 @@ public enum EffectKind
     Glitch = 7,
     Pixelate = 8,
     Silhouette = 9,
+
+    // Drawn by one shader from the game image (shapes.hlsl ps_screen).
+    Ascii = 10,
+    Halftone = 11,
+    Crystallize = 12,
+    Swirl = 13,
+    Frosted = 14,
+    Thermal = 15,
+    Sketch = 16,
+    Crt = 17,
 }
 
 /// Outline every layer of a region is drawn inside.
@@ -85,8 +95,9 @@ public class CensorEffect
     public EffectKind Kind = EffectKind.Blur;
     public bool Enabled = true;
 
-    /// Box, Bars, Sticker, Noise, Text, Glitch, Pixelate, Silhouette, and the Mosaic grid. Blur
-    /// can't fade; use its tint instead.
+    /// Box, Bars, Sticker, Noise, Text, Glitch, Pixelate, Silhouette, the
+    /// image shader kinds (Ascii and on), and the Mosaic grid. Blur can't
+    /// fade; use its tint instead.
     public float Opacity = 1f;
 
     // ---- every layer drawn over the region's pieces (not Sticker; Text only as a wall) ----
@@ -126,7 +137,7 @@ public class CensorEffect
     /// Blur only: Dalamud's built-in grain that hides banding. Its default is 0.17.
     public float Grain = 0.17f;
 
-    // ---- Mosaic, Pixelate ----
+    // ---- Mosaic, Pixelate, Ascii, Halftone, Crystallize, Thermal, Crt; Frosted's grain ----
 
     /// Cell size in screen pixels.
     public float CellSize = 12f;
@@ -138,7 +149,7 @@ public class CensorEffect
     public bool Smooth = true;
 
     /// The grid moves and turns with the region instead of staying put on
-    /// the screen.
+    /// the screen. Also the grid kinds of the image shaders.
     public bool PinGrid;
 
     /// Alpha of the grid lines between cells. 0 = none.
@@ -163,7 +174,7 @@ public class CensorEffect
     /// Bars: share of each stripe's slot that is bar, 0..1.
     public float Fill = 0.5f;
 
-    // ---- Bars, Sticker, Text ----
+    // ---- Bars, Sticker, Text, Halftone (the dot grid) ----
 
     /// Degrees, clockwise on screen.
     public float Angle;
@@ -252,7 +263,59 @@ public class CensorEffect
     /// How far bands shift sideways, as a share of the region's width.
     public float Intensity = 0.25f;
 
+    // ---- Ascii, Halftone, Sketch ----
+
+    /// Ascii, Halftone: glyphs and dots in Ink instead of the image's own
+    /// colours. Sketch always uses Ink.
+    public bool UseInk;
+
+    /// Straight alpha.
+    public Vector4 Ink = new(0.45f, 1f, 0.55f, 1f);
+
+    /// Behind the glyphs, dots and lines; its alpha lets the layers under
+    /// this one show through.
+    public Vector4 Background = new(0f, 0f, 0f, 1f);
+
+    // ---- Ascii, Halftone, Thermal ----
+
+    /// Multiplies the image's brightness before it picks a glyph, dot size
+    /// or heat colour; the game is mostly darker than mid-grey.
+    public float Brightness = 1.6f;
+
+    // ---- Crystallize ----
+
+    /// How dark the seams between the crystals are, 0..1.
+    public float Seams = 0.35f;
+
+    // ---- Swirl ----
+
+    /// Turns at the middle of the region.
+    public float Twist = 1.25f;
+
+    // ---- Frosted, Crt ----
+
+    /// Frosted: how far each grain looks away, in pixels. Crt: how far the
+    /// colours split, in pixels.
+    public float Spread = 14f;
+
+    // ---- Frosted ----
+
+    /// Colour laid over the glass; its alpha sets how strong.
+    public Vector4 Frost = new(0.85f, 0.9f, 1f, 0.12f);
+
+    // ---- Sketch ----
+
+    /// Pixels between the taps that find edges: thicker, rougher lines.
+    public float LineWidth = 1.5f;
+
+    /// Multiplies how strong an edge has to be to draw.
+    public float EdgeGain = 3f;
+
     public CensorEffect Clone() => (CensorEffect)MemberwiseClone();
+
+    /// Drawn by ps_screen from the game image, so layers under it don't show
+    /// through (except through a see-through Background).
+    internal bool ReadsImage => Kind >= EffectKind.Ascii;
 
     /// Kinds that are drawn over the region's pieces, so they can be cut to a
     /// silhouette shape; stickers and single captions sit on the region.
@@ -303,6 +366,34 @@ public class CensorEffect
                 break;
             case EffectKind.Pixelate:
                 e.CellSize = 10f;
+                break;
+            case EffectKind.Ascii:
+                e.CellSize = 10f;
+                break;
+            case EffectKind.Halftone:
+                e.CellSize = 8f;
+                e.Angle = 45f;
+                e.UseInk = true;
+                e.Ink = new Vector4(0.08f, 0.08f, 0.1f, 1f);
+                e.Background = new Vector4(0.95f, 0.93f, 0.86f, 1f);
+                e.Brightness = 1.8f;
+                break;
+            case EffectKind.Crystallize:
+                e.CellSize = 16f;
+                break;
+            case EffectKind.Frosted:
+                e.CellSize = 3f;
+                break;
+            case EffectKind.Thermal:
+                e.CellSize = 5f;
+                break;
+            case EffectKind.Sketch:
+                e.Ink = new Vector4(0.1f, 0.1f, 0.14f, 1f);
+                e.Background = new Vector4(0.95f, 0.93f, 0.86f, 1f);
+                break;
+            case EffectKind.Crt:
+                e.CellSize = 6f;
+                e.Spread = 4f;
                 break;
         }
 

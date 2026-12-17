@@ -25,7 +25,7 @@ namespace BoneCensor;
 /// Queue returns false and the painter draws on the CPU as before.
 internal sealed unsafe class GpuShapes : IDisposable
 {
-    public enum Kind { Pixelate, Fill, Solid }
+    public enum Kind { Pixelate, Fill, Solid, Screen }
 
     /// Matches cbuffer Params in shapes.hlsl: 16-byte rows.
     [StructLayout(LayoutKind.Sequential)]
@@ -42,6 +42,8 @@ internal sealed unsafe class GpuShapes : IDisposable
         public Vector4 Colour;
         public Vector2 UvAt, UvPerPx;
         public float Masked, MaskPad0, MaskPad1, MaskPad2;
+        public float Mode, Amount, Time, Mono;
+        public Vector4 Back;
 
         // Not in the constant buffer:
         public nint Frame;        // SRV: the frame capture, or the fill's texture
@@ -67,6 +69,9 @@ internal sealed unsafe class GpuShapes : IDisposable
     private ID3D11PixelShader* psPixelate;
     private ID3D11PixelShader* psFill;
     private ID3D11PixelShader* psSolid;
+    private ID3D11PixelShader* psScreen;
+    private ID3D11SamplerState* linear;
+    private ID3D11ShaderResourceView* glyphs;
     private ID3D11Buffer* constants;
     private ID3D11SamplerState* point;
     private bool ready, failed;
@@ -158,7 +163,10 @@ internal sealed unsafe class GpuShapes : IDisposable
         ctx->IASetInputLayout(null);
         ctx->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY.D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         ctx->VSSetShader(vs, null, 0);
-        ctx->PSSetShader(p.Kind switch { Kind.Pixelate => psPixelate, Kind.Fill => psFill, _ => psSolid }, null, 0);
+        ctx->PSSetShader(p.Kind switch
+        {
+            Kind.Pixelate => psPixelate, Kind.Fill => psFill, Kind.Screen => psScreen, _ => psSolid,
+        }, null, 0);
         var cb = constants;
         ctx->VSSetConstantBuffers(0, 1, &cb);
         ctx->PSSetConstantBuffers(0, 1, &cb);
@@ -172,6 +180,16 @@ internal sealed unsafe class GpuShapes : IDisposable
             // Fills keep Dalamud's sampler, to look as ImGui draws them.
             var s = point;
             ctx->PSSetSamplers(0, 1, &s);
+        }
+        else if (p.Kind == Kind.Screen)
+        {
+            // Linear and clamped: swirl and glass look between pixels, and
+            // glyphs scale smoothly. t2 stays bound after; it's ours and
+            // nothing draws into it.
+            var s = linear;
+            ctx->PSSetSamplers(0, 1, &s);
+            var g = glyphs;
+            ctx->PSSetShaderResources(2, 1, &g);
         }
 
         ctx->Draw(4, 0);
@@ -195,6 +213,7 @@ internal sealed unsafe class GpuShapes : IDisposable
             var pixelateCode = Compile(src, "shapes.hlsl", "ps_pixelate", "ps_4_0");
             var fillCode = Compile(src, "shapes.hlsl", "ps_fill", "ps_4_0");
             var solidCode = Compile(src, "shapes.hlsl", "ps_solid", "ps_4_0");
+            var screenCode = Compile(src, "shapes.hlsl", "ps_screen", "ps_4_0");
 
             ID3D11VertexShader* v;
             fixed (byte* c = vsCode) Check(device->CreateVertexShader(c, (nuint)vsCode.Length, null, &v));
@@ -206,6 +225,8 @@ internal sealed unsafe class GpuShapes : IDisposable
             psFill = f;
             fixed (byte* c = solidCode) Check(device->CreatePixelShader(c, (nuint)solidCode.Length, null, &f));
             psSolid = f;
+            fixed (byte* c = screenCode) Check(device->CreatePixelShader(c, (nuint)screenCode.Length, null, &f));
+            psScreen = f;
 
             var bd = new D3D11_BUFFER_DESC
             {
@@ -230,6 +251,12 @@ internal sealed unsafe class GpuShapes : IDisposable
             Check(device->CreateSamplerState(&sd, &smp));
             point = smp;
 
+            sd.Filter = D3D11_FILTER.D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+            Check(device->CreateSamplerState(&sd, &smp));
+            linear = smp;
+
+            glyphs = MakeGlyphs(device);
+
             ready = true;
             live = this;
             Svc.Log.Information("[BoneCensor] Shape shaders ready");
@@ -238,6 +265,41 @@ internal sealed unsafe class GpuShapes : IDisposable
         {
             failed = true;
             Svc.Log.Warning(ex, "[BoneCensor] Shape shaders unavailable; drawing on the CPU");
+        }
+    }
+
+    /// AsciiGlyphs as an immutable R8 texture.
+    private static ID3D11ShaderResourceView* MakeGlyphs(ID3D11Device* device)
+    {
+        var atlas = AsciiGlyphs.Atlas();
+        var d = new D3D11_TEXTURE2D_DESC
+        {
+            Width = (uint)AsciiGlyphs.AtlasWidth,
+            Height = AsciiGlyphs.Size,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = DXGI_FORMAT.DXGI_FORMAT_R8_UNORM,
+            SampleDesc = new DXGI_SAMPLE_DESC(1, 0),
+            Usage = D3D11_USAGE.D3D11_USAGE_IMMUTABLE,
+            BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE,
+        };
+
+        ID3D11Texture2D* t;
+        fixed (byte* data = atlas)
+        {
+            var init = new D3D11_SUBRESOURCE_DATA { pSysMem = data, SysMemPitch = (uint)AsciiGlyphs.AtlasWidth };
+            Check(device->CreateTexture2D(&d, &init, &t));
+        }
+
+        try
+        {
+            ID3D11ShaderResourceView* v;
+            Check(device->CreateShaderResourceView((ID3D11Resource*)t, null, &v));
+            return v;
+        }
+        finally
+        {
+            t->Release();
         }
     }
 
@@ -300,6 +362,9 @@ internal sealed unsafe class GpuShapes : IDisposable
         if (psPixelate != null) { psPixelate->Release(); psPixelate = null; }
         if (psFill != null) { psFill->Release(); psFill = null; }
         if (psSolid != null) { psSolid->Release(); psSolid = null; }
+        if (psScreen != null) { psScreen->Release(); psScreen = null; }
+        if (linear != null) { linear->Release(); linear = null; }
+        if (glyphs != null) { glyphs->Release(); glyphs = null; }
         if (constants != null) { constants->Release(); constants = null; }
         if (point != null) { point->Release(); point = null; }
         if (context != null) { context->Release(); context = null; }

@@ -5,7 +5,8 @@
 // of four), as EffectPainter.Pixelate's quads did per cell on the CPU.
 // ps_fill: a texture at UvAt + position * UvPerPx times Colour, as
 // EffectPainter.FillFaded did with a polygon a piece of the fade; ps_solid
-// the same with no texture.
+// the same with no texture. ps_screen: the stylised looks (ASCII, halftone
+// and the rest) read from the frame capture, one Mode each.
 
 cbuffer Params : register(b0)
 {
@@ -31,12 +32,18 @@ cbuffer Params : register(b0)
     float2 UvPerPx;      //          and their change a pixel
     float Masked;        // 1: fade by the silhouette mask's coverage (t1), under the UI
     float3 MaskPad;
+    float Mode;          // ps_screen: which look, as EffectPainter.ScreenMode
+    float Amount;        // ps_screen: the look's main strength (see each)
+    float Time;          // ps_screen: seconds, wrapped
+    float Mono;          // ps_screen: 1 = Colour as ink instead of the image's colours
+    float4 Back;         // ps_screen: straight alpha, behind glyphs, dots and lines
 };
 
 // ps_pixelate: the frame capture, with our point sampler. ps_fill: its
 // texture, with Dalamud's sampler (left bound), as ImGui would draw it.
 Texture2D Frame : register(t0);
 Texture2D Mask : register(t1);
+Texture2D Glyphs : register(t2);   // ps_screen: AsciiGlyphs, emptiest to fullest
 SamplerState Smp : register(s0);
 
 float MaskAt(float4 pos)
@@ -96,4 +103,211 @@ float4 ps_fill(VSOut i) : SV_Target
     float2 p = i.pos.xy * (PxScale > 0 ? PxScale : 1) + DisplayPos;
     float4 c = Frame.Sample(Smp, UvAt + p * UvPerPx) * Colour;
     return float4(c.rgb, c.a * EdgeAlpha(p) * MaskAt(i.pos));
+}
+
+// ---- ps_screen ---------------------------------------------------------------
+// Frame is sampled linearly with clamping here (GpuShapes binds its own
+// sampler). Grid modes use GridOrigin/GridX/GridY/Cell as ps_pixelate.
+
+#define GLYPHS 10.0
+#define TAU 6.2831853
+
+float Lum(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
+
+float3 FrameAt(float2 px)
+{
+    return Frame.SampleLevel(Smp, saturate((px - ViewPos) / ViewSize), 0).rgb;
+}
+
+float2 GridAt(float2 p)
+{
+    float2 d = p - GridOrigin;
+    return float2(dot(d, GridX), dot(d, GridY)) / Cell;
+}
+
+// A cell's colour: four samples averaged, so it doesn't flicker.
+float3 CellColour(float2 cell)
+{
+    return (At(cell + float2(0.25, 0.25)) + At(cell + float2(0.75, 0.25)) +
+            At(cell + float2(0.25, 0.75)) + At(cell + float2(0.75, 0.75))) * 0.25;
+}
+
+float2 Hash2(float2 p)
+{
+    float3 q = frac(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973));
+    q += dot(q, q.yzx + 33.33);
+    return frac((q.xx + q.yz) * q.zy);
+}
+
+// `ink` (straight alpha, coverage cov) over Back.
+float4 OverBack(float3 ink, float inkAlpha, float cov)
+{
+    float a = cov * inkAlpha;
+    float outA = a + Back.a * (1 - a);
+    float3 rgb = outA > 1e-4 ? (ink * a + Back.rgb * Back.a * (1 - a)) / outA : 0;
+    return float4(rgb, outA);
+}
+
+// The image's colour at full strength, for coloured glyphs and dots.
+float3 Vivid(float3 c)
+{
+    return saturate(c / max(max(c.r, max(c.g, c.b)), 0.08));
+}
+
+// 0: ASCII. Each cell's brightness (times Amount) picks a glyph.
+float4 Ascii(float2 p)
+{
+    float2 g = GridAt(p);
+    float2 cell = floor(g);
+    float3 c = CellColour(cell);
+    float l = saturate(Lum(c) * Amount);
+    float idx = min(floor(l * GLYPHS), GLYPHS - 1);
+
+    // Clamped half a texel in, so a glyph never picks up its neighbour.
+    float2 t = clamp((g - cell) * 8.0, 0.5, 7.5);
+    float ink = Glyphs.SampleLevel(Smp, float2((idx * 8.0 + t.x) / (8.0 * GLYPHS), t.y / 8.0), 0).r;
+    ink = smoothstep(0.25, 0.75, ink);
+
+    return Mono > 0.5 ? OverBack(Colour.rgb, Colour.a, ink)
+                      : OverBack(saturate(c * max(Amount, 1.0)), 1, ink);
+}
+
+// 1: halftone. A dot a cell, sized by darkness (ink) or brightness (colour).
+float4 Halftone(float2 p)
+{
+    float2 g = GridAt(p);
+    float2 cell = floor(g);
+    float3 c = CellColour(cell);
+    float l = saturate(Lum(c) * Amount);
+    float r = (Mono > 0.5 ? sqrt(1 - l) : sqrt(l)) * 0.7071;
+    float d = length(g - cell - 0.5);
+    float cov = saturate((r - d) * Cell + 0.5);
+
+    return Mono > 0.5 ? OverBack(Colour.rgb, Colour.a, cov) : OverBack(Vivid(c), 1, cov);
+}
+
+// 2: crystallize. Voronoi cells around a jittered point a grid cell, each
+// the colour at its point; Amount darkens the seams.
+float4 Crystallize(float2 p)
+{
+    float2 g = GridAt(p);
+    float2 base = floor(g);
+    float d1 = 1e9, d2 = 1e9;
+    float2 site = 0;
+
+    [unroll]
+    for (int y = -1; y <= 1; y++)
+    [unroll]
+    for (int x = -1; x <= 1; x++)
+    {
+        float2 n = base + float2(x, y);
+        float2 s = n + 0.5 + (Hash2(n) - 0.5) * 0.85;
+        float d = length(g - s);
+        if (d < d1) { d2 = d1; d1 = d; site = s; }
+        else if (d < d2) d2 = d;
+    }
+
+    float3 c = At(site);
+    float seam = 1 - saturate((d2 - d1) * Cell * 0.5 - 0.5);
+    return float4(c * (1 - seam * Amount), 1);
+}
+
+// 3: swirl. Turns the image around GridOrigin by Amount radians at the
+// middle, none at Cell px away; a few taps along the arc smear it.
+float4 Swirl(float2 p)
+{
+    float2 d = p - GridOrigin;
+    float k = saturate(1 - length(d) / max(Cell, 1));
+    float a = Amount * k * k;
+    float3 sum = 0;
+
+    [unroll]
+    for (int i = 0; i < 4; i++)
+    {
+        float s, c;
+        sincos(a * (1 - i * 0.06), s, c);
+        sum += FrameAt(GridOrigin + float2(d.x * c - d.y * s, d.x * s + d.y * c));
+    }
+
+    return float4(sum * 0.25, 1);
+}
+
+// 4: frosted glass. Every Cell px grain looks Amount px off in a random
+// direction, four times, averaged; Colour tints it by its alpha.
+float4 Frosted(float2 p)
+{
+    float2 grain = floor(p / max(Cell, 1));
+    float3 sum = 0;
+
+    [unroll]
+    for (int i = 0; i < 4; i++)
+        sum += FrameAt(p + (Hash2(grain + i * 17.31) - 0.5) * 2 * Amount);
+
+    return float4(lerp(sum * 0.25, Colour.rgb, saturate(Colour.a)), 1);
+}
+
+// 5: thermal. Brightness (times Amount) through a heat palette, in cells.
+static const float3 Heat[7] =
+{
+    float3(0.00, 0.00, 0.05), float3(0.15, 0.00, 0.45), float3(0.60, 0.00, 0.60),
+    float3(0.95, 0.10, 0.20), float3(1.00, 0.55, 0.00), float3(1.00, 0.95, 0.20),
+    float3(1.00, 1.00, 1.00),
+};
+
+float4 Thermal(float2 p)
+{
+    float3 c = CellColour(floor(GridAt(p)));
+    float t = saturate(Lum(c) * Amount) * 6;
+    int i = min((int)t, 5);
+    return float4(lerp(Heat[i], Heat[i + 1], t - i), 1);
+}
+
+// 6: sketch. Edges of the image (Sobel, taps Cell px apart, times Amount)
+// in Colour on Back.
+float4 Sketch(float2 p)
+{
+    float w = max(Cell, 1);
+    float tl = Lum(FrameAt(p + float2(-w, -w))), t = Lum(FrameAt(p + float2(0, -w))), tr = Lum(FrameAt(p + float2(w, -w)));
+    float l  = Lum(FrameAt(p + float2(-w,  0))),                                       r  = Lum(FrameAt(p + float2(w,  0)));
+    float bl = Lum(FrameAt(p + float2(-w,  w))), b = Lum(FrameAt(p + float2(0,  w))), br = Lum(FrameAt(p + float2(w,  w)));
+
+    float gx = (tr + 2 * r + br) - (tl + 2 * l + bl);
+    float gy = (bl + 2 * b + br) - (tl + 2 * t + tr);
+    float edge = smoothstep(0.1, 0.6, sqrt(gx * gx + gy * gy) * Amount);
+    return OverBack(Colour.rgb, Colour.a, edge);
+}
+
+// 7: CRT. Big pixels (Cell) with the colours split Amount px apart,
+// red-green-blue stripes, scanlines, and a bright band rolling down.
+float4 Crt(float2 p)
+{
+    float2 g = GridAt(p);
+    float2 cell = floor(g);
+    float2 f = g - cell;
+    float2 split = float2(Amount / Cell, 0);
+    float3 c = float3(At(cell + 0.5 - split).r, At(cell + 0.5).g, At(cell + 0.5 + split).b);
+
+    float3 stripe = float3(f.x < 1.0 / 3, f.x >= 1.0 / 3 && f.x < 2.0 / 3, f.x >= 2.0 / 3);
+    c *= lerp(0.55, 1.35, stripe) * lerp(0.6, 1.1, sin(f.y * 3.14159));
+
+    float y = (p.y - QuadMin.y) / max(QuadMax.y - QuadMin.y, 1);
+    float band = frac(y - Time * 0.25);
+    c *= 1 + 0.18 * smoothstep(0.9, 1.0, band) + 0.03 * sin(Time * 50);
+    return float4(saturate(c), 1);
+}
+
+float4 ps_screen(VSOut i) : SV_Target
+{
+    float2 p = i.pos.xy * (PxScale > 0 ? PxScale : 1) + DisplayPos;
+    float4 c;
+    if (Mode < 0.5)      c = Ascii(p);
+    else if (Mode < 1.5) c = Halftone(p);
+    else if (Mode < 2.5) c = Crystallize(p);
+    else if (Mode < 3.5) c = Swirl(p);
+    else if (Mode < 4.5) c = Frosted(p);
+    else if (Mode < 5.5) c = Thermal(p);
+    else if (Mode < 6.5) c = Sketch(p);
+    else                 c = Crt(p);
+
+    return float4(c.rgb, c.a * EdgeAlpha(p) * Opacity * MaskAt(i.pos));
 }

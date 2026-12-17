@@ -208,6 +208,7 @@ internal sealed partial class EffectPainter : IDisposable
                 case EffectKind.Bars:     Bars(dl, b, t, e); break;
                 case EffectKind.Noise:    Noise(dl, b, t, e); break;
                 case EffectKind.Glitch:   Glitch(dl, b, t, e); break;
+                default:                  if (e.ReadsImage) Shade(dl, b, t, e); break;
             }
         }
 
