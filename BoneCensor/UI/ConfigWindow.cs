@@ -168,6 +168,7 @@ internal sealed partial class ConfigWindow : Window
         fileDialog.Draw();
         DrawPackQuestion();
         DrawMoodleNotices();
+        DrawAiNotice();
     }
 
     public override void OnClose()

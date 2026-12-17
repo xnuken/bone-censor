@@ -9,7 +9,8 @@
     <Description>Draws censor regions that follow nearby characters' skeletons, or spots picked on their mesh such as nipples, eyes or mouth.
 Each region is painted with a stack of effects: blur, real pixelation, mosaic, box, bars, stickers (including animated GIFs), noise, captions or a wall of text, glitch, and a silhouette of the skin or the whole body, with feathered edges. It can draw under the game's UI, so hotbars, chat and nameplates stay on top. Named styles let many rules share a look, and styles or a whole setup can be shared as text.
 Sticker packs (.pstp) and caption collections import with their chances and body parts: a region set to a body part uses the stickers and captions meant for it, bare or clothed. Sticker folders show as a grid to switch images on and off.
-Rules support per-race and per-player offsets, auto-fitting from the character's model, mesh cover that follows the real skin, optional clothing detection, and optional occlusion so hidden regions aren't drawn. Can censor only other players, including in cutscenes.</Description>
+Rules support per-race and per-player offsets, auto-fitting from the character's model, mesh cover that follows the real skin, optional clothing detection, and optional occlusion so hidden regions aren't drawn. Can censor only other players, including in cutscenes.
+Nearly all of BoneCensor, its code and its text, is written by AI (Anthropic's Claude), and no person has reviewed or audited the code. See AI usage in the README.</Description>
     <RepoUrl>https://git.ishgard.net/julie/bone-censor</RepoUrl>
     <IconUrl>https://git.ishgard.net/julie/bone-censor/raw/branch/master/BoneCensor/images/icon.png</IconUrl>
     <Tags>censor;blur;pixelate;overlay</Tags>

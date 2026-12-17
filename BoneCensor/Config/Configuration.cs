@@ -90,6 +90,11 @@ public class Configuration : IPluginConfiguration
     /// changes what's shown; hidden settings still apply.
     public bool ShowAdvanced = false;
 
+    /// The notice about how BoneCensor is made (by AI) has been read and
+    /// closed. Until then it opens with the settings window, which opens by
+    /// itself when the plugin loads.
+    public bool SeenAiNotice = false;
+
     /// The settings window's look (see Palette): a built-in theme's name,
     /// "file:NAME" for a theme file in the themes folder, or "custom" for the
     /// two colours below.

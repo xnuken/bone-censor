@@ -4,6 +4,10 @@ The server behind **live control**: players' control codes go through it
 instead of being pasted, so they arrive by themselves within a few
 seconds. It's a set of mailboxes, each holding only the latest message.
 
+Like the rest of BoneCensor, the relay and this README were written by AI
+(Anthropic's Claude), and no person has reviewed or audited the code or its
+cryptography. See [AI usage](../README.md#ai-usage) before relying on it.
+
 BoneCensor doesn't run a public relay. Whoever wants live control runs their
 own, usually the controller, and gives its address to the people they
 control. Each relay only serves the people who know its address.

@@ -157,6 +157,8 @@ internal sealed partial class ConfigWindow
         ImGui.TextWrapped("Settings file: " + Svc.Pi.ConfigFile.FullName);
         ImGui.TextWrapped("Theme files: " + ThemesDir);
         ImGui.PopStyleColor();
+
+        DrawAboutSettings();
     }
 
     private void DrawLookSettings()

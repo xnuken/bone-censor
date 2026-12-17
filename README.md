@@ -4,7 +4,7 @@ A Dalamud plugin for FINAL FANTASY XIV that draws censor regions on characters, 
 
 This plugin is **not** on the official Dalamud repository and isn't intended to be. Install it from this repository's releases as a custom plugin repository (see [Installing in game](#installing-in-game)), or build it yourself and load it as a dev plugin.
 
-Nearly all of this project's code and documentation was written by AI (Anthropic's Claude). See [AI usage](#ai-usage).
+Nearly all of this project's code and documentation was written by AI (Anthropic's Claude), and no person has reviewed the code. The plugin says so in a notice the first time it loads, and again under Settings > About. See [AI usage](#ai-usage).
 
 ## Features
 
@@ -59,7 +59,7 @@ You can also open `BoneCensor.slnx` in Visual Studio or JetBrains Rider and buil
 dotnet test
 ```
 
-The tests cover the parts that don't need the game: the painter's maths, finding where an arm shows in front of the body, surface-anchor triangle maths, config migration, style import and export, the ready-made styles, and GIF decoding (against files written by Pillow; `BoneCensor.Tests/tools/make_gif_fixtures.py` regenerates them). They still need Dalamud installed, as for building.
+The tests cover the parts that don't need the game: the painter's maths, finding where an arm shows in front of the body, surface-anchor triangle maths, config migration, profiles, style and setup import and export, the ready-made styles, control codes and live control, sticker packs and captions, matching moodles, and GIF decoding (against files written by Pillow; `BoneCensor.Tests/tools/make_gif_fixtures.py` regenerates them). They still need Dalamud installed, as for building.
 
 ### Previewing the settings window
 
@@ -80,7 +80,9 @@ The plugin's source in `BoneCensor/` is split by topic; `BoneCensor.Tests/` uses
 - `Rendering/`: the renderer, the effect painter, projection, occlusion and frame cost.
 - `Content/`: stickers, sticker packs, GIFs, captions and body parts.
 - `Control/`: control codes and live control through a relay.
-- `UI/`: the settings window, one file per tab, and the server info bar entry.
+- `Moodles/`: reading and applying moodles through Moodles' IPC, matching them by title, and the workaround for its logout bug.
+- `UI/`: the settings window, one file per tab, the server info bar entry and the right-click player menu.
+- `Tracy/`: profiling with the Tracy profiler. Only Debug builds ship its client; without it, it does nothing.
 
 `relay/` is the relay for live control (see [relay/README.md](relay/README.md)).
 
@@ -124,10 +126,10 @@ The top of the settings window turns censoring on or off (the pill) and says wha
 - **Accuracy** – **Mesh cover** (mesh cover, clothing detection, and what they find on your target), **Occlusion** (occlusion mode and camera status) and **Auto-fit** (fitting every character, and with Advanced settings on, how fits measure).
 - **Control** – **Being controlled** (what someone can set, pairing with the pairing key they give you, applying their control codes, live codes and Release), **Controlling others** (the people you control and their pairing keys, what your codes set, sending them, and your key's fingerprint) and **Relay** (the relay live codes go through).
 - **Profiles** – save, switch to, edit and update profiles.
-- **Settings** – drawing under the game's UI, the server info bar entry, the window's look (see below), and where the plugin keeps its settings file and its theme files.
+- **Settings** – drawing under the game's UI, the server info bar entry, the window's look (see below), Moodles, where the plugin keeps its settings file and its theme files, and **About**, which shows the notice on how BoneCensor is made again.
 - **Debug** – what censoring costs per frame, on-screen markers and their legend, logging, and the targeted character's bones (click a name to copy it); with Advanced settings on, also the model cache.
 
-Three default regions (left chest, right chest, groin) are created on first run.
+Three default regions (left chest, right chest, groin) are created on first run. The first time the plugin loads, the settings window opens with a notice on how BoneCensor is made (see [AI usage](#ai-usage)); it opens by itself on each load until you press **I understand**.
 
 ### The window's look
 
@@ -171,6 +173,7 @@ This project is almost entirely AI-generated. To be specific:
 
 - **Code:** the plugin, the tests, the relay and the release workflows were written by AI, nearly all of it by Claude (Opus, with a few commits by Sonnet) through Claude Code. The starting point was Dalamud's SamplePlugin template, which was written by people. The first large commit was also AI-generated, though it doesn't say so in its message; every commit after it that was made with Claude carries a `Co-Authored-By: Claude` line.
 - **Documentation:** this README, the relay's README, commit messages and the in-game text were written by AI too.
+- **In the plugin:** the first time it loads, BoneCensor opens a notice that says all of this before it's used, and it stays under **Settings > About**. No AI runs in the plugin, and nothing about your game, your screen or other characters is sent to an AI; the only connection it makes is to a live-control relay, if you set one up.
 - **What a person does:** the maintainer decides what the plugin should do and how it should behave, directs the AI, and tests changes in game. The maintainer does not write the code and does not review it line by line.
 - **What that means for you:** the code hasn't had a human code review. The tests and in-game testing catch a lot, but not everything. Keep that in mind before relying on it, especially for control codes, the live-control relay and their cryptography. Claude reviewed that part and the problems it found were fixed, but that review was by the same kind of AI that wrote the code, and no person has audited it.
 

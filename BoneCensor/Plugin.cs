@@ -51,6 +51,10 @@ public sealed class Plugin : IDalamudPlugin
         window = new ConfigWindow(cfg, occlusion, meshCover, autoFit, genitals, moodles, painter, cost, renderer, live, themeFonts);
         windows.AddWindow(window);
         windows.AddWindow(window.Picker);
+
+        // Until its notice about how it's made has been read, the settings
+        // window opens by itself, with the notice over it.
+        if (!cfg.SeenAiNotice) window.IsOpen = true;
         status = new StatusEntry(cfg, renderer, cost, OpenUi);
         menu   = new PlayerMenu(cfg, OpenUi);
 
