@@ -196,9 +196,10 @@ internal sealed partial class ConfigWindow : Window
         if (own.Enabled)
         {
             ImGui.SameLine();
-            var (status, colour) = Status();
+            var (status, colour, why) = Status();
             ImGui.AlignTextToFramePadding();
             ImGui.TextColored(colour, status);
+            if (why.Length > 0) Tip(why);
         }
 
         DrawProfileSwitch();
@@ -218,24 +219,35 @@ internal sealed partial class ConfigWindow : Window
         ImGui.Spacing();
     }
 
-    private (string Text, Vector4 Colour) Status()
+    /// What censoring is doing, beside the on/off pill (which already says
+    /// it's on): quiet when all is well, in the warning colour when it's on
+    /// but covering nothing, with why on hover.
+    private (string Text, Vector4 Colour, string Why) Status()
     {
+        var p = ThemeStyle.P;
         var grey = ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled];
-        if (!own.Enabled) return ("Off", grey);
+        if (!own.Enabled) return ("Off", grey, "");
 
         var paused = renderer.Paused;
-        if (paused.Length > 0) return ($"Paused: {paused}", new Vector4(1f, 0.8f, 0.35f, 1f));
-        if (!own.Rules.Exists(r => r.Enabled)) return ("No regions are turned on", new Vector4(1f, 0.8f, 0.35f, 1f));
+        if (paused.Length > 0) return ($"Paused: {paused}", p.Warn, "");
+        if (!own.Rules.Exists(r => r.Enabled))
+            return ("No regions are turned on", p.Warn, "Tick a region in the Regions tab to censor anything.");
 
         var s = cost.Last;
-        if (s.Frames == 0) return ("Waiting for the game...", grey);
+        if (s.Frames == 0) return ("Waiting for the game...", grey, "");
 
         var chars = (int)Math.Round(s.Characters);
         var regions = (int)Math.Round(s.Regions);
-        return (chars == 0
-                    ? "On - nobody in range right now"
-                    : $"On - {chars} {(chars == 1 ? "character" : "characters")}, {regions} {(regions == 1 ? "region" : "regions")}",
-                new Vector4(0.45f, 0.9f, 0.5f, 1f));
+        if (chars == 0) return ("Nobody in range right now", grey, "");
+
+        var who = $"{chars} {(chars == 1 ? "character" : "characters")}";
+        if (regions == 0)
+            return ($"{who}, nothing covered", p.Warn,
+                    "Censoring is on and someone is in range, but no region is being drawn on them. Usually that's " +
+                    "right: the region is covered by clothing, hidden from view, or for a body part, body type or " +
+                    "genitals they don't have. Show markers in the Regions tab says why for each one.");
+
+        return ($"{who}, {regions} {(regions == 1 ? "region" : "regions")}", p.Paper2, "");
     }
 
     /// The tabs: a strip across the top, the page's title and its settings below.

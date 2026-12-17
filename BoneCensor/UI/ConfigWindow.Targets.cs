@@ -173,7 +173,8 @@ internal sealed partial class ConfigWindow
         Tip("Characters of an unticked race aren't censored.");
 
         // Four to a row, lined up in columns.
-        if (ImGui.BeginTable("##races", 4, ImGuiTableFlags.SizingStretchSame))
+        var width = MathF.Min(ImGui.GetContentRegionAvail().X, ImGui.CalcItemWidth() + Px(180f));
+        if (ImGui.BeginTable("##races", 4, ImGuiTableFlags.SizingStretchSame, new System.Numerics.Vector2(width, 0f)))
         {
             foreach (RaceMask r in Enum.GetValues<RaceMask>())
             {

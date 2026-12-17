@@ -90,7 +90,7 @@ internal sealed partial class ConfigWindow
              "follows it.");
         if (!open) return;
 
-        if (f.Error.Length > 0) ImGui.TextColored(new Vector4(1f, 0.5f, 0.4f, 1f), f.Error);
+        if (f.Error.Length > 0) ImGui.TextColored(ThemeStyle.P.Bad, f.Error);
 
         if (ImGui.SmallButton("All on"))
             foreach (var file in f.Files) SetOff(f, file, false);

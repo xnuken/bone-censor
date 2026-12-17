@@ -405,7 +405,7 @@ internal sealed partial class ConfigWindow
              "for a region's Bone A or B; the bone picker rings it.");
 
         // Old ImGui.NET: BeginChild(id, size, bool border).
-        if (ImGui.BeginChild("##bonelist", new Vector2(0, 320), true))
+        if (ImGui.BeginChild("##bonelist", new Vector2(0, Px(320f)), true))
         {
             foreach (var (name, pos) in browse)
             {

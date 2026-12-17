@@ -43,6 +43,16 @@ internal sealed partial class ConfigWindow
         if (ImGui.CalcTextSize(label).X > ImGui.GetItemRectSize().X) Tip(label);
     }
 
+    /// "New region", or "New region 2" and on when that's taken, so new
+    /// regions can be told apart in the list.
+    private string UniqueRegionName()
+    {
+        const string Base = "New region";
+        var name = Base;
+        for (var n = 2; cfg.Rules.Exists(r => r.Name == name); n++) name = $"{Base} {n}";
+        return name;
+    }
+
     private static string RuleLabel(CensorRule r) => r.Name.Length > 0 ? r.Name : "(no name)";
 
     private void DrawRules()
@@ -53,7 +63,7 @@ internal sealed partial class ConfigWindow
         var locked = BeginLock(ControlAreas.Regions);
         if (ImGui.Button("Add region"))
         {
-            var added = new CensorRule();
+            var added = new CensorRule { Name = UniqueRegionName() };
             cfg.Rules.Add(added);
             selectedRule = added.Id;
             Changed();
@@ -187,7 +197,7 @@ internal sealed partial class ConfigWindow
         }
 
         if (key != null && rule.Players.ContainsKey(key))
-            ImGui.TextColored(new Vector4(1f, 0.8f, 0.3f, 1f),
+            ImGui.TextColored(ThemeStyle.P.Warn,
                               "They have their own offset for this region (a player override) - edit it under Overrides.");
         else if (traits.Valid && rule.Overrides.ContainsKey(traits.Key))
             ImGui.TextDisabled("Their race and body type use their own offset for this region (a race override).");

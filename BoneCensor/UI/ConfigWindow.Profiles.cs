@@ -44,7 +44,7 @@ internal sealed partial class ConfigWindow
     /// Says a profile is being edited, above the tabs.
     private void DrawEditingBar()
     {
-        ImGui.TextColored(new Vector4(0.45f, 0.75f, 1f, 1f), $"Editing profile \"{editing!.Name}\"");
+        ImGui.TextColored(ThemeStyle.P.Signal, $"Editing profile \"{editing!.Name}\"");
         Tip("The tabs below show this profile, not your own settings, and changes go into it as you " +
              "make them. What's censored right now doesn't change. Range, the server info bar and the " +
              "other tabs' settings aren't part of profiles.");
