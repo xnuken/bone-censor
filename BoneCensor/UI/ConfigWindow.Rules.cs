@@ -69,7 +69,7 @@ internal sealed partial class ConfigWindow
         ImGui.SameLine();
         if (ImGui.Checkbox("Show markers", ref own.DebugMarkers)) Changed();
         Tip("Draws each region's bone and offset point on screen while you place it. The Debug tab " +
-            "under Lab explains the colours.");
+            "explains the colours.");
 
         if (deletedRule is { } dr && !Locked(ControlAreas.Regions))
         {
@@ -322,7 +322,7 @@ internal sealed partial class ConfigWindow
     {
         if (ImGui.InputText("Bone A", ref rule.BoneA, 64)) Changed();
         Tip("The skeleton bone the region follows, such as j_mune_l (_l is the character's own left). " +
-             "Open bone picker shows where each bone is; Lab > Bones lists them by name.");
+             "Open bone picker shows where each bone is; the Debug tab lists them by name.");
         if (ImGui.InputText("Bone B (optional)", ref rule.BoneB, 64)) Changed();
         Tip("With a second bone, the region stretches from Bone A to it as a capsule, like a thigh " +
              "between hip and knee. Ignored while the region has a surface anchor.");
@@ -363,9 +363,9 @@ internal sealed partial class ConfigWindow
              "above, larger or smaller, so Radius still sets the size. Until a character is " +
              "measured, or if they can't be, Offset and Radius above are used. A player override still " +
              "wins, and the fits aren't saved. Not for capsules (with a Bone B), since it measures Bone A " +
-             "only. Lab > Debug can turn it off for every region.");
+             "only. Accuracy > Auto-fit can turn it off for every region.");
         if (rule.AutoFit && !cfg.AutoFitEveryone)
-            ImGui.TextDisabled("Fitting to each character is turned off for every region in Lab > Debug.");
+            ImGui.TextDisabled("Fitting to each character is turned off for every region in Accuracy > Auto-fit.");
         else if (rule.AutoFit && !string.IsNullOrEmpty(rule.BoneB))
             ImGui.TextDisabled("Capsules aren't fitted to each character; Offset and Radius above are used.");
 

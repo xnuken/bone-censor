@@ -74,13 +74,13 @@ internal sealed partial class ConfigWindow
 
     private void DrawProfiles()
     {
-        ImGui.TextWrapped("A profile saves who is censored, the regions and the styles, so you can switch " +
-                          "between setups in one click. Switching never changes what a controller sets for you.");
-        ImGui.Spacing();
+        PageNote("Range, drawing and the other tabs aren't part of profiles. Switching never changes what a " +
+                 "controller sets for you. The box at the top of the window switches too.");
 
+        Heading("New profile");
         if (own.Profiles.Count < Profiles.MaxProfiles)
         {
-            ImGui.InputTextWithHint("##newprofile", "Name", ref profileName, 64);
+            ImGui.InputTextWithHint("##newprofile", $"Profile {own.Profiles.Count + 1}", ref profileName, 64);
             ImGui.SameLine();
             if (ImGui.Button("Save current settings as a profile"))
             {
@@ -93,9 +93,14 @@ internal sealed partial class ConfigWindow
         }
 
         if (profileNote.Length > 0) ImGui.TextDisabled(profileNote);
-        if (own.Profiles.Count == 0) return;
 
         Heading("Your profiles");
+        if (own.Profiles.Count == 0)
+        {
+            ImGui.TextDisabled("None yet. Set things up the way you want, then save them above.");
+            return;
+        }
+
         if (ImGui.BeginTable("##profiles", 2, ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.RowBg))
         {
             ImGui.TableSetupColumn("Name", ImGuiTableColumnFlags.WidthStretch);

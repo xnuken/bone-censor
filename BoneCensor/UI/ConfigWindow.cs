@@ -286,10 +286,11 @@ internal sealed partial class ConfigWindow : Window
             }),
             ("Regions", DrawRules),
             ("Looks", DrawStyle),
-            ("Accuracy", () => SubTabs("##accuracy", ("Mesh cover", DrawCoverage), ("Occlusion", DrawOcclusion))),
+            ("Accuracy", () => SubTabs("##accuracy", ("Mesh cover", DrawCoverage), ("Occlusion", DrawOcclusion), ("Auto-fit", DrawAutoFit))),
             ("Control", DrawControl),
-            ("Lab", () => SubTabs("##lab", ("Profiles", DrawProfiles), ("Bones", DrawBoneBrowser), ("Debug", DrawDebug))),
+            ("Profiles", DrawProfiles),
             ("Settings", DrawSettings),
+            ("Debug", DrawDebug),
         };
     }
 
@@ -325,6 +326,14 @@ internal sealed partial class ConfigWindow : Window
     private static void DisabledWrapped(string text)
     {
         ImGui.PushStyleColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]);
+        ImGui.TextWrapped(text);
+        ImGui.PopStyleColor();
+    }
+
+    /// A caution about the setting above, wrapped, in the theme's warning colour.
+    private static void Warning(string text)
+    {
+        ImGui.PushStyleColor(ImGuiCol.Text, ThemeStyle.P.Warn);
         ImGui.TextWrapped(text);
         ImGui.PopStyleColor();
     }

@@ -65,9 +65,8 @@ internal sealed partial class ConfigWindow
         }
 
         if (cfg.SkipClothedRegions)
-            ImGui.TextColored(new Vector4(1f, 0.75f, 0.3f, 1f),
-                              "Lace or alpha-cut textures on ordinary cloth shaders look opaque to this " +
-                              "check. Leave it off if you need certainty.");
+            Warning("Lace or alpha-cut textures on ordinary cloth shaders look opaque to this " +
+                    "check. Leave it off if you need certainty.");
 
         MoreInAdvanced();
         Heading("On your target");
@@ -126,44 +125,36 @@ internal sealed partial class ConfigWindow
              "camera. Walls: regions behind world geometry. Characters: regions behind other " +
              "characters (never you). Off draws every region.");
 
+        if (cfg.Occlusion != OcclusionMode.Off)
+            Warning("Occlusion is best-effort, not a guarantee. It can't see clothing, hair, or the character's " +
+                    "own limbs. Every uncertain case falls back to censoring. Use Off if you need certainty.");
+
         Heading("Camera");
 
         // ---- camera health, the single most useful readout here ----
+        var p = ThemeStyle.P;
         var ok = CameraInfo.Calibrated;
-        ImGui.TextColored(ok ? new Vector4(0.4f, 1f, 0.4f, 1f) : new Vector4(1f, 0.4f, 0.4f, 1f),
-                          ok ? $"Camera OK  ({CameraInfo.Mode})" : "Camera NOT calibrated");
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextColored(ok ? p.Live : p.Bad, ok ? $"Found ({CameraInfo.Mode})" : "Not found");
+        if (!ok) Tip(CameraInfo.Status);
+        ImGui.SameLine();
+        if (ImGui.Button("Recalibrate camera")) CameraInfo.Recalibrate();
+        Tip("Looks for the game camera again. Try it if the camera shows as not found.");
 
-        if (!ok || Advanced) ImGui.TextDisabled($"status: {CameraInfo.Status}");
+        if (!ok)
+            Warning("While the camera can't be found, every region is censored and no occlusion test runs.");
 
         if (ok && Advanced)
         {
-            var p = CameraInfo.Last;
+            var at = CameraInfo.Last;
             var me = Svc.Objects.LocalPlayer;
-            var dist = me == null ? float.NaN : Vector3.Distance(p, me.Position);
-            ImGui.TextDisabled($"pos ({p.X:F2}, {p.Y:F2}, {p.Z:F2})   {dist:F2} m from you");
+            var dist = me == null ? float.NaN : Vector3.Distance(at, me.Position);
+            ImGui.TextDisabled($"At ({at.X:F2}, {at.Y:F2}, {at.Z:F2}), {dist:F2} m from you. " +
+                               $"Read {CameraInfo.Successes} of {CameraInfo.Attempts} times.");
         }
-        else if (!ok)
-        {
-            ImGui.TextWrapped("While the camera is unavailable, every region is censored " +
-                              "unconditionally. That is the safe fallback, but it means no " +
-                              "occlusion test runs at all.");
-        }
-
-        if (Advanced) ImGui.TextDisabled($"attempts {CameraInfo.Attempts}, successes {CameraInfo.Successes}");
-
-        if (ImGui.Button("Recalibrate camera")) CameraInfo.Recalibrate();
-        Tip("Looks for the game camera again. Try it if the camera shows as not calibrated.");
-        ImGui.SameLine();
-        if (ImGui.Button("Log full diagnostics")) occlusion.Diagnose();
-        Tip("Writes the camera and occlusion state to the Dalamud log (/xllog).");
 
         if (Advanced) DrawOcclusionTuning();
         MoreInAdvanced();
-
-        ImGui.Spacing();
-        ImGui.TextWrapped("Occlusion is best-effort, not a guarantee. It cannot see clothing, " +
-                          "hair, or the character's own limbs. Every uncertain case falls back " +
-                          "to censoring. Use 'Off' if you need maximum reliability.");
     }
 
     private void DrawOcclusionTuning()
@@ -174,17 +165,17 @@ internal sealed partial class ConfigWindow
         Heading("This frame");
         if (ImGui.BeginTable("##occstats", 2, ImGuiTableFlags.SizingFixedFit))
         {
-            Row("regions tested", s.Tested);
-            Row("drawn (censored)", s.Drawn);
-            Row("hidden", s.Hidden);
-            Row("  no camera", s.NoCamera);
-            Row("  backface", s.Backface);
-            Row("  behind wall", s.WorldBlocked);
-            Row("  behind actor", s.ActorBlocked);
-            Row("  ray budget out", s.BudgetOut);
-            Row("  awaiting hide delay", s.Pending);
-            Row("rays cast", s.RaysCast);
-            Row("rays that hit", s.RayHits);
+            Row("Regions tested", s.Tested);
+            Row("Drawn (censored)", s.Drawn);
+            Row("Hidden", s.Hidden);
+            Row("  No camera", s.NoCamera);
+            Row("  Backface", s.Backface);
+            Row("  Behind wall", s.WorldBlocked);
+            Row("  Behind actor", s.ActorBlocked);
+            Row("  Ray budget out", s.BudgetOut);
+            Row("  Awaiting hide delay", s.Pending);
+            Row("Rays cast", s.RaysCast);
+            Row("Rays that hit", s.RayHits);
             ImGui.EndTable();
         }
 
@@ -210,68 +201,20 @@ internal sealed partial class ConfigWindow
         }
     }
 
-    // ================= debug =================
+    // ================= auto-fit =================
 
-    private void DrawDebug()
+    /// Accuracy > Auto-fit: fitting regions to each body, and how fits measure.
+    private void DrawAutoFit()
     {
-        DrawCost();
+        PageNote("Auto-fit measures where a body's skin sits around each region's bone and sizes the region to " +
+                 "it. \"Auto-fit from model\" on a region does it once for your target; this does it for everyone.");
 
-        Heading("Log");
-        ImGui.TextWrapped($"Everything the plugin logs is also written to {Svc.Log.Path}, which keeps going after " +
-                          "Dalamud's own log fills up.");
-        if (ImGui.Button("Copy log path")) ImGui.SetClipboardText(Svc.Log.Path);
-        ImGui.SameLine();
-        if (ImGui.Button("Start the log over"))
-        {
-            Svc.Log.StartOver();
-            Svc.Log.Information("[BoneCensor] Log started over from Lab > Debug.");
-        }
-
-        Tip("Keeps what it had as bonecensor.old.log next to it and starts an empty file, so what " +
-             "happens next is easy to find. It also starts over by itself at 20 MB.");
-
-        Heading("Markers");
-        if (ImGui.Checkbox("Show markers", ref own.DebugMarkers)) Changed();
-        Tip("Yellow = raw bone, green = offset point, blue line = body forward. " +
-             "The ring around the offset point is green when drawn, red when suppressed.");
-
-        if (ImGui.Checkbox("Show occlusion verdict next to markers", ref cfg.DebugShowReasonText))
-            Changed();
-        Tip("Writes why each region was drawn or hidden next to its marker. The legend below " +
-             "explains the words.");
-
-        if (ImGui.Checkbox("Show your target's fitted skin points", ref cfg.ShowFitPoints)) Changed();
-        Tip("Cyan dots: the skin points an automatic fit measured on your target, posed on their live " +
-             "skeleton; the cyan ring is the centre the region is drawn at. They should sit on the body " +
-             "part and move with it.");
-
-        if (ImGui.TreeNode("Marker legend"))
-        {
-            ImGui.BulletText("ok        - visible, censor drawn");
-            ImGui.BulletText("off       - occlusion disabled");
-            ImGui.BulletText("no-cam    - camera unreadable, censoring unconditionally");
-            ImGui.BulletText("backface  - region faces away from the camera");
-            ImGui.BulletText("wall      - world geometry between camera and region");
-            ImGui.BulletText("actor     - another character in the way");
-            ImGui.BulletText("budget    - ran out of rays this frame, censoring to be safe");
-            ImGui.BulletText("<x> n/m   - occluded, waiting out the hide delay");
-            ImGui.BulletText("clothed   - only cloth under the region, skipped");
-            ImGui.BulletText("[...]     - mesh cover's verdict on what is under the region");
-            ImGui.BulletText("magenta   - mesh cover outline and its posed skin points");
-            ImGui.TreePop();
-        }
-
-        Heading("Log");
-        if (ImGui.Button("Log full diagnostics now")) occlusion.Diagnose();
-        Tip("Writes the camera and occlusion state to the Dalamud log.");
-        ImGui.SameLine();
-        if (ImGui.Button("Camera only")) CameraInfo.Diagnose();
-        Tip("Writes just the camera's state to the Dalamud log.");
-        ImGui.SameLine();
-        if (ImGui.Button("Recalibrate camera")) CameraInfo.Recalibrate();
-        Tip("Looks for the game camera again.");
-        ImGui.TextDisabled("Output goes to the Dalamud log: /xllog, or " +
-                           "%AppData%\\XIVLauncher\\dalamud.log. Filter on 'BoneCensor'.");
+        if (ImGui.Checkbox("Fit every character automatically", ref cfg.AutoFitEveryone)) Changed();
+        Tip("Fits the regions with \"Fit to each character\" on to every censored character's own model " +
+            "as they come into range, a couple at a time, and again when their outfit changes. The fits " +
+            "are kept in memory only. Off: every region uses its own Offset and Radius.");
+        ImGui.TextDisabled($"{autoFit.Fitted} fitted now, {autoFit.Running} measuring. " +
+                           $"Genitals read from {genitals.Known} characters' models, {genitals.Running} reading.");
 
         if (!Advanced)
         {
@@ -279,45 +222,8 @@ internal sealed partial class ConfigWindow
             return;
         }
 
-        if (ImGui.Checkbox("Periodic summary in the log", ref cfg.DebugLogging)) Changed();
-        Tip("Writes a one-line occlusion summary to the Dalamud log every interval.");
-        if (cfg.DebugLogging)
-        {
-            if (ImGui.SliderFloat("Interval (s)", ref cfg.DebugLogInterval, 0.25f, 30f)) Changed();
-            Tip("Seconds between summary lines.");
-        }
-
-        if (ImGui.Checkbox("Verbose per-region logging", ref cfg.DebugVerboseOcclusion)) Changed();
-        Tip("Capped at 8 lines per frame. Still very noisy - turn it off when done.");
-
-        Heading("Model cache");
-        ImGui.TextUnformatted($"Model geometry cache: {MeshExtents.CacheCount} entries");
-        if (ImGui.Button("Clear geometry cache")) MeshExtents.ClearCache();
-        Tip("Forgets the parsed models, so they're read from the game again the next time " +
-             "they're needed. Try it after changing mods.");
-
-        if (ImGui.BeginChild("##geocache", new Vector2(0, 140), true))
-            foreach (var (path, status) in MeshExtents.CacheEntries())
-                ImGui.TextDisabled($"{System.IO.Path.GetFileName(path)} - {status}");
-
-        ImGui.EndChild();
-
-        if (ImGui.TreeNode("Bones present in the loaded models"))
-        {
-            foreach (var b in MeshExtents.KnownBones()) ImGui.TextDisabled(b);
-            ImGui.TreePop();
-        }
-
-        Heading("Auto-fit tuning");
-        ImGui.TextDisabled("How \"Auto-fit from model\" in the Regions tab measures. The defaults suit most bodies.");
-
-        if (ImGui.Checkbox("Fit every character automatically", ref cfg.AutoFitEveryone)) Changed();
-        Tip("Fits the regions with \"Fit to each character\" on to every censored character's own model " +
-             "as they come into range, a couple at a time, and again when their outfit changes. The fits " +
-             "are kept in memory only. Off: every region uses its own Offset and Radius.");
-        ImGui.TextDisabled($"{autoFit.Fitted} fitted now, {autoFit.Running} measuring");
-        ImGui.TextDisabled($"Genitals read from the models of {genitals.Known} characters, {genitals.Running} reading");
-
+        Heading("How fits measure");
+        ImGui.TextDisabled("The defaults suit most bodies.");
         var fs = (int)cfg.FitSource;
         if (ImGui.Combo("Fit source", ref fs, "Auto\0Bone bounding box\0Mesh vertices\0"))
         {
@@ -348,7 +254,104 @@ internal sealed partial class ConfigWindow
              "fall within, ignoring the farthest 10% as stray.");
         if (ImGui.SliderFloat("Fit padding", ref cfg.FitPadding, 1f, 1.5f)) Changed();
         Tip("Grows the fitted radius by this factor, for a little margin.");
+    }
 
+    // ================= debug =================
+
+    private void DrawDebug()
+    {
+        DrawCost();
+
+        Heading("Markers");
+        if (ImGui.Checkbox("Show markers", ref own.DebugMarkers)) Changed();
+        Tip("Yellow = raw bone, green = offset point, blue line = body forward. " +
+            "The ring around the offset point is green when drawn, red when suppressed.");
+
+        if (ImGui.Checkbox("Show occlusion verdict next to markers", ref cfg.DebugShowReasonText))
+            Changed();
+        Tip("Writes why each region was drawn or hidden next to its marker. The legend below " +
+            "explains the words.");
+
+        if (ImGui.Checkbox("Show your target's fitted skin points", ref cfg.ShowFitPoints)) Changed();
+        Tip("Cyan dots: the skin points an automatic fit measured on your target, posed on their live " +
+            "skeleton; the cyan ring is the centre the region is drawn at. They should sit on the body " +
+            "part and move with it.");
+
+        if (ImGui.TreeNode("Marker legend"))
+        {
+            ImGui.BulletText("ok        - visible, censor drawn");
+            ImGui.BulletText("off       - occlusion disabled");
+            ImGui.BulletText("no-cam    - camera unreadable, censoring unconditionally");
+            ImGui.BulletText("backface  - region faces away from the camera");
+            ImGui.BulletText("wall      - world geometry between camera and region");
+            ImGui.BulletText("actor     - another character in the way");
+            ImGui.BulletText("budget    - ran out of rays this frame, censoring to be safe");
+            ImGui.BulletText("<x> n/m   - occluded, waiting out the hide delay");
+            ImGui.BulletText("clothed   - only cloth under the region, skipped");
+            ImGui.BulletText("[...]     - mesh cover's verdict on what is under the region");
+            ImGui.BulletText("magenta   - mesh cover outline and its posed skin points");
+            ImGui.TreePop();
+        }
+
+        Heading("Log");
+        ImGui.PushStyleColor(ImGuiCol.Text, ThemeStyle.P.Paper2);
+        ImGui.TextWrapped("The plugin writes to Dalamud's log (/xllog, filter on BoneCensor) and to its own file, " +
+                          "which keeps going after Dalamud's fills up: " + Svc.Log.Path);
+        ImGui.PopStyleColor();
+        if (ImGui.Button("Copy log path")) ImGui.SetClipboardText(Svc.Log.Path);
+        ImGui.SameLine();
+        if (ImGui.Button("Start the log over"))
+        {
+            Svc.Log.StartOver();
+            Svc.Log.Information("[BoneCensor] Log started over from the Debug tab.");
+        }
+
+        Tip("Keeps what it had as bonecensor.old.log next to it and starts an empty file, so what " +
+            "happens next is easy to find. It also starts over by itself at 20 MB.");
+        ImGui.SameLine();
+        if (ImGui.Button("Log full diagnostics")) occlusion.Diagnose();
+        Tip("Writes the camera and occlusion state to the log.");
+        ImGui.SameLine();
+        if (ImGui.Button("Camera only")) CameraInfo.Diagnose();
+        Tip("Writes just the camera's state to the log.");
+
+        if (Advanced)
+        {
+            if (ImGui.Checkbox("Periodic summary in the log", ref cfg.DebugLogging)) Changed();
+            Tip("Writes a one-line occlusion summary to the log every interval.");
+            if (cfg.DebugLogging)
+            {
+                if (ImGui.SliderFloat("Interval (s)", ref cfg.DebugLogInterval, 0.25f, 30f)) Changed();
+                Tip("Seconds between summary lines.");
+            }
+
+            if (ImGui.Checkbox("Verbose per-region logging", ref cfg.DebugVerboseOcclusion)) Changed();
+            Tip("Capped at 8 lines per frame. Still very noisy - turn it off when done.");
+
+            Heading("Model cache");
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted($"{MeshExtents.CacheCount} models parsed");
+            ImGui.SameLine();
+            if (ImGui.Button("Clear")) MeshExtents.ClearCache();
+            Tip("Forgets the parsed models, so they're read from the game again the next time " +
+                "they're needed. Try it after changing mods.");
+
+            if (ImGui.BeginChild("##geocache", new Vector2(0, Px(140f)), true))
+                foreach (var (path, status) in MeshExtents.CacheEntries())
+                    ImGui.TextDisabled($"{System.IO.Path.GetFileName(path)} - {status}");
+
+            ImGui.EndChild();
+
+            if (ImGui.TreeNode("Bones present in the loaded models"))
+            {
+                foreach (var b in MeshExtents.KnownBones()) ImGui.TextDisabled(b);
+                ImGui.TreePop();
+            }
+        }
+
+        Heading("Your target's bones");
+        DrawBoneBrowser();
+        MoreInAdvanced();
     }
 
     // ================= bone browser =================
@@ -431,16 +434,65 @@ internal sealed partial class ConfigWindow
 
     private void DrawCost()
     {
-        ImGui.TextUnformatted("What censoring costs, averaged over the last second");
-        Tip("CPU time is what building the censor's drawing takes each frame, and it's the part " +
-             "measured here. The graphics card's share isn't measured; blur passes and pixelate " +
-             "quads are most of it. Smooth pixelation draws four quads per cell, and feathered blur " +
-             "two to four passes. The settings window's previews aren't counted.");
+        Heading("Cost");
+        Tip("Averaged over the last second. CPU time is what building the censor's drawing takes each frame, " +
+            "and it's the part measured here. The graphics card's share isn't measured; blur passes and " +
+            "pixelate quads are most of it. Smooth pixelation draws four quads per cell, and feathered blur " +
+            "two to four passes. The settings window's previews aren't counted.");
 
+        var s = cost.Last;
+        if (s.Frames == 0)
+        {
+            ImGui.TextDisabled(cfg.Enabled ? "Measuring..." : "Censoring is off.");
+        }
+        else if (ImGui.BeginTable("##cost", 3, ImGuiTableFlags.SizingFixedFit))
+        {
+            Row("CPU time per frame", $"{s.AvgMs:0.00} ms", $"worst {s.MaxMs:0.00} ms");
+            Row("Characters censored", $"{s.Characters:0.#}");
+            Row("Skipped, out of view", $"{s.OffScreen:0.#}");
+            Row("Regions painted", $"{s.Regions:0.#}");
+            Row("Pieces (blobs)", $"{s.Blobs:0.#}");
+            Row("Effect layers", $"{s.Layers:0.#}");
+            Row("Blur passes", $"{s.BlurPasses:0.#}");
+            Row("Pixelate quads", $"{s.PixelQuads:0}");
+            Row("Text draws", $"{s.TextDraws:0}");
+            Row("Covers past the region cap", $"{s.CapCovers:0.#}");
+
+            // Where the CPU time goes, slowest first; stages under 0.01 ms are left out.
+            if (s.StageMs is { } stageMs)
+            {
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.Spacing();
+                ImGui.TextDisabled("Where the CPU time goes");
+
+                var order = new int[stageMs.Length];
+                for (var i = 0; i < order.Length; i++) order[i] = i;
+                Array.Sort(order, (x, y) => stageMs[y].CompareTo(stageMs[x]));
+
+                foreach (var i in order)
+                {
+                    if (stageMs[i] < 0.01) continue;
+                    Row(FrameCost.StageNames[i], $"{stageMs[i]:0.00} ms", s.AvgMs > 0 ? $"{stageMs[i] / s.AvgMs:P0}" : "");
+                }
+            }
+
+            ImGui.EndTable();
+        }
+
+        if (s.Frames > 0 && s.BudgetHitShare > 0)
+            Warning($"The \"Max regions per frame\" cap ({cfg.MaxRegionsPerFrame}) was reached in " +
+                    $"{s.BudgetHitShare:P0} of frames. " +
+                    (cfg.CoverPastCap
+                        ? "Characters past it got a full-body blur instead of their regions. "
+                        : "Regions past it weren't drawn at all. ") +
+                    "Raise it in the Scope tab (with Advanced settings on), or lower Max distance.");
+
+        Heading("Renderer");
         var onGpu = GpuShapes.Enabled;
         if (ImGui.Checkbox("Draw pixelate, feathered boxes and noise on the GPU", ref onGpu)) GpuShapes.Enabled = onGpu;
         Tip("Pixel shaders draw these as one quad a blob. Off, the CPU draws them as before; for " +
-             "comparing the two. Not saved: it's on again next time the plugin loads.");
+            "comparing the two. Not saved: it's on again next time the plugin loads.");
         ImGui.TextDisabled($"GPU shapes: {painter.GpuStatus}.");
         if (painter.HasUnder) ImGui.TextDisabled($"Under the UI: {painter.Under.Status}.");
         ImGui.TextDisabled($"Camera: {Projection.Source}.");
@@ -449,58 +501,13 @@ internal sealed partial class ConfigWindow
             ImGui.TextDisabled(Tracy.Connected
                                    ? "Tracy: profiler connected."
                                    : "Tracy: running; connect the profiler to 127.0.0.1.");
+    }
 
-        var s = cost.Last;
-        if (s.Frames == 0)
-        {
-            ImGui.TextDisabled(cfg.Enabled ? "Measuring..." : "Censoring is off.");
-            return;
-        }
-
-        if (ImGui.BeginTable("##cost", 2, ImGuiTableFlags.SizingFixedFit))
-        {
-            Row("CPU time per frame", $"{s.AvgMs:0.00} ms  (worst {s.MaxMs:0.00} ms)");
-            Row("characters censored", $"{s.Characters:0.#}");
-            Row("skipped, out of view", $"{s.OffScreen:0.#}");
-            Row("regions painted", $"{s.Regions:0.#}");
-            Row("pieces (blobs)", $"{s.Blobs:0.#}");
-            Row("effect layers", $"{s.Layers:0.#}");
-            Row("blur passes", $"{s.BlurPasses:0.#}");
-            Row("pixelate quads", $"{s.PixelQuads:0}");
-            Row("text draws", $"{s.TextDraws:0}");
-            Row("covers past the region cap", $"{s.CapCovers:0.#}");
-            ImGui.EndTable();
-        }
-
-        // Where the CPU time goes, slowest first; stages under 0.01 ms are left out.
-        if (s.StageMs is { } stageMs && ImGui.BeginTable("##stages", 3, ImGuiTableFlags.SizingFixedFit))
-        {
-            var order = new int[stageMs.Length];
-            for (var i = 0; i < order.Length; i++) order[i] = i;
-            Array.Sort(order, (x, y) => stageMs[y].CompareTo(stageMs[x]));
-
-            foreach (var i in order)
-            {
-                if (stageMs[i] < 0.01) continue;
-                ImGui.TableNextRow();
-                ImGui.TableNextColumn();
-                ImGui.TextUnformatted(FrameCost.StageNames[i]);
-                ImGui.TableNextColumn();
-                ImGui.TextUnformatted($"{stageMs[i]:0.00} ms");
-                ImGui.TableNextColumn();
-                ImGui.TextDisabled(s.AvgMs > 0 ? $"{stageMs[i] / s.AvgMs:P0}" : "");
-            }
-
-            ImGui.EndTable();
-        }
-
-        if (s.BudgetHitShare > 0)
-            ImGui.TextColored(new Vector4(1f, 0.6f, 0.3f, 1f),
-                              $"The \"Max regions per frame\" cap ({cfg.MaxRegionsPerFrame}) was reached in " +
-                              $"{s.BudgetHitShare:P0} of frames. " +
-                              (cfg.CoverPastCap
-                                  ? "Characters past it got a full-body blur instead of their regions. "
-                                  : "Regions past it weren't drawn at all. ") +
-                              "Raise it in the Scope tab (with Advanced settings on), or lower Max distance.");
+    /// A row of a three-column readout: the name, its value, and a quieter note.
+    private static void Row(string label, string value, string note)
+    {
+        Row(label, value);
+        ImGui.TableNextColumn();
+        if (note.Length > 0) ImGui.TextDisabled(note);
     }
 }

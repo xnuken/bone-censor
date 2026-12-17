@@ -52,7 +52,7 @@ internal sealed partial class ConfigWindow
         if (Advanced)
         {
             if (ImGui.SliderInt("Max regions per frame", ref own.MaxRegionsPerFrame, 4, 256)) Changed();
-            Tip("Hard cap on the pieces drawn per frame, so crowds can't stall the game. Lab > Debug " +
+            Tip("Hard cap on the pieces drawn per frame, so crowds can't stall the game. The Debug tab " +
                  "shows how often it's reached.");
 
             if (ImGui.Checkbox("Cover characters past the cap", ref own.CoverPastCap)) Changed();
@@ -76,6 +76,12 @@ internal sealed partial class ConfigWindow
         Tip("Nothing is censored while you're in group pose (/gpose).");
         EndLock(locked);
 
+    }
+
+    /// Settings > Drawing: where the censor goes among the game's own
+    /// layers, and the server info bar entry.
+    private void DrawDrawingSettings()
+    {
         Heading("Drawing");
 
         if (ImGui.Checkbox("Draw under the game's UI", ref own.DrawUnderGameUi)) Changed();
@@ -97,8 +103,7 @@ internal sealed partial class ConfigWindow
         }
 
         if (own.DrawUnderGameUi && painter.HasUnder && !painter.Under.Available)
-            ImGui.TextColored(new System.Numerics.Vector4(1f, 0.6f, 0.4f, 1f),
-                              $"Staying an overlay: {painter.Under.Status}.");
+            Warning($"Staying an overlay: {painter.Under.Status}.");
 
         Heading("Server info bar");
 

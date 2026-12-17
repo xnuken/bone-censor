@@ -66,10 +66,11 @@ internal sealed partial class ConfigWindow
         "Scope" => ("Who gets", "censored", "Who is censored, where, and how far away; and the bodies that count."),
         "Regions" => ("Where it", "covers", "The regions drawn on each body, anchored to its bones or to spots on its mesh."),
         "Looks" => ("How it", "looks", "Styles: stacks of effects that any number of regions can share."),
-        "Accuracy" => ("How", "exact", "Mesh cover and occlusion: finding the real skin, and what's hidden from view."),
-        "Control" => ("Letting someone else", "decide", "Pair with a controller who can set who is censored, the regions and the looks."),
-        "Lab" => ("Tools for", "tinkering", "Profiles, your target's bones, and the debug and tuning settings."),
-        "Settings" => ("The plugin's", "settings", "How this window looks, and where the plugin keeps its settings."),
+        "Accuracy" => ("How", "exact", "Finding the real skin, skipping what's hidden from view, and fitting regions to each body."),
+        "Control" => ("Letting someone else", "decide", "Let someone set parts of your settings, or set parts of someone else's."),
+        "Profiles" => ("Saved", "setups", "Whole setups to switch between in one click: who is censored, the regions and the styles."),
+        "Settings" => ("The plugin's", "settings", "Where the censor is drawn, how this window looks, and where settings are kept."),
+        "Debug" => ("Under the", "hood", "What censoring costs, markers, logs, and your target's bones."),
         _ => (tab, "", ""),
     };
 
@@ -129,7 +130,9 @@ internal sealed partial class ConfigWindow
     /// choosing from one counted as a click outside the popup and closed it.)
     private void DrawSettings()
     {
-        Heading("Look");
+        DrawDrawingSettings();
+
+        Heading("This window");
         DrawLookSettings();
 
         Heading("Where it's kept");
