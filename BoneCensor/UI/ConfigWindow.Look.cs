@@ -35,7 +35,11 @@ internal sealed partial class ConfigWindow
 
     public override void PostDraw() => ThemeStyle.Pop();
 
-    public override void OnOpen() => Reveal.Restart();
+    public override void OnOpen()
+    {
+        Reveal.Restart();
+        controlTabPicked = false;
+    }
 
     private static uint U(Vector4 c) => ImGui.GetColorU32(c);
 

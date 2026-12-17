@@ -110,8 +110,8 @@ internal static class ControlCodes
         if (!live && !text.StartsWith(KeyPrefix, StringComparison.Ordinal))
         {
             error = text.StartsWith(Prefix, StringComparison.Ordinal)
-                ? "that's a control code - pair with their key first, then paste codes below"
-                : "that isn't a controller key (it should start with " + LiveKeyPrefix + ")";
+                ? "that's a control code, not a pairing key - pair with their pairing key first, then apply codes"
+                : "that isn't a pairing key (it should start with " + LiveKeyPrefix + ")";
             return false;
         }
 

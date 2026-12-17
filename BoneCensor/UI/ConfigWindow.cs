@@ -379,12 +379,6 @@ internal sealed partial class ConfigWindow : Window
         _ => "no genitals",
     };
 
-    private static void Help(string text)
-    {
-        ImGui.TextDisabled("(?)");
-        Tip(text);
-    }
-
     // The item the pointer has rested on, and since when, for Tip's delay.
     private static Vector2 tipItem;
     private static double tipSince;
