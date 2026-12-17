@@ -7,7 +7,7 @@ using Dalamud.Bindings.ImGui;
 
 namespace BoneCensor;
 
-/// Accuracy (mesh cover, occlusion) and Lab (profiles, bones, debug) tabs.
+/// Accuracy (mesh cover, occlusion, auto-fit) and Debug (cost, markers, log, bones) tabs.
 internal sealed partial class ConfigWindow
 {
     // ================= coverage =================

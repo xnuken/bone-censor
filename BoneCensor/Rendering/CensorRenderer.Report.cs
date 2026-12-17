@@ -8,7 +8,7 @@ namespace BoneCensor;
 
 /// Why your target is or isn't censored, rule by rule: the same checks as
 /// Draw, in its order, written out. Logged whenever the target changes and
-/// shown in Lab > Accuracy, since the checks themselves say nothing.
+/// shown in Accuracy > Mesh cover, since the checks themselves say nothing.
 internal sealed partial class CensorRenderer
 {
     private ulong reportedTarget = ulong.MaxValue;

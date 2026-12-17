@@ -165,7 +165,7 @@ internal sealed unsafe class UnderUi : IDisposable
     private static delegate* unmanaged<ImDrawList*, void> destroyList;
     private static delegate* unmanaged<ImDrawList*, void> resetList;
 
-    /// Why the last frame wasn't drawn under the UI, or empty, for Lab > Debug.
+    /// Why the last frame wasn't drawn under the UI, or empty, for the Debug tab.
     public string Problem { get; private set; } = string.Empty;
 
     public UnderUi(GpuShapes shapes)

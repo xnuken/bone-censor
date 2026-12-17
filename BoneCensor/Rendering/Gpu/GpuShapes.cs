@@ -76,13 +76,13 @@ internal sealed unsafe class GpuShapes : IDisposable
     private ID3D11SamplerState* point;
     private bool ready, failed;
 
-    /// Lab > Debug can turn the GPU path off, to compare it with the CPU's.
+    /// The Debug tab can turn the GPU path off, to compare it with the CPU's.
     public static bool Enabled = true;
 
     /// Made, and not given up on: Queue will draw.
     public bool Usable => ready && !failed && Enabled;
 
-    /// For Lab > Debug: what the GPU path is doing.
+    /// For the Debug tab: what the GPU path is doing.
     public string Status => failed ? "failed, see the log" : !ready ? "not made yet" : Enabled ? "on" : "off";
 
     /// The callback Queue puts in a draw list, so UnderUi can find its blobs.

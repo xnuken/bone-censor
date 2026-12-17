@@ -86,7 +86,7 @@ internal sealed partial class EffectPainter : IDisposable
     private readonly GpuShapes gpu = new();
     private UnderUi? under;
 
-    /// What the GPU path is doing, for Lab > Debug.
+    /// What the GPU path is doing, for the Debug tab.
     public string GpuStatus => gpu.Status;
 
     /// Drawing under the game's UI; see UnderUi. Made on first use, since

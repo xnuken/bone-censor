@@ -43,7 +43,7 @@ internal sealed partial class EffectPainter
             }
         }
 
-        // No GPU path (it failed, or Lab turned it off): the nearest look
+        // No GPU path (it failed, or the Debug tab turned it off): the nearest look
         // the CPU can draw.
         Pixelate(dl, b, t, e);
     }

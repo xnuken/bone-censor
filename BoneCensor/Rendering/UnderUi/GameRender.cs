@@ -117,7 +117,7 @@ internal sealed unsafe class GameRender : IDisposable
     /// every frame.
     public bool Ok { get; private set; }
 
-    /// What the hook is doing, for Lab > Debug.
+    /// What the hook is doing, for the Debug tab.
     public string Status { get; private set; }
 
     /// Set from the framework thread: record and push each frame.

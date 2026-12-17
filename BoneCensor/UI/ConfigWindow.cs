@@ -32,7 +32,7 @@ internal sealed partial class ConfigWindow : Window
     private string boneFilter = string.Empty;
 
     // The bone picker window, the bones it last read, and the bone chosen in
-    // Lab > Bones (ringed in the picker).
+    // the Debug tab's bone list (ringed in the picker).
     private readonly SkeletonView skeletonView = new();
     private readonly BonePickerWindow picker;
     private string labBone = string.Empty;

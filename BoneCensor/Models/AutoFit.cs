@@ -62,7 +62,7 @@ internal sealed class AutoFit
 
     public AutoFit(Configuration cfg) => this.cfg = cfg;
 
-    /// Fits that have finished and worked, for Lab > Debug.
+    /// Fits that have finished and worked, for Accuracy > Auto-fit.
     public int Fitted
     {
         get

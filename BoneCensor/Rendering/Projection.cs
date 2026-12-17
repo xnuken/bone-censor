@@ -29,7 +29,7 @@ internal static unsafe class Projection
     // The frustum's left, right, bottom and top planes, normalised, facing in.
     private static readonly Vector4[] sides = new Vector4[4];
 
-    /// Which camera the frame used, for Lab > Debug.
+    /// Which camera the frame used, for the Debug tab.
     public static string Source { get; private set; } = "none";
 
     /// Once per frame, before anything projects. Takes the game camera's
