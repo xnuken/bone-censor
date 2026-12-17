@@ -1,0 +1,53 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Build (Debug)",
+      "detail": "dotnet build -c Debug: BoneCensor/bin/x64/Debug/BoneCensor.dll",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["build", "BoneCensor.slnx", "-c", "Debug", "/property:GenerateFullPaths=true", "/consoleloggerparameters:NoSummary"],
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": "$msCompile",
+      "presentation": { "reveal": "silent", "clear": true }
+    },
+    {
+      "label": "Build (Debug, optimised for profiling)",
+      "detail": "Debug with the JIT optimiser on: Tracy still included, same BoneCensor/bin/x64/Debug output; timings match what players get",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["build", "BoneCensor.slnx", "-c", "Debug", "-p:Optimize=true", "/property:GenerateFullPaths=true", "/consoleloggerparameters:NoSummary"],
+      "group": "build",
+      "problemMatcher": "$msCompile",
+      "presentation": { "reveal": "silent", "clear": true }
+    },
+    {
+      "label": "Build (Release)",
+      "detail": "dotnet build -c Release: BoneCensor/bin/x64/Release/BoneCensor.dll and latest.zip",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["build", "BoneCensor.slnx", "-c", "Release", "/property:GenerateFullPaths=true", "/consoleloggerparameters:NoSummary"],
+      "group": "build",
+      "problemMatcher": "$msCompile",
+      "presentation": { "reveal": "silent", "clear": true }
+    },
+    {
+      "label": "Test",
+      "detail": "dotnet test (needs Dalamud installed, as for building)",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["test", "BoneCensor.slnx", "/property:GenerateFullPaths=true", "/consoleloggerparameters:NoSummary"],
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": "$msCompile",
+      "presentation": { "reveal": "always", "clear": true }
+    },
+    {
+      "label": "Clean",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["clean", "BoneCensor.slnx"],
+      "problemMatcher": "$msCompile",
+      "presentation": { "reveal": "silent", "clear": true }
+    }
+  ]
+}

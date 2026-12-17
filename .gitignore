@@ -4,8 +4,6 @@ bin/
 *.user
 # Rider per-user state
 .idea/**/workspace.xml
-# Sample .pstp sticker packs, kept out of the repo
-purify-examples/
 # Relay: build output, the server's mailboxes
 relay/target/
 relay/data/
