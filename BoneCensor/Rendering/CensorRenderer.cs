@@ -39,6 +39,11 @@ internal sealed partial class CensorRenderer
     private readonly List<ScreenTris> nearSets = new(16);
     private readonly ArmMask armMask = new();
 
+    // Painted regions sharing one arm mask: each one's group (union-find),
+    // and what's painted back, cut to the group's regions.
+    private int[] armGroup = Array.Empty<int>();
+    private readonly List<Blob> restore = new(64);
+
     /// How close (metres) someone who isn't censored has to be to someone
     /// who is for their arms to be shown over that person's regions.
     private const float ArmOwnerReach = 3f;
@@ -419,43 +424,122 @@ internal sealed partial class CensorRenderer
     /// isn't known yet, or a whole-body box was drawn, nothing shows. A
     /// region on an arm doesn't show its own character's arms: that arm is
     /// what's censored there.
+    ///
+    /// Regions that overlap (both sides of a chest, two people close
+    /// together) share one mask over the box around them all, so the arms
+    /// and what's near are drawn into a grid once, not once per region.
+    /// What's near any of them counts all over that box, which can only
+    /// show less, and what's painted back is cut to the regions themselves.
     private void ShowArms(ImDrawListPtr dl, bool useMesh)
     {
         if (painted.Count == 0 || !useMesh) return;
 
         AddNearbyArmOwners();
+        GroupPainted();
 
-        foreach (var p in painted)
+        for (var g = 0; g < painted.Count; g++)
         {
-            if (Overlaps(p.Lo, p.Hi, boxes)) continue;
+            if (armGroup[g] != g) continue;
+
+            var p = painted[g];
+            Vector2 lo = p.Lo, hi = p.Hi;
+            var members = 0;
+            for (var i = g; i < painted.Count; i++)
+            {
+                if (armGroup[i] != g) continue;
+                lo = Vector2.Min(lo, painted[i].Lo);
+                hi = Vector2.Max(hi, painted[i].Hi);
+                members++;
+            }
 
             armSets.Clear();
             var onArm = MeshCover.IsArmBone(p.Rule.BoneA);
             foreach (var o in armOwners)
             {
                 if (onArm && o.Id == p.Owner) continue;
-                if (!meshCover.ArmsCanReach(o.Actor, o.Bones, p.Lo, p.Hi)) continue;
+                if (!meshCover.ArmsCanReach(o.Actor, o.Bones, lo, hi)) continue;
                 if (meshCover.ArmsOnScreen(o.Actor, o.Bones) is { Count: > 0 } arms) armSets.Add(arms);
             }
 
             if (armSets.Count == 0) continue;
-            if (!armMask.FindArms(p.Lo, p.Hi, armSets, Projection.ViewMin, Projection.ViewMax)) continue;
+            var cells = ArmMask.MaxCells * Math.Min(members, 4);
+            if (!armMask.FindArms(lo, hi, armSets, Projection.ViewMin, Projection.ViewMax, cells)) continue;
 
             nearSets.Clear();
             var known = true;
             foreach (var q in painted)
             {
-                if (q.Hi.X < p.Lo.X || q.Lo.X > p.Hi.X || q.Hi.Y < p.Lo.Y || q.Lo.Y > p.Hi.Y) continue;
+                if (q.Hi.X < lo.X || q.Lo.X > hi.X || q.Hi.Y < lo.Y || q.Lo.Y > hi.Y) continue;
                 if (meshCover.NearOnScreen(q.Cover, q.Bones) is not { } near) { known = false; break; }
                 nearSets.Add(near);
             }
 
-            if (!known || !armMask.Finish(nearSets) || !painter.Restore(dl, armMask.Rects)) continue;
+            if (!known || !armMask.Finish(nearSets)) continue;
+
+            restore.Clear();
+            for (var i = g; i < painted.Count; i++)
+            {
+                if (armGroup[i] != g) continue;
+                foreach (var r in armMask.Rects)
+                {
+                    var rMin = Vector2.Max(r.Min, painted[i].Lo);
+                    var rMax = Vector2.Min(r.Max, painted[i].Hi);
+                    if (rMax.X > rMin.X && rMax.Y > rMin.Y) restore.Add(r with { Min = rMin, Max = rMax });
+                }
+            }
+
+            if (restore.Count == 0 || !painter.Restore(dl, restore)) continue;
 
             if (cfg.DebugMarkers)
-                foreach (var r in armMask.Rects) dl.AddRect(r.Min, r.Max, 0x80FFFF00u);   // arm shown, cyan
+                foreach (var r in restore) dl.AddRect(r.Min, r.Max, 0x80FFFF00u);   // arm shown, cyan
         }
     }
+
+    /// Puts painted regions that overlap in one group, each group named by
+    /// its first region, in armGroup. Regions under a whole-body box get
+    /// none (-1). Only regions whose arms aren't left out by the same
+    /// person (see ShowArms) are grouped.
+    private void GroupPainted()
+    {
+        var n = painted.Count;
+        if (armGroup.Length < n) armGroup = new int[Math.Max(n, 64)];
+
+        for (var i = 0; i < n; i++)
+            armGroup[i] = Overlaps(painted[i].Lo, painted[i].Hi, boxes) ? -1 : i;
+
+        for (var i = 0; i < n; i++)
+        {
+            if (armGroup[i] < 0) continue;
+            var pi = painted[i];
+            var leaves = ArmLeftOut(pi);
+
+            for (var j = i + 1; j < n; j++)
+            {
+                if (armGroup[j] < 0) continue;
+                var pj = painted[j];
+                if (pj.Hi.X < pi.Lo.X || pj.Lo.X > pi.Hi.X || pj.Hi.Y < pi.Lo.Y || pj.Lo.Y > pi.Hi.Y) continue;
+                if (ArmLeftOut(pj) != leaves) continue;
+
+                var a = Root(i);
+                var b = Root(j);
+                if (a != b) armGroup[Math.Max(a, b)] = Math.Min(a, b);
+            }
+        }
+
+        // Every region straight to its group's first, which is its root.
+        for (var i = 0; i < n; i++)
+            if (armGroup[i] >= 0) armGroup[i] = Root(i);
+    }
+
+    private int Root(int i)
+    {
+        while (armGroup[i] != i) i = armGroup[i] = armGroup[armGroup[i]];
+        return i;
+    }
+
+    /// Whose arms a region doesn't show: its own character's, when it's on
+    /// an arm; null for no one.
+    private static ulong? ArmLeftOut(in Painted p) => MeshCover.IsArmBone(p.Rule.BoneA) ? p.Owner : null;
 
     /// Adds everyone within ArmOwnerReach of a censored character who
     /// isn't censored themselves, so their arms can show too: you, with

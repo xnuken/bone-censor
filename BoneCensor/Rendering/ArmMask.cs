@@ -70,7 +70,7 @@ internal sealed class ScreenTris : IEnumerable<ScreenTri>
 /// Finish. Pure maths, so it can be tested.
 internal sealed class ArmMask
 {
-    /// Cells per area, beyond which cells grow instead.
+    /// Cells per area by default, beyond which cells grow instead.
     public const int MaxCells = 16384;
 
     /// Smallest cell, in pixels.
@@ -80,6 +80,10 @@ internal sealed class ArmMask
     /// has to be to show, so an arm resting on the body still counts as
     /// touching it and stays censored there.
     public const float InFront = 0.01f;
+
+    /// Triangles over at most this many cell middles across and down are
+    /// drawn 16 or 8 at a time in RasterAll; bigger ones go to Raster.
+    private const int Small = 3;
 
     public Vector2 Origin;
     public float Cell;
@@ -108,9 +112,11 @@ internal sealed class ArmMask
     private readonly Dictionary<(int X0, int X1), int> row = new();
 
     /// Starts the mask over [lo, hi], clamped to the view, with the arms,
-    /// of one character or several. False when no arm lands there; then
-    /// there's nothing to paint back.
-    public bool FindArms(Vector2 lo, Vector2 hi, IReadOnlyList<ScreenTris> arms, Vector2 viewMin, Vector2 viewMax)
+    /// of one character or several, in at most `maxCells` cells (MaxCells
+    /// when 0). False when no arm lands there; then there's nothing to
+    /// paint back.
+    public bool FindArms(Vector2 lo, Vector2 hi, IReadOnlyList<ScreenTris> arms, Vector2 viewMin, Vector2 viewMax,
+                         int maxCells = 0)
     {
         Rects.Clear();
         W = H = 0;
@@ -123,7 +129,7 @@ internal sealed class ArmMask
         if (!(hi.X - lo.X >= 1f && hi.Y - lo.Y >= 1f) || count == 0) return false;     // also NaN
 
         var size = hi - lo;
-        Cell = MathF.Max(MinCell, MathF.Sqrt(size.X * size.Y / MaxCells));
+        Cell = MathF.Max(MinCell, MathF.Sqrt(size.X * size.Y / (maxCells > 0 ? maxCells : MaxCells)));
         W = Math.Max((int)MathF.Ceiling(size.X / Cell), 1);
         H = Math.Max((int)MathF.Ceiling(size.Y / Cell), 1);
         Origin = lo;
@@ -214,8 +220,9 @@ internal sealed class ArmMask
     /// Every triangle of `tris` through Raster. Most of a body is elsewhere
     /// on the screen, behind, or small enough to miss every cell middle, so
     /// 16 triangles at a time with AVX-512, or 8 with AVX2, are checked for
-    /// that first, and those over a single cell middle are drawn there and
-    /// then. Only bigger ones go to Raster one by one.
+    /// that first, and those over a few cell middles (Small) are drawn
+    /// there and then, one middle of each at a time. Only bigger ones go to
+    /// Raster one by one.
     private void RasterAll(ScreenTris tris, float[] depth, int cx0, int cy0, int cx1, int cy1, float far)
     {
         var inv = 1f / Cell;
@@ -254,45 +261,63 @@ internal sealed class ArmMask
                 var keep = Vector512.LessThanOrEqual(x0, x1) & Vector512.LessThanOrEqual(y0, y1) & ~behind;
                 if (keep == Vector512<float>.Zero) continue;
 
-                // Over a single cell middle, as most of a dense body is: the
-                // whole of Raster for all of them at once, then the hits.
-                var single = keep & Vector512.Equals(x0, x1) & Vector512.Equals(y0, y1);
-                if (single != Vector512<float>.Zero)
+                // Over at most Small x Small cell middles, as most of a dense
+                // body is: the whole of Raster for all of them at once, one
+                // cell middle of each at a time, then the hits.
+                var span = Vector512.Create(Small - 1f);
+                var small = keep & Vector512.LessThanOrEqual(x1 - x0, span) & Vector512.LessThanOrEqual(y1 - y0, span);
+                if (small != Vector512<float>.Zero)
                 {
-                    var px = (x0 + Vector512.Create(0.5f)) * Vector512.Create(Cell) + Vector512.Create(Origin.X);
-                    var py = (y0 + Vector512.Create(0.5f)) * Vector512.Create(Cell) + Vector512.Create(Origin.Y);
+                    var zero = Vector512<float>.Zero;
                     var area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
                     var ia = Vector512<float>.One / area;
-                    var wa = ((bx - px) * (cy - py) - (by - py) * (cx - px)) * ia;
-                    var wb = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) * ia;
-                    var wc = Vector512<float>.One - wa - wb;
-                    var zero = Vector512<float>.Zero;
-                    var hit = single &
-                              Vector512.GreaterThanOrEqual(wa, zero) & Vector512.GreaterThanOrEqual(wb, zero) &
-                              Vector512.GreaterThanOrEqual(wc, zero) &
-                              Vector512.GreaterThanOrEqual(Vector512.Abs(area), Vector512.Create(1e-6f)) &
-                              Vector512.GreaterThan(za, zero) & Vector512.GreaterThan(zb, zero) & Vector512.GreaterThan(zc, zero);
+                    small &= Vector512.GreaterThanOrEqual(Vector512.Abs(area), Vector512.Create(1e-6f)) &
+                             Vector512.GreaterThan(za, zero) & Vector512.GreaterThan(zb, zero) & Vector512.GreaterThan(zc, zero);
 
-                    var bits = Vector512.ExtractMostSignificantBits(hit);
-                    if (bits != 0)
+                    for (var dy = 0; dy < Small && small != zero; dy++)
                     {
-                        var z = Vector512<float>.One / (wa / za + wb / zb + wc / zc);
-                        x0.CopyTo(lanes);
-                        y0.CopyTo(lanes.Slice(Vector512<float>.Count));
-                        z.CopyTo(lanes.Slice(2 * Vector512<float>.Count));
+                        var gy = y0 + Vector512.Create((float)dy);
+                        var rowOk = small & Vector512.LessThanOrEqual(gy, y1);
+                        if (rowOk == zero) break;
+                        var py = (gy + Vector512.Create(0.5f)) * Vector512.Create(Cell) + Vector512.Create(Origin.Y);
 
-                        // One by one: two of them can be over the same cell.
-                        for (; bits != 0; bits &= bits - 1)
+                        for (var dx = 0; dx < Small; dx++)
                         {
-                            var l = BitOperations.TrailingZeroCount(bits);
-                            var k = (int)lanes[Vector512<float>.Count + l] * W + (int)lanes[l];
-                            var d = lanes[2 * Vector512<float>.Count + l];
-                            if (d < depth[k]) depth[k] = d;
+                            var gx = x0 + Vector512.Create((float)dx);
+                            var at = rowOk & Vector512.LessThanOrEqual(gx, x1);
+                            if (at == zero) break;
+
+                            var px = (gx + Vector512.Create(0.5f)) * Vector512.Create(Cell) + Vector512.Create(Origin.X);
+                            var wa = ((bx - px) * (cy - py) - (by - py) * (cx - px)) * ia;
+                            var wb = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) * ia;
+                            var wc = Vector512<float>.One - wa - wb;
+                            var hit = at & Vector512.GreaterThanOrEqual(wa, zero) & Vector512.GreaterThanOrEqual(wb, zero) &
+                                      Vector512.GreaterThanOrEqual(wc, zero);
+
+                            var bits = Vector512.ExtractMostSignificantBits(hit);
+                            if (bits == 0) continue;
+
+                            var z = Vector512<float>.One / (wa / za + wb / zb + wc / zc);
+                            gx.CopyTo(lanes);
+                            gy.CopyTo(lanes.Slice(Vector512<float>.Count));
+                            z.CopyTo(lanes.Slice(2 * Vector512<float>.Count));
+
+                            // One by one: two of them can be over the same cell.
+                            for (; bits != 0; bits &= bits - 1)
+                            {
+                                var l = BitOperations.TrailingZeroCount(bits);
+                                var k = (int)lanes[Vector512<float>.Count + l] * W + (int)lanes[l];
+                                var d = lanes[2 * Vector512<float>.Count + l];
+                                if (d < depth[k]) depth[k] = d;
+                            }
                         }
                     }
                 }
 
-                for (var bits = Vector512.ExtractMostSignificantBits(keep & ~single); bits != 0; bits &= bits - 1)
+                // Small ones with no area or a corner behind the camera are
+                // done with: Raster would skip them as well.
+                small = keep & Vector512.LessThanOrEqual(x1 - x0, span) & Vector512.LessThanOrEqual(y1 - y0, span);
+                for (var bits = Vector512.ExtractMostSignificantBits(keep & ~small); bits != 0; bits &= bits - 1)
                     Raster(tris, i + BitOperations.TrailingZeroCount(bits), depth, cx0, cy0, cx1, cy1, far);
             }
         }
@@ -330,45 +355,59 @@ internal sealed class ArmMask
                 var keep = Vector256.LessThanOrEqual(x0, x1) & Vector256.LessThanOrEqual(y0, y1) & ~behind;
                 if (keep == Vector256<float>.Zero) continue;
 
-                // Over a single cell middle, as most of a dense body is: the
-                // whole of Raster for all of them at once, then the hits.
-                var single = keep & Vector256.Equals(x0, x1) & Vector256.Equals(y0, y1);
-                if (single != Vector256<float>.Zero)
+                // Over at most Small x Small cell middles: as in the AVX-512 loop.
+                var span = Vector256.Create(Small - 1f);
+                var small = keep & Vector256.LessThanOrEqual(x1 - x0, span) & Vector256.LessThanOrEqual(y1 - y0, span);
+                if (small != Vector256<float>.Zero)
                 {
-                    var px = (x0 + Vector256.Create(0.5f)) * Vector256.Create(Cell) + Vector256.Create(Origin.X);
-                    var py = (y0 + Vector256.Create(0.5f)) * Vector256.Create(Cell) + Vector256.Create(Origin.Y);
+                    var zero = Vector256<float>.Zero;
                     var area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
                     var ia = Vector256<float>.One / area;
-                    var wa = ((bx - px) * (cy - py) - (by - py) * (cx - px)) * ia;
-                    var wb = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) * ia;
-                    var wc = Vector256<float>.One - wa - wb;
-                    var zero = Vector256<float>.Zero;
-                    var hit = single &
-                              Vector256.GreaterThanOrEqual(wa, zero) & Vector256.GreaterThanOrEqual(wb, zero) &
-                              Vector256.GreaterThanOrEqual(wc, zero) &
-                              Vector256.GreaterThanOrEqual(Vector256.Abs(area), Vector256.Create(1e-6f)) &
-                              Vector256.GreaterThan(za, zero) & Vector256.GreaterThan(zb, zero) & Vector256.GreaterThan(zc, zero);
+                    small &= Vector256.GreaterThanOrEqual(Vector256.Abs(area), Vector256.Create(1e-6f)) &
+                             Vector256.GreaterThan(za, zero) & Vector256.GreaterThan(zb, zero) & Vector256.GreaterThan(zc, zero);
 
-                    var bits = Vector256.ExtractMostSignificantBits(hit);
-                    if (bits != 0)
+                    for (var dy = 0; dy < Small && small != zero; dy++)
                     {
-                        var z = Vector256<float>.One / (wa / za + wb / zb + wc / zc);
-                        x0.CopyTo(lanes);
-                        y0.CopyTo(lanes.Slice(Vector256<float>.Count));
-                        z.CopyTo(lanes.Slice(2 * Vector256<float>.Count));
+                        var gy = y0 + Vector256.Create((float)dy);
+                        var rowOk = small & Vector256.LessThanOrEqual(gy, y1);
+                        if (rowOk == zero) break;
+                        var py = (gy + Vector256.Create(0.5f)) * Vector256.Create(Cell) + Vector256.Create(Origin.Y);
 
-                        // One by one: two of them can be over the same cell.
-                        for (; bits != 0; bits &= bits - 1)
+                        for (var dx = 0; dx < Small; dx++)
                         {
-                            var l = BitOperations.TrailingZeroCount(bits);
-                            var k = (int)lanes[Vector256<float>.Count + l] * W + (int)lanes[l];
-                            var d = lanes[2 * Vector256<float>.Count + l];
-                            if (d < depth[k]) depth[k] = d;
+                            var gx = x0 + Vector256.Create((float)dx);
+                            var at = rowOk & Vector256.LessThanOrEqual(gx, x1);
+                            if (at == zero) break;
+
+                            var px = (gx + Vector256.Create(0.5f)) * Vector256.Create(Cell) + Vector256.Create(Origin.X);
+                            var wa = ((bx - px) * (cy - py) - (by - py) * (cx - px)) * ia;
+                            var wb = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) * ia;
+                            var wc = Vector256<float>.One - wa - wb;
+                            var hit = at & Vector256.GreaterThanOrEqual(wa, zero) & Vector256.GreaterThanOrEqual(wb, zero) &
+                                      Vector256.GreaterThanOrEqual(wc, zero);
+
+                            var bits = Vector256.ExtractMostSignificantBits(hit);
+                            if (bits == 0) continue;
+
+                            var z = Vector256<float>.One / (wa / za + wb / zb + wc / zc);
+                            gx.CopyTo(lanes);
+                            gy.CopyTo(lanes.Slice(Vector256<float>.Count));
+                            z.CopyTo(lanes.Slice(2 * Vector256<float>.Count));
+
+                            // One by one: two of them can be over the same cell.
+                            for (; bits != 0; bits &= bits - 1)
+                            {
+                                var l = BitOperations.TrailingZeroCount(bits);
+                                var k = (int)lanes[Vector256<float>.Count + l] * W + (int)lanes[l];
+                                var d = lanes[2 * Vector256<float>.Count + l];
+                                if (d < depth[k]) depth[k] = d;
+                            }
                         }
                     }
                 }
 
-                for (var bits = Vector256.ExtractMostSignificantBits(keep & ~single); bits != 0; bits &= bits - 1)
+                small = keep & Vector256.LessThanOrEqual(x1 - x0, span) & Vector256.LessThanOrEqual(y1 - y0, span);
+                for (var bits = Vector256.ExtractMostSignificantBits(keep & ~small); bits != 0; bits &= bits - 1)
                     Raster(tris, i + BitOperations.TrailingZeroCount(bits), depth, cx0, cy0, cx1, cy1, far);
             }
         }
