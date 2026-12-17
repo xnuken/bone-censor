@@ -164,6 +164,25 @@ public class Configuration : IPluginConfiguration
     /// stays censored.
     public bool MeshCoverShowArms = false;
 
+    /// Under the UI, arms are found on the GPU against the game's own depth.
+    /// This finds them on the CPU instead, as on the overlay: against the
+    /// posed models near each region.
+    public bool ArmsOnCpu = false;
+
+    /// On the GPU: how far (metres) the posed arm may be from the depth the
+    /// game drew there and still count as what's on screen.
+    public float ArmDepthMatch = 0.03f;
+
+    /// On the GPU: how wide (px) the arm's edge stays censored.
+    public float ArmEdge = 3f;
+
+    /// On the GPU: compare with the game's ViewPosition target, not its
+    /// depth buffer (for testing which one is right where we draw).
+    public bool ArmsReadViewPosition = false;
+
+    /// On the GPU: draw the arms over the frame, coloured by the depth test.
+    public bool ArmsDebugView = false;
+
     /// Don't censor a region when only visible, opaque cloth is under it.
     /// Off by default: it trades certainty for fewer blurs.
     public bool SkipClothedRegions = false;

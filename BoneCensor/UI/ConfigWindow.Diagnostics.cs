@@ -37,6 +37,32 @@ internal sealed partial class ConfigWindow
              "could be in front of it. Copies the game frame every frame while an arm is shown, " +
              "like Pixelate.");
 
+        if (cfg.MeshCoverShowArms && Advanced)
+        {
+            if (ImGui.Checkbox("Find arms on the CPU", ref cfg.ArmsOnCpu)) Changed();
+            Tip("Drawing under the UI, arms are found on the GPU: kept wherever the game drew them at " +
+                "the arm's own depth. That's much quicker, and needs no models of what's near each " +
+                "region. On, they're found on the CPU against those models instead, as on the overlay.");
+
+            if (!cfg.ArmsOnCpu)
+            {
+                var cm = cfg.ArmDepthMatch * 100f;
+                if (Slider("Arm depth match (cm)", ref cm, 0.5f, 10f, Defaults.ArmDepthMatch * 100f, "%.1f"))
+                {
+                    cfg.ArmDepthMatch = cm / 100f;
+                    Changed();
+                }
+
+                Tip("How far the arm, as posed from its model, may be from what the game drew there and " +
+                    "still count as on screen. Too low and parts of the arm stay censored; too high and " +
+                    "skin just behind an arm resting on the body can show.");
+
+                if (Slider("Arm edge kept censored (px)", ref cfg.ArmEdge, 0f, 16f, Defaults.ArmEdge, "%.0f")) Changed();
+                Tip("How far in from the arm's edge the censor still covers, for where the posed arm is " +
+                    "a little off from the real one.");
+            }
+        }
+
         if (Advanced)
         {
             if (Slider("Skin search radius (x region radius)", ref cfg.MeshSelectScale, 0.8f, 3f, Defaults.MeshSelectScale)) Changed();
@@ -494,7 +520,23 @@ internal sealed partial class ConfigWindow
         Tip("Pixel shaders draw these as one quad a blob. Off, the CPU draws them as before; for " +
             "comparing the two. Not saved: it's on again next time the plugin loads.");
         ImGui.TextDisabled($"GPU shapes: {painter.GpuStatus}.");
-        if (painter.HasUnder) ImGui.TextDisabled($"Under the UI: {painter.Under.Status}.");
+        if (painter.HasUnder)
+        {
+            ImGui.TextDisabled($"Under the UI: {painter.Under.Status}.");
+            if (cfg.MeshCoverShowArms && !cfg.ArmsOnCpu)
+            {
+                ImGui.TextDisabled($"Arms in front: {painter.Under.ArmStatus}.");
+                ImGui.TextDisabled($"Arms recorded: {painter.Under.ArmRecorded}.");
+                if (ImGui.Checkbox("Arms: show the depth test", ref cfg.ArmsDebugView)) Changed();
+                Tip("Draws the arms over the frame, coloured by what the depth test finds: green where " +
+                    "the arm is what the game drew (it shows), blue where the game drew something farther " +
+                    "back, red where something is in front, yellow where no depth was read.");
+                if (ImGui.Checkbox("Arms: compare with the game's ViewPosition", ref cfg.ArmsReadViewPosition)) Changed();
+                Tip("Which of the game's textures the arms are compared with: its depth buffer (off), " +
+                    "or its view-space positions (on). For finding out which one is right where the " +
+                    "censor draws; if arms only show with one of them, that's the one.");
+            }
+        }
         ImGui.TextDisabled($"Camera: {Projection.Source}.");
 
         if (Tracy.Running)

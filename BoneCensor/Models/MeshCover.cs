@@ -308,7 +308,7 @@ internal sealed unsafe class MeshCover
         if (normalBind.LengthSquared() > 1e-8f) normalBind = Vector3.Normalize(normalBind);
 
         var tolerance = Math.Max(cfg.ClothedSkinTolerance, 0);
-        var withNear = cfg.MeshCoverShowArms;
+        var withNear = WantNear;
         var withSkin = WantSkin;
         var settings = HashCode.Combine((int)(cfg.MeshSelectScale * 100f), tolerance, withNear, withSkin);
         moveShare = MathF.Max((MathF.Max(cfg.MeshSelectScale, 0.5f) - 1f) * 0.9f, RebuildMoveMinShare);
@@ -680,6 +680,10 @@ internal sealed unsafe class MeshCover
     /// shaped to its skin, so covers are built with their skin triangles.
     public bool WantSkin;
 
+    /// Set by the renderer each frame: arms are found on the CPU, which
+    /// needs the triangles near each region (Near).
+    public bool WantNear;
+
     /// The skin under the region on screen, posed and projected once a
     /// frame. Null when there's none to show: the cover isn't built yet,
     /// or was built without skin.
@@ -867,7 +871,7 @@ internal sealed unsafe class MeshCover
     private static readonly nint NearZone = Tracy.Location("build: near triangles");
 
     /// `withNear`: also the triangles near the region, which only the arms
-    /// pass uses (MeshCoverShowArms). Without them the arms pass shows no
+    /// pass uses on the CPU (WantNear). Without them the arms pass shows no
     /// arm over this region, which is the safe way round.
     private static RegionCover Build(Loaded loaded, Dictionary<string, BoneXf> bind, Vector3 centre, Vector3 normal,
                                      float radius, float sel, int skinTolerance, bool withNear, bool withSkin)

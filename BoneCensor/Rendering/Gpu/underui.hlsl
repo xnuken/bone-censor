@@ -18,10 +18,15 @@ cbuffer Params : register(b0)
     float PxScale;       // display px per render target px
     float Masked;        // 1: fade by the silhouette mask's coverage (t1)
     float3 MaskPad;
+    float4 ArmDepth;     // arm mask: x, y: the depth buffer's d -> view depth y / (d - x);
+                         // z: how far (m) the arm may be from what the game drew; w: 1 = read ViewPosition
+    float2 DepthScale;   // arm mask: depth texture px per render target px
+    float2 ArmPad;
 };
 
 Texture2D Tex : register(t0);
 Texture2D Mask : register(t1);   // a silhouette's coverage, 0..1, the render target's size
+Texture2D Depth : register(t2);  // arm mask: the game's depth buffer (r), or its ViewPosition (z < 0 ahead)
 SamplerState Smp : register(s0);
 
 // How much of this pixel the current silhouette covers; 1 outside one.
@@ -50,10 +55,55 @@ float4 ps_imgui(VsOut i) : SV_Target
     return float4(c.rgb, c.a * MaskAt(i.pos));
 }
 
+// The same for the copy of the game's frame (the arm pass's paint-back):
+// the frame is opaque, whatever its alpha holds (the game's isn't 1).
+float4 ps_scene(VsOut i) : SV_Target
+{
+    float4 c = i.col * float4(Tex.Sample(Smp, i.uv).rgb, 1.0);
+    return float4(c.rgb, c.a * MaskAt(i.pos));
+}
+
 // A silhouette's triangles into its mask (4x MSAA, resolved to coverage).
 float4 ps_mask(VsOut i) : SV_Target
 {
     return 1.0;
+}
+
+// The posed arms into the arm mask, only where the game drew something at
+// the arm's own depth there: there, the arm is what's on screen. In front
+// of it is something else; far behind it, the posed arm is off from the
+// real one (or this is past its edge) and what shows is what's behind.
+// uv.x is 1 / the corner's view depth, which is linear across the screen.
+// The game's view depth (m) under this pixel; 0 where there's none (sky).
+float SceneDepth(float4 pos)
+{
+    float4 s = Depth.Load(int3(pos.xy * DepthScale, 0));
+    if (ArmDepth.w > 0.5)
+        return max(-s.z, 0.0);
+    float den = s.r - ArmDepth.x;
+    return abs(den) < 1e-12 ? 0.0 : max(ArmDepth.y / den, 0.0);
+}
+
+float4 ps_arm_mask(VsOut i) : SV_Target
+{
+    float arm = 1.0 / i.uv.x;
+    float scene = SceneDepth(i.pos);
+    if (!(scene > 0.0) || abs(scene - arm) > ArmDepth.z)
+        discard;
+    return 1.0;
+}
+
+// Debug: the arm triangles over the frame, coloured by what ps_arm_mask
+// finds. Green: kept. Blue: the game drew something farther back than the
+// arm. Red: something in front of it. Yellow: no depth read (0 or not finite).
+float4 ps_arm_debug(VsOut i) : SV_Target
+{
+    float arm = 1.0 / i.uv.x;
+    float scene = SceneDepth(i.pos);
+    float3 c = !(scene > 0.0) || !(scene < 1e6) ? float3(1, 1, 0)
+             : abs(scene - arm) <= ArmDepth.z ? float3(0, 1, 0)
+             : scene > arm ? float3(0.2, 0.4, 1) : float3(1, 0.1, 0.1);
+    return float4(c, 0.5);
 }
 
 // ---- blur -------------------------------------------------------------------
@@ -119,4 +169,18 @@ float4 ps_blur_v(QuadOut i) : SV_Target
     col = lerp(col, Tint.rgb, saturate(Tint.a));
     col += (Hash(i.pos.xy) - 0.5) * Grain * 0.25;
     return float4(col, edge);
+}
+
+// One axis of a minimum over Sigma texels either way: shrinks the arm mask,
+// so the posed arm's edge, which can be off from the real one, stays censored.
+float4 ps_erode(QuadOut i) : SV_Target
+{
+    int2 axis = int2(Direction.x > 0.0 ? 1 : 0, Direction.y > 0.0 ? 1 : 0);
+    int2 p = int2(i.pos.xy);
+    int reach = min((int)Sigma, 32);
+    float m = Tex.Load(int3(p, 0)).r;
+    [loop]
+    for (int k = 1; k <= reach; k++)
+        m = min(m, min(Tex.Load(int3(p + axis * k, 0)).r, Tex.Load(int3(p - axis * k, 0)).r));
+    return m;
 }

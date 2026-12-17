@@ -43,6 +43,7 @@ internal sealed partial class CensorRenderer
     // and what's painted back, cut to the group's regions.
     private int[] armGroup = Array.Empty<int>();
     private readonly List<Blob> restore = new(64);
+    private readonly List<ulong?> armKeys = new(4);
 
     /// How close (metres) someone who isn't censored has to be to someone
     /// who is for their arms to be shown over that person's regions.
@@ -136,9 +137,15 @@ internal sealed partial class CensorRenderer
         // A silhouette shaped to the skin needs the cover's skin triangles,
         // a whole-body one only the character's models.
         meshCover.WantSkin = anySkinSilhouette;
+
+        // Arms in front: under the UI, found on the GPU against the game's
+        // own depth, which needs only the arms; otherwise on the CPU, which
+        // needs what's near each region, from its cover.
+        var gpuArms = cfg.MeshCoverShowArms && !cfg.ArmsOnCpu && painter.HasUnder && painter.Under.Active;
+        meshCover.WantNear = cfg.MeshCoverShowArms && !gpuArms;
         var useCover = cfg.MeshCover != MeshCoverMode.Off || cfg.SkipClothedRegions || anySkinMin ||
-                       cfg.MeshCoverShowArms || anySkinSilhouette;
-        var useMesh = useCover || anyAnchors || anyBodySilhouette;
+                       meshCover.WantNear || anySkinSilhouette;
+        var useMesh = useCover || anyAnchors || anyBodySilhouette || cfg.MeshCoverShowArms;
 
         // Everyone to censor, nearest the camera first: if the cap runs out,
         // it runs out on the far ones, whose cover is small on screen.
@@ -400,7 +407,8 @@ internal sealed partial class CensorRenderer
         if (cfg.MeshCoverShowArms)
         {
             cost.Enter(FrameCost.Stage.Arms);
-            ShowArms(dl, useMesh);
+            if (gpuArms) ShowArmsGpu(dl);
+            else ShowArms(dl, useMesh);
             cost.Leave();
         }
     }
@@ -492,6 +500,63 @@ internal sealed partial class CensorRenderer
 
             if (cfg.DebugMarkers)
                 foreach (var r in restore) dl.AddRect(r.Min, r.Max, 0x80FFFF00u);   // arm shown, cyan
+        }
+    }
+
+    /// ShowArms under the UI: the arms of everyone who could be over a
+    /// region go into one mask, kept only where the game drew them (their
+    /// depth matches the game's), and the game frame is painted back
+    /// through it over each region. Whatever is in front of an arm, or
+    /// shows past its posed edge, isn't at its depth and stays censored, so
+    /// what's near each region isn't needed. Regions on an arm leave their
+    /// own character's arms out, so they get a mask of their own.
+    private void ShowArmsGpu(ImDrawListPtr dl)
+    {
+        if (painted.Count == 0) return;
+
+        AddNearbyArmOwners();
+        var under = painter.Under;
+        under.ArmsReadViewPosition = cfg.ArmsReadViewPosition;
+        under.ArmsDebug = cfg.ArmsDebugView;
+
+        // One pass per person whose arms are left out (null: no one).
+        armKeys.Clear();
+        foreach (var p in painted)
+            if (!Overlaps(p.Lo, p.Hi, boxes) && !armKeys.Contains(ArmLeftOut(p))) armKeys.Add(ArmLeftOut(p));
+
+        foreach (var key in armKeys)
+        {
+            restore.Clear();
+            var lo = new Vector2(float.MaxValue);
+            var hi = new Vector2(float.MinValue);
+            foreach (var p in painted)
+            {
+                if (ArmLeftOut(p) != key || Overlaps(p.Lo, p.Hi, boxes)) continue;
+                var pLo = Vector2.Max(p.Lo, Projection.ViewMin);
+                var pHi = Vector2.Min(p.Hi, Projection.ViewMax);
+                if (!(pHi.X > pLo.X && pHi.Y > pLo.Y)) continue;
+                restore.Add(new Blob(pLo, pHi, 0f));
+                lo = Vector2.Min(lo, pLo);
+                hi = Vector2.Max(hi, pHi);
+            }
+
+            if (restore.Count == 0) continue;
+
+            armSets.Clear();
+            foreach (var o in armOwners)
+            {
+                if (o.Id == key) continue;
+                var reaches = false;
+                foreach (var r in restore) reaches |= meshCover.ArmsCanReach(o.Actor, o.Bones, r.Min, r.Max);
+                if (!reaches) continue;
+                if (meshCover.ArmsOnScreen(o.Actor, o.Bones) is { Count: > 0 } arms) armSets.Add(arms);
+            }
+
+            if (armSets.Count == 0) continue;
+
+            under.BeginArmMask(dl, armSets, lo, hi, cfg.ArmDepthMatch, cfg.ArmEdge);
+            painter.Restore(dl, restore);
+            under.EndMask(dl);
         }
     }
 

@@ -1,9 +1,10 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Globalization;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Render;
@@ -64,14 +65,23 @@ internal sealed unsafe class UnderUi : IDisposable
         public Vector4 Tint;
     }
 
-    /// One silhouette mask: its runs of triangles, the box they cover
-    /// (display px, grown by the softness's reach) and its softness (px).
+    /// One mask: its runs of triangles, the box it matters in (display px)
+    /// and its softness (px). An arm mask (Arm) keeps only what the game
+    /// drew at the arm's depth, then shrinks by Erode px.
     private struct MaskInfo
     {
         public int RunStart, RunCount;
         public Vector2 Lo, Hi;
         public float Soft;
+        public bool Arm, Debug;
+        public float Erode;
+        public Vector4 Depth;
     }
+
+    /// A mask as recorded: corners maskPts[Start..] (and their view depths
+    /// in maskDepth, for an arm mask), Count triangles.
+    private readonly record struct PendingMask(int Start, int Count, float Soft, Vector2 Lo, Vector2 Hi, bool Arm,
+                                               float Erode, Vector4 Depth, bool Debug = false);
 
     private sealed class Frame
     {
@@ -87,7 +97,7 @@ internal sealed unsafe class UnderUi : IDisposable
         public MaskInfo[] Masks = new MaskInfo[16];
         public int VtxCount, IdxCount, CmdCount, ShapeCount, BlurCount, MaskRunCount, MaskCount;
         public Vector2 DisplayPos, DisplaySize;
-        public bool UsesScene;
+        public bool UsesScene, UsesDepth;
         public long Stamp, Seq;
         public readonly List<nint> Refs = new();
 
@@ -96,7 +106,7 @@ internal sealed unsafe class UnderUi : IDisposable
             foreach (var r in Refs) ((IUnknown*)r)->Release();
             Refs.Clear();
             VtxCount = IdxCount = CmdCount = ShapeCount = BlurCount = MaskRunCount = MaskCount = 0;
-            UsesScene = false;
+            UsesScene = UsesDepth = false;
         }
     }
 
@@ -110,6 +120,8 @@ internal sealed unsafe class UnderUi : IDisposable
         public Vector4 Tint;
         public float Sigma, Rounding, Grain, PxScale;
         public float Masked, MaskPad0, MaskPad1, MaskPad2;
+        public Vector4 ArmDepth;
+        public Vector2 DepthScale, ArmPad;
     }
 
     private readonly GpuShapes shapes;
@@ -120,8 +132,9 @@ internal sealed unsafe class UnderUi : IDisposable
     private long seq;
     private readonly HashSet<nint> refd = new();
     private readonly List<BlurCmd> blurs = new(64);
-    private readonly List<(int Start, int Count, float Soft, Vector2 Lo, Vector2 Hi)> masks = new(16);
+    private readonly List<PendingMask> masks = new(16);
     private readonly List<Vector2> maskPts = new(4096);
+    private readonly List<float> maskDepth = new(4096);
 
     private bool active, wanted;
 
@@ -146,7 +159,7 @@ internal sealed unsafe class UnderUi : IDisposable
     private Frame? drawing;
     private ID3D11Device* device;
     private ID3D11VertexShader* vsImgui, vsQuad;
-    private ID3D11PixelShader* psImgui, psBlurH, psBlurV, psMask;
+    private ID3D11PixelShader* psImgui, psScene, psBlurH, psBlurV, psMask, psArmMask, psArmDebug, psErode;
     private ID3D11InputLayout* layout;
     private ID3D11Buffer* constants, vb, ib;
     private int vbSize, ibSize;
@@ -167,6 +180,21 @@ internal sealed unsafe class UnderUi : IDisposable
 
     /// Why the last frame wasn't drawn under the UI, or empty, for the Debug tab.
     public string Problem { get; private set; } = string.Empty;
+
+    /// How the arm pass last read the game's depth, for the Debug tab.
+    public string ArmStatus { get; private set; } = "not used yet";
+
+    /// Which of the game's textures the arm pass compares depths with: its
+    /// depth buffer (RenderTargetManager+0x70), or its ViewPosition (+0x110).
+    public bool ArmsReadViewPosition;
+
+    /// Draw the arm triangles over the frame, coloured by the depth test.
+    public bool ArmsDebug;
+
+    /// The arm masks and triangles recorded last frame, and the depth line
+    /// they used, for the Debug tab. Main thread.
+    public string ArmRecorded { get; private set; } = "none yet";
+    private int armMasks, armTris;
 
     public UnderUi(GpuShapes shapes)
     {
@@ -240,6 +268,8 @@ internal sealed unsafe class UnderUi : IDisposable
         blurs.Clear();
         masks.Clear();
         maskPts.Clear();
+        maskDepth.Clear();
+        armMasks = armTris = 0;
     }
 
     /// After the painter: copies the list into a frame for the render thread.
@@ -320,12 +350,14 @@ internal sealed unsafe class UnderUi : IDisposable
                 {
                     var mk = masks[m];
                     var runStart = f.MaskRunCount;
-                    var runs = AddMask(f, mk.Start, mk.Count);
+                    var runs = AddMask(f, mk);
                     Fit(ref f.Masks, f.MaskCount + 1);
                     f.Masks[f.MaskCount] = new MaskInfo
                     {
                         RunStart = runStart, RunCount = (int)runs, Lo = mk.Lo, Hi = mk.Hi, Soft = mk.Soft,
+                        Arm = mk.Arm, Erode = mk.Erode, Depth = mk.Depth, Debug = mk.Debug,
                     };
+                    f.UsesDepth |= mk.Arm;
                     cmd.Kind = CmdKind.MaskBegin;
                     cmd.Data = f.MaskCount++;
                 }
@@ -395,14 +427,77 @@ internal sealed unsafe class UnderUi : IDisposable
             maskPts.Add(a);
             maskPts.Add(b);
             maskPts.Add(c);
+            maskDepth.Add(0f);              // in step with maskPts; unused here
+            maskDepth.Add(0f);
+            maskDepth.Add(0f);
             lo = Vector2.Min(lo, Vector2.Min(a, Vector2.Min(b, c)));
             hi = Vector2.Max(hi, Vector2.Max(a, Vector2.Max(b, c)));
         }
 
         var index = masks.Count;
-        masks.Add((start, tris.Count, soft, lo, hi));
+        masks.Add(new PendingMask(start, tris.Count, soft, lo, hi, false, 0f, default));
         var cb = (delegate* unmanaged<ImDrawList*, ImDrawCmd*, void>)&MaskMarker;
         ImGuiNative.AddCallback(dl, (delegate*<ImDrawList*, ImDrawCmd*, void>)cb, (void*)(nint)index);
+    }
+
+    /// From here to EndMask, what's drawn into `dl` only lands where one of
+    /// `arms` is what the game drew: where its depth matches the game's
+    /// within `match` metres. Then shrunk by `erode` px, so the posed arm's
+    /// edge stays censored. Only [lo, hi] (display px) is kept right; draw
+    /// nothing masked outside it. Leaves out triangles that can't reach it.
+    public void BeginArmMask(ImDrawListPtr dl, IReadOnlyList<ScreenTris> arms, Vector2 lo, Vector2 hi, float match,
+                             float erode)
+    {
+        var start = maskPts.Count;
+        var count = 0;
+        var reachLo = lo - new Vector2(erode + 1f);
+        var reachHi = hi + new Vector2(erode + 1f);
+        foreach (var t in arms)
+            for (var i = 0; i < t.Count; i++)
+            {
+                if (MathF.Max(t.Ax[i], MathF.Max(t.Bx[i], t.Cx[i])) < reachLo.X ||
+                    MathF.Min(t.Ax[i], MathF.Min(t.Bx[i], t.Cx[i])) > reachHi.X ||
+                    MathF.Max(t.Ay[i], MathF.Max(t.By[i], t.Cy[i])) < reachLo.Y ||
+                    MathF.Min(t.Ay[i], MathF.Min(t.By[i], t.Cy[i])) > reachHi.Y) continue;
+
+                maskPts.Add(new Vector2(t.Ax[i], t.Ay[i]));
+                maskPts.Add(new Vector2(t.Bx[i], t.By[i]));
+                maskPts.Add(new Vector2(t.Cx[i], t.Cy[i]));
+                maskDepth.Add(t.Za[i]);
+                maskDepth.Add(t.Zb[i]);
+                maskDepth.Add(t.Zc[i]);
+                count++;
+            }
+
+        DepthLine(Projection.ViewProj, out var a, out var b);
+        armMasks++;
+        armTris += count;
+        ArmRecorded = string.Create(CultureInfo.InvariantCulture,
+                                    $"{armMasks} mask(s), {armTris} arm triangles near regions; depth = {a:G4} + {b:G4} / view depth");
+        var index = masks.Count;
+        masks.Add(new PendingMask(start, count, 0f, lo, hi, true, MathF.Max(erode, 0f),
+                                  new Vector4(a, b, match, ArmsReadViewPosition ? 1f : 0f), ArmsDebug));
+        var cb = (delegate* unmanaged<ImDrawList*, ImDrawCmd*, void>)&MaskMarker;
+        ImGuiNative.AddCallback(dl, (delegate*<ImDrawList*, ImDrawCmd*, void>)cb, (void*)(nint)index);
+    }
+
+    /// The depth buffer's value d at view depth w, as d = a + b / w, from
+    /// this frame's camera: clip z and clip w are both straight lines in
+    /// the world, and for a perspective camera z's runs along w's. (The
+    /// game's is reversed and infinite, a = 0, b = the near plane;
+    /// Hearthlight's notes.)
+    internal static void DepthLine(in Matrix4x4 m, out float a, out float b)
+    {
+        var g = new Vector3(m.M14, m.M24, m.M34);
+        var len2 = g.LengthSquared();
+        if (len2 < 1e-12f)
+        {
+            a = b = 0f;
+            return;
+        }
+
+        a = Vector3.Dot(new Vector3(m.M13, m.M23, m.M33), g) / len2;
+        b = m.M43 - a * m.M44;
     }
 
     public void EndMask(ImDrawListPtr dl)
@@ -418,12 +513,14 @@ internal sealed unsafe class UnderUi : IDisposable
         return len > 1e-3f ? p + d * (grow / len) : p;
     }
 
-    /// Mask `count` triangles from maskPts[start..] (corners) appended to the
-    /// frame's geometry, in runs of at most 21,845 (65,535 corners). Returns
-    /// how many runs.
-    private uint AddMask(Frame f, int start, int count)
+    /// A mask's triangles (corners from maskPts) appended to the frame's
+    /// geometry, in runs of at most 21,845 (65,535 corners). An arm mask's
+    /// corners carry 1 / their view depth in uv.x. Returns how many runs.
+    private uint AddMask(Frame f, in PendingMask mk)
     {
         const int Run = 65535 / 3;
+        var start = mk.Start;
+        var count = mk.Count;
         var runs = 0u;
         for (var done = 0; done < count; done += Run)
         {
@@ -435,7 +532,9 @@ internal sealed unsafe class UnderUi : IDisposable
 
             for (var k = 0; k < 3 * n; k++)
             {
-                f.Vtx[f.VtxCount + k] = new ImDrawVert { Pos = maskPts[start + done * 3 + k], Col = 0xFFFFFFFF };
+                var at = start + done * 3 + k;
+                var uv = mk.Arm ? new Vector2(1f / maskDepth[at], 0f) : default;
+                f.Vtx[f.VtxCount + k] = new ImDrawVert { Pos = maskPts[at], Uv = uv, Col = 0xFFFFFFFF };
                 f.Idx[f.IdxCount + k] = (ushort)k;
             }
 
@@ -575,6 +674,9 @@ internal sealed unsafe class UnderUi : IDisposable
             return;
         }
 
+        depthSrv = null;
+        if (f.UsesDepth) depthSrv = ArmDepth(w, h, out depthScale);
+
         Upload(ctx, f);
         masking = false;
 
@@ -592,9 +694,12 @@ internal sealed unsafe class UnderUi : IDisposable
                 {
                     if (sc.left >= sc.right || sc.top >= sc.bottom) break;
                     ctx->RSSetScissorRects(1, &sc);
-                    var srv = c.Tex == SceneTexture ? scene.Srv : (ID3D11ShaderResourceView*)c.Tex;
+                    var fromScene = c.Tex == SceneTexture;
+                    var srv = fromScene ? scene.Srv : (ID3D11ShaderResourceView*)c.Tex;
                     ctx->PSSetShaderResources(0, 1, &srv);
+                    if (fromScene) ctx->PSSetShader(psScene, null, 0);
                     ctx->DrawIndexed(c.ElemCount, c.IdxOffset, (int)c.VtxOffset);
+                    if (fromScene) ctx->PSSetShader(psImgui, null, 0);
                     break;
                 }
 
@@ -625,6 +730,7 @@ internal sealed unsafe class UnderUi : IDisposable
                     // faded by it (SetImgui binds it while masking).
                     masking = false;
                     DrawMask(ctx, f, f.Masks[c.Data], viewport, p, scale);
+                    if (f.Masks[c.Data].Debug) DrawArmDebug(ctx, f, f.Masks[c.Data], rtv, viewport, p, w, h);
                     masking = true;
                     SetImgui(ctx, rtv, viewport, p);
                     break;
@@ -635,6 +741,46 @@ internal sealed unsafe class UnderUi : IDisposable
                     break;
             }
         }
+    }
+
+    // Render thread: the game's depth for this frame's arm masks, null when
+    // it can't be read (then they stay empty: no arm shows).
+    private ID3D11ShaderResourceView* depthSrv;
+    private Vector2 depthScale;
+    private nint checkedDepth;
+    private bool depthUsable;
+
+    /// The arm pass's depth texture: the game's depth buffer, which the
+    /// nameplates are drawn against right after us, or its ViewPosition.
+    private ID3D11ShaderResourceView* ArmDepth(uint w, uint h, out Vector2 scale)
+    {
+        scale = Vector2.One;
+        var viewPos = ArmsReadViewPosition;
+        var m = RenderTargetManager.Instance();
+        var t = m == null ? null : *(KernelTexture**)((byte*)m + (viewPos ? 0x110 : 0x70));
+        var name = viewPos ? "ViewPosition" : "depth buffer";
+        var srv = t == null ? null : (ID3D11ShaderResourceView*)t->D3D11ShaderResourceView;
+        if (srv == null)
+        {
+            ArmStatus = $"the game's {name} isn't there; no arm shows";
+            return null;
+        }
+
+        // Load() here reads a single-sampled texture only.
+        if (checkedDepth != (nint)srv)
+        {
+            D3D11_SHADER_RESOURCE_VIEW_DESC d;
+            srv->GetDesc(&d);
+            depthUsable = d.ViewDimension == D3D_SRV_DIMENSION.D3D_SRV_DIMENSION_TEXTURE2D;
+            checkedDepth = (nint)srv;
+            ArmStatus = depthUsable
+                ? $"reading the game's {name} ({t->ActualWidth}x{t->ActualHeight}, format {(int)d.Format})"
+                : $"the game's {name} is a {d.ViewDimension} view, not a plain texture; no arm shows";
+        }
+
+        if (!depthUsable) return null;
+        scale = new Vector2((float)t->ActualWidth / w, (float)t->ActualHeight / h);
+        return srv;
     }
 
     private static RECT Scissor(Vector4 clip, Vector2 displayPos, Vector2 scale, uint w, uint h)
@@ -821,9 +967,13 @@ internal sealed unsafe class UnderUi : IDisposable
             fixed (byte* c = quadCode) Check(device->CreateVertexShader(c, (nuint)quadCode.Length, null, &v));
             vsQuad = v;
             psImgui = Pixel(src, "ps_imgui");
+            psScene = Pixel(src, "ps_scene");
             psBlurH = Pixel(src, "ps_blur_h");
             psBlurV = Pixel(src, "ps_blur_v");
             psMask = Pixel(src, "ps_mask");
+            psArmMask = Pixel(src, "ps_arm_mask");
+            psArmDebug = Pixel(src, "ps_arm_debug");
+            psErode = Pixel(src, "ps_erode");
 
             var pos = Encoding.ASCII.GetBytes("POSITION\0");
             var uv = Encoding.ASCII.GetBytes("TEXCOORD\0");
@@ -920,23 +1070,37 @@ internal sealed unsafe class UnderUi : IDisposable
         var clear = stackalloc float[4];
         ctx->ClearRenderTargetView(target, clear);
         p.Masked = 0f;
+        p.ArmDepth = m.Depth;
+        p.DepthScale = depthScale;
         SetImgui(ctx, target, viewport, p);
         var factor = stackalloc float[4];
         ctx->OMSetBlendState(opaque, factor, 0xFFFFFFFF);
-        ctx->PSSetShader(psMask, null, 0);
+        ctx->PSSetShader(m.Arm ? psArmMask : psMask, null, 0);
         var all = new RECT(0, 0, (int)mask.Width, (int)mask.Height);
         ctx->RSSetScissorRects(1, &all);
-        for (var r = 0; r < m.RunCount; r++)
+
+        // An arm mask with no depth to compare against stays empty. The
+        // game's depth isn't bound as a target now (SetImgui unbound it).
+        if (!m.Arm || depthSrv != null)
         {
-            var run = f.MaskRuns[m.RunStart + r];
-            ctx->DrawIndexed(run.ElemCount, run.IdxOffset, (int)run.VtxOffset);
+            var d = m.Arm ? depthSrv : null;
+            ctx->PSSetShaderResources(2, 1, &d);
+            for (var r = 0; r < m.RunCount; r++)
+            {
+                var run = f.MaskRuns[m.RunStart + r];
+                ctx->DrawIndexed(run.ElemCount, run.IdxOffset, (int)run.VtxOffset);
+            }
+
+            ctx->PSSetShaderResources(2, 1, &nothing);
         }
 
         if (mask.Samples > 1)
             ctx->ResolveSubresource((ID3D11Resource*)mask.Tex, 0, (ID3D11Resource*)mask.MsTex, 0,
                                     DXGI_FORMAT.DXGI_FORMAT_R8_UNORM);
 
-        if (m.Soft > 0.05f)
+        if (m.Arm && m.Erode * scale.X >= 0.5f)
+            Erode(ctx, m, p, scale);
+        else if (m.Soft > 0.05f)
         {
             // The soft edge spans about two sigma either side of the hard one.
             var sigma = MathF.Min(m.Soft * 0.5f * scale.X, 32f);
@@ -986,6 +1150,78 @@ internal sealed unsafe class UnderUi : IDisposable
         }
 
         ctx->OMSetRenderTargets(0, null, null);
+    }
+
+    /// Debug: the arm mask's triangles over the frame, half see-through,
+    /// coloured by ps_arm_debug.
+    private void DrawArmDebug(ID3D11DeviceContext* ctx, Frame f, in MaskInfo m, ID3D11RenderTargetView* rtv,
+                              in D3D11_VIEWPORT viewport, Params p, uint w, uint h)
+    {
+        if (depthSrv == null) return;
+        p.Masked = 0f;
+        p.ArmDepth = m.Depth;
+        p.DepthScale = depthScale;
+        SetImgui(ctx, rtv, viewport, p);
+        ctx->PSSetShader(psArmDebug, null, 0);
+        var all = new RECT(0, 0, (int)w, (int)h);
+        ctx->RSSetScissorRects(1, &all);
+        var d = depthSrv;
+        ctx->PSSetShaderResources(2, 1, &d);
+        for (var r = 0; r < m.RunCount; r++)
+        {
+            var run = f.MaskRuns[m.RunStart + r];
+            ctx->DrawIndexed(run.ElemCount, run.IdxOffset, (int)run.VtxOffset);
+        }
+
+        var nothing = (ID3D11ShaderResourceView*)null;
+        ctx->PSSetShaderResources(2, 1, &nothing);
+    }
+
+    /// Shrinks the arm mask by m.Erode px over its box: a minimum across,
+    /// into the spare texture, then down, back into the mask; each far
+    /// enough out that the second pass reads only what the first wrote.
+    private void Erode(ID3D11DeviceContext* ctx, in MaskInfo m, Params p, Vector2 scale)
+    {
+        var nothing = (ID3D11ShaderResourceView*)null;
+        var reach = (int)MathF.Ceiling(MathF.Min(m.Erode * scale.X, 32f));
+        var lo = (m.Lo - p.DisplayPos) * scale;
+        var hi = (m.Hi - p.DisplayPos) * scale;
+        int Cx(float v) => (int)Math.Clamp(v, 0, mask.Width);
+        int Cy(float v) => (int)Math.Clamp(v, 0, mask.Height);
+
+        ctx->IASetInputLayout(null);
+        ctx->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY.D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        ctx->VSSetShader(vsQuad, null, 0);
+        ctx->PSSetShader(psErode, null, 0);
+        p.Sigma = reach;
+
+        var across = new RECT(Cx(MathF.Floor(lo.X)), Cy(MathF.Floor(lo.Y) - reach),
+                              Cx(MathF.Ceiling(hi.X)), Cy(MathF.Ceiling(hi.Y) + reach));
+        var spare = mask.SpareRtv;
+        ctx->OMSetRenderTargets(1, &spare, null);
+        ctx->RSSetScissorRects(1, &across);
+        p.RectMin = p.DisplayPos + new Vector2(across.left, across.top) / scale;
+        p.RectMax = p.DisplayPos + new Vector2(across.right, across.bottom) / scale;
+        p.Direction = new Vector2(1f, 0f);
+        SetConstants(ctx, p);
+        var srv = mask.Srv;
+        ctx->PSSetShaderResources(0, 1, &srv);
+        ctx->Draw(4, 0);
+
+        ctx->PSSetShaderResources(0, 1, &nothing);
+        var down = new RECT(Cx(MathF.Floor(lo.X)), Cy(MathF.Floor(lo.Y)),
+                            Cx(MathF.Ceiling(hi.X)), Cy(MathF.Ceiling(hi.Y)));
+        var back = mask.Rtv;
+        ctx->OMSetRenderTargets(1, &back, null);
+        ctx->RSSetScissorRects(1, &down);
+        p.RectMin = p.DisplayPos + new Vector2(down.left, down.top) / scale;
+        p.RectMax = p.DisplayPos + new Vector2(down.right, down.bottom) / scale;
+        p.Direction = new Vector2(0f, 1f);
+        SetConstants(ctx, p);
+        srv = mask.SpareSrv;
+        ctx->PSSetShaderResources(0, 1, &srv);
+        ctx->Draw(4, 0);
+        ctx->PSSetShaderResources(0, 1, &nothing);
     }
 
     /// The silhouette mask's textures, the size of the game's frame texture
@@ -1129,6 +1365,10 @@ internal sealed unsafe class UnderUi : IDisposable
         Release(ref psBlurH);
         Release(ref psBlurV);
         Release(ref psMask);
+        Release(ref psScene);
+        Release(ref psArmMask);
+        Release(ref psArmDebug);
+        Release(ref psErode);
         Release(ref layout);
         Release(ref constants);
         Release(ref vb);
