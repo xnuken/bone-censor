@@ -167,7 +167,7 @@ internal sealed partial class ConfigWindow
     {
         ImGui.PushID("style-default");
         ImGui.TextUnformatted("Default");
-        ImGui.TextDisabled("Used by regions with no style of their own, and when a style is deleted.");
+        Dim("Used by regions with no style of their own, and when a style is deleted.");
         CopyButton("Default", cfg.DefaultEffects);
         Heading("Layers");
         DrawEffectStack(cfg.DefaultEffects, RegionShape.Circle);
@@ -223,7 +223,7 @@ internal sealed partial class ConfigWindow
             packsListedAt = now;
         }
 
-        ImGui.TextDisabled("Packs imported with a sticker layer's \"Import .pstp...\" button.");
+        Dim("Packs imported with a sticker layer's \"Import .pstp...\" button.");
         if (ImGui.SmallButton("Open packs folder")) OpenFolder(root);
         Tip(root);
 
@@ -468,7 +468,7 @@ internal sealed partial class ConfigWindow
         }
         else
         {
-            ImGui.TextDisabled("Edit this style in the Looks tab. Preview with this region's shape:");
+            Dim("Edit this style in the Looks tab. Preview with this region's shape:");
             DrawPreview(cfg.EffectsFor(rule), rule.Shape);
         }
     }
@@ -563,7 +563,7 @@ internal sealed partial class ConfigWindow
         }
 
         if (stack.Count == 0 || !stack.Exists(e => e.Enabled))
-            ImGui.TextDisabled("No layers on: regions fall back to a plain blur, so nothing is left uncovered.");
+            Dim("No layers on: regions fall back to a plain blur, so nothing is left uncovered.");
     }
 
     private void DrawPreview(List<CensorEffect> stack, RegionShape shape)

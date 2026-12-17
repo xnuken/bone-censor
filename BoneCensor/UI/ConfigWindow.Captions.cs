@@ -25,7 +25,7 @@ internal sealed partial class ConfigWindow
             // Room to keep typing past an imported list, which can be long.
             if (ImGui.InputTextMultiline("##lines", ref e.Text, Math.Max(2048, e.Text.Length + 1024),
                                          new Vector2(-1f, 120f))) Changed();
-            ImGui.TextDisabled("One caption per line. Captions turned off stay off.");
+            Dim("One caption per line. Captions turned off stay off.");
         }
         else
         {
@@ -33,7 +33,7 @@ internal sealed partial class ConfigWindow
             DrawCaptionInput(e, lines, off);
         }
 
-        if (lines.Count > 0 && onCount == 0) ImGui.TextDisabled("All captions are off, so nothing is drawn.");
+        if (lines.Count > 0 && onCount == 0) Dim("All captions are off, so nothing is drawn.");
 
         if (ImGui.SmallButton("All on") && off.Count > 0)
         {
@@ -59,7 +59,7 @@ internal sealed partial class ConfigWindow
 
         if (captionEffect != e || captionNote.Length == 0) return;
 
-        ImGui.TextDisabled(captionNote);
+        Dim(captionNote);
         if (captionUndo is not { } undo) return;
 
         ImGui.SameLine();

@@ -97,6 +97,8 @@ public class ThemePaletteTests
         var c = JsonConvert.DeserializeObject<Configuration>("""{"Version": 3, "Enabled": true}""")!;
         Assert.Equal("redaction", c.Theme);
         Assert.Equal(TitleFont.Serif, c.TitleFont);
+        Assert.Equal(LabelFont.MartianMono, c.LabelFont);
+        Assert.Equal(TextFont.Dalamud, c.TextFont);
         Assert.Equal(RevealMode.Ascii, c.Reveal);
     }
 }

@@ -31,9 +31,41 @@ internal sealed partial class ConfigWindow
         return palette;
     }
 
-    public override void PreDraw() => ThemeStyle.Push(CurrentPalette());
+    // The text typeface picked, pushed around the whole window (and the picker's).
+    private IDisposable? textFont, pickerTextFont;
 
-    public override void PostDraw() => ThemeStyle.Pop();
+    public override void PreDraw()
+    {
+        ThemeStyle.Push(CurrentPalette());
+        textFont = PushTextFont();
+    }
+
+    public override void PostDraw()
+    {
+        textFont?.Dispose();
+        textFont = null;
+        ThemeStyle.Pop();
+    }
+
+    internal void PickerPreDraw()
+    {
+        ThemeStyle.Push(CurrentPalette());
+        pickerTextFont = PushTextFont();
+    }
+
+    internal void PickerPostDraw()
+    {
+        pickerTextFont?.Dispose();
+        pickerTextFont = null;
+        ThemeStyle.Pop();
+    }
+
+    private IDisposable? PushTextFont()
+    {
+        if (themeFonts == null) return null;
+        themeFonts.LabelChoice = own.LabelFont;
+        return ThemeFonts.Use(themeFonts.Body(own.TextFont));
+    }
 
     public override void OnOpen()
     {
@@ -150,9 +182,21 @@ internal sealed partial class ConfigWindow
         }
 
         var row = ImGui.GetCursorPosX();
-        if (Ui.Segmented("titles", ref own.TitleFont, (TitleFont.Serif, "Serif"), (TitleFont.Mono, "Mono"), (TitleFont.Terminal, "Terminal"))) Changed();
+        if (Ui.Segmented("titles", ref own.TitleFont, (TitleFont.Serif, "Fraunces"), (TitleFont.Mono, "Martian"),
+                         (TitleFont.Terminal, "VT323"), (TitleFont.Iosevka, "Iosevka"))) Changed();
         SideLabel("Titles", row);
-        Tip("The typeface of page titles.");
+        Tip("The typeface of page titles: a serif (Fraunces), a wide mono (Martian Mono), a terminal's " +
+            "(VT323), or a narrow mono (Iosevka).");
+        if (Ui.Segmented("labels", ref own.LabelFont, (LabelFont.MartianMono, "Martian"), (LabelFont.Iosevka, "Iosevka"))) Changed();
+        SideLabel("Labels", row);
+        Tip("The typeface of the small spaced capitals: section names, the tabs and the on/off pill.");
+        if (Ui.Segmented("text", ref own.TextFont, (TextFont.Dalamud, "Dalamud's"), (TextFont.Iosevka, "Iosevka"),
+                         (TextFont.IosevkaAile, "Iosevka Aile"))) Changed();
+        SideLabel("Text", row);
+        Tip("The typeface of everything else. Dalamud's is the one set in Dalamud's settings, at its size. " +
+            "Iosevka is a narrow mono, Iosevka Aile a sans of the same shapes; both come at Dalamud's size, " +
+            "and use Dalamud's font for any character they haven't got, so names and captions in any " +
+            "script still show.");
         if (Ui.Segmented("reveal", ref own.Reveal, (RevealMode.Ascii, "ASCII"), (RevealMode.Bar, "Bar"), (RevealMode.Off, "Off")))
         {
             Changed();
@@ -177,7 +221,7 @@ internal sealed partial class ConfigWindow
         ImGui.SameLine();
         if (ImGui.Button("Folder")) OpenThemesFolder();
         Tip("A theme file dropped in this folder shows in the list.");
-        if (themeNote.Length > 0) ImGui.TextDisabled(themeNote);
+        if (themeNote.Length > 0) Dim(themeNote);
     }
 
     /// Saves the theme on the clipboard as a file and uses it.

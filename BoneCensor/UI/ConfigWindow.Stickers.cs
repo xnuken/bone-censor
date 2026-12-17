@@ -98,7 +98,7 @@ internal sealed partial class ConfigWindow
         if (ImGui.SmallButton("All off"))
             foreach (var file in f.Files) SetOff(f, file, true);
         if (on == 0 && f.Files.Count > 0)
-            ImGui.TextDisabled("All images are off, so the fill colour shows instead.");
+            Dim("All images are off, so the fill colour shows instead.");
 
         DrawThumbnails(f);
         ImGui.TreePop();

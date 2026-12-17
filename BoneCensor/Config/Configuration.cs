@@ -97,8 +97,11 @@ public class Configuration : IPluginConfiguration
     public Vector3 CustomBackground = new(0.082f, 0.075f, 0.11f);
     public Vector3 CustomAccent = new(1f, 0.29f, 0.17f);
 
-    /// The typeface of the window's titles, and how a page's title appears.
+    /// The window's typefaces (titles, small capitals, other text), and how
+    /// a page's title appears.
     public TitleFont TitleFont = TitleFont.Serif;
+    public LabelFont LabelFont = LabelFont.MartianMono;
+    public TextFont TextFont = TextFont.Dalamud;
     public RevealMode Reveal = RevealMode.Ascii;
 
 

@@ -390,6 +390,15 @@ internal sealed partial class ConfigWindow : Window
 
     /// A line or two about the page or sub-page, in the page's quieter text
     /// colour, before its settings.
+    /// Greyed-out text, as TextDisabled, but wrapped at the window's edge:
+    /// for hints and notes, which can be wider than the window.
+    private static void Dim(string text)
+    {
+        ImGui.PushStyleColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]);
+        ImGui.TextWrapped(text);
+        ImGui.PopStyleColor();
+    }
+
     private static void PageNote(string text)
     {
         ImGui.PushStyleColor(ImGuiCol.Text, ThemeStyle.P.Paper2);
@@ -406,7 +415,7 @@ internal sealed partial class ConfigWindow : Window
     /// Says that a section has more settings behind the Advanced switch.
     private void MoreInAdvanced()
     {
-        if (!Advanced) ImGui.TextDisabled("More settings here with \"Advanced settings\" on (top right).");
+        if (!Advanced) Dim("More settings here with \"Advanced settings\" on (top right).");
     }
 
     /// Combo labels, in GenitalFilter order.

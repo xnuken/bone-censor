@@ -73,7 +73,7 @@ internal sealed partial class ConfigWindow
 
         if (Svc.Targets.Target is not ICharacter tgt)
         {
-            ImGui.TextDisabled("Target a character to see what mesh cover finds on them.");
+            Dim("Target a character to see what mesh cover finds on them.");
             return;
         }
 
@@ -105,7 +105,7 @@ internal sealed partial class ConfigWindow
         }
 
         if (!any)
-            ImGui.TextDisabled("No regions built yet. They build once the target is in range " +
+            Dim("No regions built yet. They build once the target is in range " +
                                "and censoring is enabled.");
     }
 
@@ -149,7 +149,7 @@ internal sealed partial class ConfigWindow
             var at = CameraInfo.Last;
             var me = Svc.Objects.LocalPlayer;
             var dist = me == null ? float.NaN : Vector3.Distance(at, me.Position);
-            ImGui.TextDisabled($"At ({at.X:F2}, {at.Y:F2}, {at.Z:F2}), {dist:F2} m from you. " +
+            Dim($"At ({at.X:F2}, {at.Y:F2}, {at.Z:F2}), {dist:F2} m from you. " +
                                $"Read {CameraInfo.Successes} of {CameraInfo.Attempts} times.");
         }
 
@@ -213,7 +213,7 @@ internal sealed partial class ConfigWindow
         Tip("Fits the regions with \"Fit to each character\" on to every censored character's own model " +
             "as they come into range, a couple at a time, and again when their outfit changes. The fits " +
             "are kept in memory only. Off: every region uses its own Offset and Radius.");
-        ImGui.TextDisabled($"{autoFit.Fitted} fitted now, {autoFit.Running} measuring. " +
+        Dim($"{autoFit.Fitted} fitted now, {autoFit.Running} measuring. " +
                            $"Genitals read from {genitals.Known} characters' models, {genitals.Running} reading.");
 
         if (!Advanced)
@@ -508,6 +508,7 @@ internal sealed partial class ConfigWindow
     {
         Row(label, value);
         ImGui.TableNextColumn();
+        // Not Dim: wrapped text squeezes an auto-sized column to one letter a line.
         if (note.Length > 0) ImGui.TextDisabled(note);
     }
 }

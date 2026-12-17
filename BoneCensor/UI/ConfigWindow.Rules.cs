@@ -97,7 +97,7 @@ internal sealed partial class ConfigWindow
 
         if (cfg.Rules.Count == 0)
         {
-            ImGui.TextDisabled("No regions yet. Add one above, or import a setup someone shared with you.");
+            Dim("No regions yet. Add one above, or import a setup someone shared with you.");
             return;
         }
 
@@ -181,7 +181,7 @@ internal sealed partial class ConfigWindow
     {
         if (Svc.Targets.Target is not ICharacter tgt)
         {
-            ImGui.TextDisabled("Target a character to fit this region to them, pick a spot on their body, " +
+            Dim("Target a character to fit this region to them, pick a spot on their body, " +
                                "or save an offset just for their race or for them.");
             return;
         }
@@ -192,7 +192,7 @@ internal sealed partial class ConfigWindow
         if (traits.Valid)
         {
             ImGui.SameLine();
-            ImGui.TextDisabled($"{traits.Mask}, {(traits.Gender == 1 ? "feminine" : "masculine")} ({traits.Key}), " +
+            Dim($"{traits.Mask}, {(traits.Gender == 1 ? "feminine" : "masculine")} ({traits.Key}), " +
                                $"{GenitalNames(genitals.For(tgt, traits))}");
         }
 
@@ -200,7 +200,7 @@ internal sealed partial class ConfigWindow
             ImGui.TextColored(ThemeStyle.P.Warn,
                               "They have their own offset for this region (a player override) - edit it under Overrides.");
         else if (traits.Valid && rule.Overrides.ContainsKey(traits.Key))
-            ImGui.TextDisabled("Their race and body type use their own offset for this region (a race override).");
+            Dim("Their race and body type use their own offset for this region (a race override).");
 
         // ---- fit and pick ----
         var busy = fitTask != null;
@@ -241,7 +241,7 @@ internal sealed partial class ConfigWindow
         if (fitRule == rule.Id)
         {
             if (fitNote.Length > 0) ImGui.TextWrapped(fitNote);
-            if (fitDetail.Length > 0) ImGui.TextDisabled(fitDetail);
+            if (fitDetail.Length > 0) Dim(fitDetail);
         }
 
         if (pickNoteRule == rule.Id && pickNote.Length > 0) ImGui.TextWrapped(pickNote);
@@ -310,7 +310,7 @@ internal sealed partial class ConfigWindow
              "have no other side, so it does nothing for them.");
 
         if (rule.Blanket && useful)
-            ImGui.TextDisabled($"Covers: {string.Join(", ", RuleSides.BonesFor(rule.BoneA))}");
+            Dim($"Covers: {string.Join(", ", RuleSides.BonesFor(rule.BoneA))}");
     }
 
     private const string BodyTypeNames = "Any\0Masculine only\0Feminine only\0";
@@ -375,9 +375,9 @@ internal sealed partial class ConfigWindow
              "wins, and the fits aren't saved. Not for capsules (with a Bone B), since it measures Bone A " +
              "only. Accuracy > Auto-fit can turn it off for every region.");
         if (rule.AutoFit && !cfg.AutoFitEveryone)
-            ImGui.TextDisabled("Fitting to each character is turned off for every region in Accuracy > Auto-fit.");
+            Dim("Fitting to each character is turned off for every region in Accuracy > Auto-fit.");
         else if (rule.AutoFit && !string.IsNullOrEmpty(rule.BoneB))
-            ImGui.TextDisabled("Capsules aren't fitted to each character; Offset and Radius above are used.");
+            Dim("Capsules aren't fitted to each character; Offset and Radius above are used.");
 
         if (Advanced)
         {
@@ -393,7 +393,7 @@ internal sealed partial class ConfigWindow
                  "them below it. ~0.4 on chest regions, 0 elsewhere.");
 
             if (rule.Space != OffsetSpace.World && rule.Offset == Vector3.Zero)
-                ImGui.TextDisabled("Occlusion needs a non-zero offset to tell which way the region faces.");
+                Dim("Occlusion needs a non-zero offset to tell which way the region faces.");
         }
 
         if (rule.Anchor is { } anchor)
@@ -407,7 +407,7 @@ internal sealed partial class ConfigWindow
             if (ImGui.SmallButton("Unpin")) { rule.Anchor = null; Changed(); }
             Tip("Goes back to placing the region by Bone A and Offset.");
             if (Svc.Targets.Target is ICharacter on)
-                ImGui.TextDisabled($"On your target: {meshCover.AnchorStatus(on.GameObjectId, rule)}");
+                Dim($"On your target: {meshCover.AnchorStatus(on.GameObjectId, rule)}");
         }
 
         MoreInAdvanced();
@@ -486,7 +486,7 @@ internal sealed partial class ConfigWindow
     {
         if (rule.Overrides.Count + rule.Players.Count == 0)
         {
-            ImGui.TextDisabled("None yet. Target a character and use the buttons under Your target to give " +
+            Dim("None yet. Target a character and use the buttons under Your target to give " +
                                "their race, or just them, their own offset.");
             return;
         }

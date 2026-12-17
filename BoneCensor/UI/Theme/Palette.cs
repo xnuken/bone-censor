@@ -6,8 +6,14 @@ using Newtonsoft.Json.Linq;
 
 namespace BoneCensor;
 
-/// The typeface of the window's titles.
-public enum TitleFont { Serif = 0, Mono = 1, Terminal = 2 }
+/// The typeface of the window's titles: Fraunces, Martian Mono, VT323, Iosevka.
+public enum TitleFont { Serif = 0, Mono = 1, Terminal = 2, Iosevka = 3 }
+
+/// The typeface of the window's small spaced capitals.
+public enum LabelFont { MartianMono = 0, Iosevka = 1 }
+
+/// The typeface of the window's other text; Dalamud's own by default.
+public enum TextFont { Dalamud = 0, Iosevka = 1, IosevkaAile = 2 }
 
 /// How a page's title appears when its tab opens.
 public enum RevealMode { Ascii = 0, Bar = 1, Off = 2 }

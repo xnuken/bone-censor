@@ -18,7 +18,6 @@ namespace BoneCensor.UiPreview;
 internal static unsafe class Preview
 {
     private static readonly ushort[] TextRanges = { 0x20, 0x7E, 0xA0, 0xFF, 0x2000, 0x206F, 0x2190, 0x21FF, 0x2500, 0x25FF, 0x2600, 0x26FF, 0x2700, 0x27BF, 0 };
-    private static readonly ushort[] ThemeRanges = { 0x20, 0x7E, 0xA0, 0xFF, 0x2000, 0x206F, 0x2190, 0x2193, 0 };
     private static readonly ushort[] BlockRanges = { 0x2500, 0x259F, 0 };
 
     public static int Run(Options o)
@@ -53,6 +52,11 @@ internal static unsafe class Preview
         Console.WriteLine($"UI scale {ImGuiHelpers.GlobalScale}");
 
         var cost = new FrameCost();
+        // Sample numbers, so the Debug tab's cost table is drawn, not "Measuring...".
+        var stages = new double[FrameCost.StageNames.Length];
+        for (var i = 0; i < stages.Length; i++) stages[i] = 0.05 / (i + 1);
+        typeof(FrameCost).GetProperty(nameof(FrameCost.Last))!.SetValue(cost,
+            new FrameCost.Second(60, 0.08, 0.13, 1, 2, 3, 4, 1, 120, 0, 0, 0.25, 0, stages));
         var occlusion = new Occlusion(cfg);
         var meshCover = new MeshCover(cfg);
         var autoFit = new AutoFit(cfg);
@@ -193,19 +197,14 @@ internal static unsafe class Preview
         return p;
     }
 
-    private static ImFontPtr AddFont(ImGuiIOPtr io, string face, float px, ushort[] ranges, string? merge, float scale)
+    private static ImFontPtr AddFont(ImGuiIOPtr io, string face, float px, ushort[] ranges, float scale, bool merge = false)
     {
         var config = ImGui.ImFontConfig();
         config.OversampleH = 2;
         config.OversampleV = 1;
+        config.MergeMode = merge;
         var font = io.Fonts.AddFontFromFileTTF(face, px * scale, config, Pin(ranges));
-        if (merge != null)
-        {
-            var mergeConfig = ImGui.ImFontConfig();
-            mergeConfig.MergeMode = true;
-            io.Fonts.AddFontFromFileTTF(merge, px * scale, mergeConfig, Pin(BlockRanges));
-        }
-        font.Scale = 1 / scale;
+        if (!merge) font.Scale = 1 / scale;
         return font;
     }
 
@@ -214,21 +213,28 @@ internal static unsafe class Preview
     {
         var text = Path.Combine(o.FontDir, "NotoSansCJKjp-Medium.otf");
         if (!File.Exists(text)) throw new FileNotFoundException("Dalamud's font isn't there; pass --fonts", text);
-        AddFont(io, text, 16, TextRanges, null, o.Scale);
+        AddFont(io, text, 16, TextRanges, o.Scale);
 
-        var dir = Path.Combine(AppContext.BaseDirectory, "Fonts");
-        var blocks = Path.Combine(dir, "NotoSansMono-Blocks.ttf");
-        IFontHandle Make(string face, float px) =>
-            FontFake.Of(AddFont(io, Path.Combine(dir, face), px, ThemeRanges, blocks, o.Scale));
-
-        var fonts = (ThemeFonts)RuntimeHelpers.GetUninitializedObject(typeof(ThemeFonts));
-        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
-        typeof(ThemeFonts).GetField("<Caps>k__BackingField", flags)!.SetValue(fonts, Make("MartianMono-Medium.ttf", 11.5f));
-        typeof(ThemeFonts).GetField("titles", flags)!.SetValue(fonts, new IFontHandle?[]
-        {
-            Make("Fraunces-SemiBold.ttf", 30f), Make("MartianMono-Medium.ttf", 30f * 0.8f), Make("VT323-Regular.ttf", 30f * 1.35f),
-        });
+        var fonts = new ThemeFonts(AppContext.BaseDirectory, new FontMaker(io, text, o.Scale));
+        // The atlas is built once, before drawing: every text font now.
+        foreach (var f in Enum.GetValues<TextFont>()) fonts.Body(f);
         return fonts;
+    }
+
+    /// Fonts made straight into the atlas, as AtlasFontMaker makes them in Dalamud's.
+    private sealed class FontMaker(ImGuiIOPtr io, string dalamudFont, float scale) : IFontMaker
+    {
+        public float TextPx => 16;
+
+        public event Action? TextChanged { add { } remove { } }
+
+        public IFontHandle? Make(string face, float px, ushort[] ranges, string? blocks, bool fallback)
+        {
+            var font = AddFont(io, face, px, ranges, scale);
+            if (blocks != null) AddFont(io, blocks, px, BlockRanges, scale, merge: true);
+            if (fallback) AddFont(io, dalamudFont, px, TextRanges, scale, merge: true);
+            return FontFake.Of(font);
+        }
     }
 
     /// The atlas's pages as pictures the rasterizer reads, by texture id.

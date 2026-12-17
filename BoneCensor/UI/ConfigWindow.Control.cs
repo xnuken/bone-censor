@@ -448,7 +448,7 @@ internal sealed partial class ConfigWindow
         Tip("Sends a live code a few seconds after you change any of the parts ticked above, so " +
             "they follow along as you edit.");
 
-        if (why.Length > 0 && !nothing) ImGui.TextDisabled(why);
+        if (why.Length > 0 && !nothing) Dim(why);
         else if (!nothing) RelayLine();
         if (live.SendStatus.Length > 0) DisabledWrapped(live.SendStatus);
         if (sendNote.Length > 0) ImGui.TextWrapped(sendNote);

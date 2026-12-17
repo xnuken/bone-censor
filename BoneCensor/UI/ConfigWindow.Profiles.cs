@@ -92,12 +92,12 @@ internal sealed partial class ConfigWindow
             }
         }
 
-        if (profileNote.Length > 0) ImGui.TextDisabled(profileNote);
+        if (profileNote.Length > 0) Dim(profileNote);
 
         Heading("Your profiles");
         if (own.Profiles.Count == 0)
         {
-            ImGui.TextDisabled("None yet. Set things up the way you want, then save them above.");
+            Dim("None yet. Set things up the way you want, then save them above.");
             return;
         }
 

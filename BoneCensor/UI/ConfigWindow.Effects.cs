@@ -195,7 +195,7 @@ internal sealed partial class ConfigWindow
                      "model being a little off the real one.");
                 Softness(e);
                 if (!own.DrawUnderGameUi)
-                    ImGui.TextDisabled("Silhouette shapes need \"Draw under the game's UI\" (Targets tab).");
+                    Dim("Silhouette shapes need \"Draw under the game's UI\" (Targets tab).");
             }
 
             if (ImGui.SliderFloat("Layer size", ref e.Size, 0.25f, 2.5f, "%.2fx")) Changed();
@@ -276,10 +276,10 @@ internal sealed partial class ConfigWindow
                      "folder and points this layer at it. Each sticker keeps its chance and the body " +
                      "parts it's meant for; set a region's Body part to use them. Imported packs are " +
                      "listed under Sticker packs in the Looks tab.");
-                if (importEffect == e && importNote.Length > 0) ImGui.TextDisabled(importNote);
+                if (importEffect == e && importNote.Length > 0) Dim(importNote);
                 var stickerPath = StickerPaths.Resolve(e.Path);
                 if (e.Path.Length > 0 && !System.IO.File.Exists(stickerPath) && !System.IO.Directory.Exists(stickerPath))
-                    ImGui.TextDisabled("Not found - falls back to the fill colour.");
+                    Dim("Not found - falls back to the fill colour.");
                 if (ColourEdit("Fill if missing", ref e.Color)) Changed();
                 Tip("Fills the region, fully opaque, whenever there's no image to show: the file is " +
                      "missing, can't be read, or is still loading. So the region is never left bare.");
@@ -376,7 +376,7 @@ internal sealed partial class ConfigWindow
                      "for the posed model being a little off the real one.");
                 Softness(e);
                 if (!e.WholeBody && cfg.MeshCover == MeshCoverMode.Off)
-                    ImGui.TextDisabled("Mesh cover is off, but this still reads the skin under the region.");
+                    Dim("Mesh cover is off, but this still reads the skin under the region.");
                 break;
 
             case EffectKind.Glitch:

@@ -23,15 +23,13 @@ internal sealed class BonePickerWindow : Window
     }
 
     public override void PreDraw() => host.PickerPreDraw();
-    public override void PostDraw() => ThemeStyle.Pop();
+    public override void PostDraw() => host.PickerPostDraw();
     public override void Draw() => host.DrawPicker();
     public override void OnClose() => host.PickerClosed();
 }
 
 internal sealed partial class ConfigWindow
 {
-    internal void PickerPreDraw() => ThemeStyle.Push(CurrentPalette());
-
     internal void PickerClosed()
     {
         if (dirty) Flush();
@@ -59,7 +57,7 @@ internal sealed partial class ConfigWindow
     {
         if (cfg.Rules.Count == 0)
         {
-            ImGui.TextDisabled("No regions yet: add one on the Regions tab.");
+            Dim("No regions yet: add one on the Regions tab.");
             return;
         }
 
@@ -87,7 +85,7 @@ internal sealed partial class ConfigWindow
             if (chr == null || !TakePose(chr))
             {
                 pickerFrozen = false;
-                ImGui.TextDisabled("No skeleton to show: target a player, or be logged in.");
+                Dim("No skeleton to show: target a player, or be logged in.");
                 return;
             }
         }

@@ -70,7 +70,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         try
         {
-            return new ThemeFonts(pi.AssemblyLocation.Directory!.FullName);
+            return new ThemeFonts(pi.AssemblyLocation.Directory!.FullName, new AtlasFontMaker(pi.UiBuilder));
         }
         catch (Exception ex)
         {
