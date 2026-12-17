@@ -16,10 +16,19 @@ cbuffer Params : register(b0)
     float Rounding;      // blur: corner radius (display px)
     float Grain;         // blur: noise opacity
     float PxScale;       // display px per render target px
+    float Masked;        // 1: fade by the silhouette mask's coverage (t1)
+    float3 MaskPad;
 };
 
 Texture2D Tex : register(t0);
+Texture2D Mask : register(t1);   // a silhouette's coverage, 0..1, the render target's size
 SamplerState Smp : register(s0);
+
+// How much of this pixel the current silhouette covers; 1 outside one.
+float MaskAt(float4 pos)
+{
+    return Masked > 0.5 ? Mask.Load(int3(pos.xy, 0)).r : 1.0;
+}
 
 // ---- ImGui ----------------------------------------------------------------
 
@@ -37,7 +46,14 @@ VsOut vs_imgui(VsIn i)
 
 float4 ps_imgui(VsOut i) : SV_Target
 {
-    return i.col * Tex.Sample(Smp, i.uv);
+    float4 c = i.col * Tex.Sample(Smp, i.uv);
+    return float4(c.rgb, c.a * MaskAt(i.pos));
+}
+
+// A silhouette's triangles into its mask (4x MSAA, resolved to coverage).
+float4 ps_mask(VsOut i) : SV_Target
+{
+    return 1.0;
 }
 
 // ---- blur -------------------------------------------------------------------
@@ -98,7 +114,7 @@ float4 ps_blur_v(QuadOut i) : SV_Target
     float r = min(Rounding, min(half_.x, half_.y));
     float2 q = abs(p - centre) - (half_ - r);
     float dist = length(max(q, 0)) + min(max(q.x, q.y), 0) - r;
-    float edge = saturate(0.5 - dist);
+    float edge = saturate(0.5 - dist) * MaskAt(i.pos);
 
     col = lerp(col, Tint.rgb, saturate(Tint.a));
     col += (Hash(i.pos.xy) - 0.5) * Grain * 0.25;

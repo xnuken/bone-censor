@@ -30,8 +30,10 @@ namespace BoneCensor;
 /// draw into), with ImGui's shading. Dalamud's blur is a callback only its
 /// own renderer can draw, so blurs here are our own shader (underui.hlsl).
 /// Pixelate and the arm pass read a copy of the frame taken there, which has
-/// no UI in it. Silhouette shapes cut a layer to the body with the stencil:
-/// BeginMask draws the triangles into it, EndMask stops testing.
+/// no UI in it. Silhouette shapes cut a layer to the body with a coverage
+/// mask: BeginMask's triangles are drawn into it at 4x MSAA and resolved
+/// (so its edge is anti-aliased), blurred when the layer has a soft edge,
+/// and every draw until EndMask is faded by it (`Masked`, t1).
 ///
 /// The main thread records frame N while the render thread still runs N-1,
 /// so each callback carries the number of the frame recorded with it, and
@@ -62,6 +64,15 @@ internal sealed unsafe class UnderUi : IDisposable
         public Vector4 Tint;
     }
 
+    /// One silhouette mask: its runs of triangles, the box they cover
+    /// (display px, grown by the softness's reach) and its softness (px).
+    private struct MaskInfo
+    {
+        public int RunStart, RunCount;
+        public Vector2 Lo, Hi;
+        public float Soft;
+    }
+
     private sealed class Frame
     {
         public ImDrawVert[] Vtx = new ImDrawVert[4096];
@@ -70,10 +81,11 @@ internal sealed unsafe class UnderUi : IDisposable
         public GpuShapes.Params[] Shapes = new GpuShapes.Params[64];
         public BlurCmd[] Blurs = new BlurCmd[64];
 
-        /// Stencil triangles, in runs that each fit 16-bit indices: a
-        /// MaskBegin command draws ElemCount runs from Data.
+        /// Mask triangles, in runs that each fit 16-bit indices; a
+        /// MaskBegin command's Data is its entry in Masks.
         public (uint VtxOffset, uint IdxOffset, uint ElemCount)[] MaskRuns = new (uint, uint, uint)[16];
-        public int VtxCount, IdxCount, CmdCount, ShapeCount, BlurCount, MaskRunCount;
+        public MaskInfo[] Masks = new MaskInfo[16];
+        public int VtxCount, IdxCount, CmdCount, ShapeCount, BlurCount, MaskRunCount, MaskCount;
         public Vector2 DisplayPos, DisplaySize;
         public bool UsesScene;
         public long Stamp, Seq;
@@ -83,7 +95,7 @@ internal sealed unsafe class UnderUi : IDisposable
         {
             foreach (var r in Refs) ((IUnknown*)r)->Release();
             Refs.Clear();
-            VtxCount = IdxCount = CmdCount = ShapeCount = BlurCount = MaskRunCount = 0;
+            VtxCount = IdxCount = CmdCount = ShapeCount = BlurCount = MaskRunCount = MaskCount = 0;
             UsesScene = false;
         }
     }
@@ -97,6 +109,7 @@ internal sealed unsafe class UnderUi : IDisposable
         public Vector2 TexelSize, Direction;
         public Vector4 Tint;
         public float Sigma, Rounding, Grain, PxScale;
+        public float Masked, MaskPad0, MaskPad1, MaskPad2;
     }
 
     private readonly GpuShapes shapes;
@@ -107,7 +120,7 @@ internal sealed unsafe class UnderUi : IDisposable
     private long seq;
     private readonly HashSet<nint> refd = new();
     private readonly List<BlurCmd> blurs = new(64);
-    private readonly List<(int Start, int Count)> masks = new(16);
+    private readonly List<(int Start, int Count, float Soft, Vector2 Lo, Vector2 Hi)> masks = new(16);
     private readonly List<Vector2> maskPts = new(4096);
 
     private bool active, wanted;
@@ -133,16 +146,14 @@ internal sealed unsafe class UnderUi : IDisposable
     private Frame? drawing;
     private ID3D11Device* device;
     private ID3D11VertexShader* vsImgui, vsQuad;
-    private ID3D11PixelShader* psImgui, psBlurH, psBlurV;
+    private ID3D11PixelShader* psImgui, psBlurH, psBlurV, psMask;
     private ID3D11InputLayout* layout;
     private ID3D11Buffer* constants, vb, ib;
     private int vbSize, ibSize;
-    private ID3D11BlendState* blend, opaque, noColour;
+    private ID3D11BlendState* blend, opaque;
     private ID3D11RasterizerState* raster;
-    private ID3D11DepthStencilState* noDepth, stencilWrite, stencilTest;
-    private ID3D11Texture2D* stencilTex;
-    private ID3D11DepthStencilView* stencil;
-    private nint stencilFor;
+    private ID3D11DepthStencilState* noDepth;
+    private MaskTargets mask;
     private bool masking;
     private ID3D11SamplerState* linear;
     private Copy scene, blurA, blurB;
@@ -307,9 +318,16 @@ internal sealed unsafe class UnderUi : IDisposable
                 if (m < 0) cmd.Kind = CmdKind.MaskEnd;
                 else if (m < masks.Count)
                 {
+                    var mk = masks[m];
+                    var runStart = f.MaskRunCount;
+                    var runs = AddMask(f, mk.Start, mk.Count);
+                    Fit(ref f.Masks, f.MaskCount + 1);
+                    f.Masks[f.MaskCount] = new MaskInfo
+                    {
+                        RunStart = runStart, RunCount = (int)runs, Lo = mk.Lo, Hi = mk.Hi, Soft = mk.Soft,
+                    };
                     cmd.Kind = CmdKind.MaskBegin;
-                    cmd.Data = f.MaskRunCount;
-                    cmd.ElemCount = AddMask(f, masks[m].Start, masks[m].Count);
+                    cmd.Data = f.MaskCount++;
                 }
                 else continue;
             }
@@ -354,10 +372,13 @@ internal sealed unsafe class UnderUi : IDisposable
     }
 
     /// From here to EndMask, what's drawn into `dl` only lands on `tris`,
-    /// each pushed `grow` pixels out from its middle (as Silhouette fills).
-    public void BeginMask(ImDrawListPtr dl, ScreenTris tris, float grow)
+    /// each pushed `grow` pixels out from its middle, with an anti-aliased
+    /// edge that fades over `soft` pixels more.
+    public void BeginMask(ImDrawListPtr dl, ScreenTris tris, float grow, float soft)
     {
         var start = maskPts.Count;
+        var lo = new Vector2(float.MaxValue);
+        var hi = new Vector2(float.MinValue);
         for (var i = 0; i < tris.Count; i++)
         {
             var a = new Vector2(tris.Ax[i], tris.Ay[i]);
@@ -374,10 +395,12 @@ internal sealed unsafe class UnderUi : IDisposable
             maskPts.Add(a);
             maskPts.Add(b);
             maskPts.Add(c);
+            lo = Vector2.Min(lo, Vector2.Min(a, Vector2.Min(b, c)));
+            hi = Vector2.Max(hi, Vector2.Max(a, Vector2.Max(b, c)));
         }
 
         var index = masks.Count;
-        masks.Add((start, tris.Count));
+        masks.Add((start, tris.Count, soft, lo, hi));
         var cb = (delegate* unmanaged<ImDrawList*, ImDrawCmd*, void>)&MaskMarker;
         ImGuiNative.AddCallback(dl, (delegate*<ImDrawList*, ImDrawCmd*, void>)cb, (void*)(nint)index);
     }
@@ -546,9 +569,9 @@ internal sealed unsafe class UnderUi : IDisposable
             return;
         }
 
-        if (f.MaskRunCount > 0 && !EnsureStencil(tex, w, h))
+        if (f.MaskCount > 0 && !mask.Ensure(device, tex))
         {
-            Problem = "couldn't make the stencil for silhouette shapes";
+            Problem = "couldn't make the mask for silhouette shapes";
             return;
         }
 
@@ -584,6 +607,7 @@ internal sealed unsafe class UnderUi : IDisposable
                     var sp = f.Shapes[c.Data];
                     if (sp.Frame == SceneTexture) sp.Frame = (nint)scene.Srv;
                     sp.PxScale = 1f / scale.X;
+                    sp.Masked = masking ? 1f : 0f;
                     var s = linear;
                     ctx->PSSetSamplers(0, 1, &s);
                     shapes.DrawOn(ctx, sp, sc);
@@ -597,26 +621,13 @@ internal sealed unsafe class UnderUi : IDisposable
                     break;
 
                 case CmdKind.MaskBegin:
-                {
-                    // The triangles into a cleared stencil, colour untouched;
-                    // from here on, draws only land where it's set.
+                    // The triangles into the mask; from here on, draws are
+                    // faded by it (SetImgui binds it while masking).
+                    masking = false;
+                    DrawMask(ctx, f, f.Masks[c.Data], viewport, p, scale);
                     masking = true;
-                    ctx->ClearDepthStencilView(stencil, (uint)D3D11_CLEAR_FLAG.D3D11_CLEAR_STENCIL, 1f, 0);
-                    SetImgui(ctx, rtv, viewport, p);
-                    var factor = stackalloc float[4];
-                    ctx->OMSetBlendState(noColour, factor, 0xFFFFFFFF);
-                    ctx->OMSetDepthStencilState(stencilWrite, 1);
-                    var all = new RECT(0, 0, (int)w, (int)h);
-                    ctx->RSSetScissorRects(1, &all);
-                    for (var r = 0; r < c.ElemCount; r++)
-                    {
-                        var run = f.MaskRuns[c.Data + r];
-                        ctx->DrawIndexed(run.ElemCount, run.IdxOffset, (int)run.VtxOffset);
-                    }
-
                     SetImgui(ctx, rtv, viewport, p);
                     break;
-                }
 
                 case CmdKind.MaskEnd:
                     masking = false;
@@ -681,10 +692,13 @@ internal sealed unsafe class UnderUi : IDisposable
 
     /// ImGui's pipeline over the frame: straight alpha, scissored, no depth.
     private void SetImgui(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, in D3D11_VIEWPORT viewport,
-                          in Params p)
+                          Params p)
     {
+        p.Masked = masking ? 1f : 0f;
         SetConstants(ctx, p);
-        ctx->OMSetRenderTargets(1, &rtv, masking ? stencil : null);
+        ctx->OMSetRenderTargets(1, &rtv, null);
+        var m = masking ? mask.Srv : null;
+        ctx->PSSetShaderResources(1, 1, &m);
         fixed (D3D11_VIEWPORT* v = &viewport) ctx->RSSetViewports(1, v);
 
         var stride = (uint)sizeof(ImDrawVert);
@@ -703,7 +717,7 @@ internal sealed unsafe class UnderUi : IDisposable
         ctx->PSSetSamplers(0, 1, &s);
         var factor = stackalloc float[4];
         ctx->OMSetBlendState(blend, factor, 0xFFFFFFFF);
-        ctx->OMSetDepthStencilState(masking ? stencilTest : noDepth, 1);
+        ctx->OMSetDepthStencilState(noDepth, 0);
         ctx->RSSetState(raster);
         ctx->GSSetShader(null, null, 0);
         ctx->HSSetShader(null, null, 0);
@@ -716,6 +730,8 @@ internal sealed unsafe class UnderUi : IDisposable
     private void Blur(ID3D11DeviceContext* ctx, in BlurCmd b, ID3D11RenderTargetView* rtv, ID3D11Texture2D* tex,
                       in D3D11_VIEWPORT viewport, Params p, Vector2 scale, RECT clip, uint w, uint h)
     {
+        p.Masked = masking ? 1f : 0f;
+
         // Dalamud's strength 1.5 is a light blur, 16 a heavy one.
         var sigma = MathF.Max(b.Strength, 0.25f) * 2.5f * scale.X;
         var reach = MathF.Min(sigma * 3f, 96f) + 2f;
@@ -762,11 +778,11 @@ internal sealed unsafe class UnderUi : IDisposable
         ctx->PSSetShader(psBlurH, null, 0);
         ctx->Draw(4, 0);
 
-        // Down, into the frame (through the stencil, in a masked layer).
+        // Down, into the frame (faded by the mask, in a masked layer).
         ctx->PSSetShaderResources(0, 1, &nothing);
-        ctx->OMSetRenderTargets(1, &rtv, masking ? stencil : null);
+        ctx->OMSetRenderTargets(1, &rtv, null);
         ctx->OMSetBlendState(blend, factor, 0xFFFFFFFF);
-        ctx->OMSetDepthStencilState(masking ? stencilTest : noDepth, 1);
+        ctx->OMSetDepthStencilState(noDepth, 0);
         var down = new RECT(x0, y0, x1, y1);
         ctx->RSSetScissorRects(1, &down);
         p.RectMin = b.Min;
@@ -807,6 +823,7 @@ internal sealed unsafe class UnderUi : IDisposable
             psImgui = Pixel(src, "ps_imgui");
             psBlurH = Pixel(src, "ps_blur_h");
             psBlurV = Pixel(src, "ps_blur_v");
+            psMask = Pixel(src, "ps_mask");
 
             var pos = Encoding.ASCII.GetBytes("POSITION\0");
             var uv = Encoding.ASCII.GetBytes("TEXCOORD\0");
@@ -844,9 +861,6 @@ internal sealed unsafe class UnderUi : IDisposable
             bd.RenderTarget[0].BlendEnable = false;
             Check(device->CreateBlendState(&bd, &bs));
             opaque = bs;
-            bd.RenderTarget[0].RenderTargetWriteMask = 0;
-            Check(device->CreateBlendState(&bd, &bs));
-            noColour = bs;
 
             var rd = new D3D11_RASTERIZER_DESC
             {
@@ -868,31 +882,6 @@ internal sealed unsafe class UnderUi : IDisposable
             ID3D11DepthStencilState* ds;
             Check(device->CreateDepthStencilState(&dd, &ds));
             noDepth = ds;
-
-            // Silhouette masks: write 1 wherever a triangle is, then draw
-            // only where it's 1.
-            var write = new D3D11_DEPTH_STENCILOP_DESC
-            {
-                StencilFailOp = D3D11_STENCIL_OP.D3D11_STENCIL_OP_KEEP,
-                StencilDepthFailOp = D3D11_STENCIL_OP.D3D11_STENCIL_OP_KEEP,
-                StencilPassOp = D3D11_STENCIL_OP.D3D11_STENCIL_OP_REPLACE,
-                StencilFunc = D3D11_COMPARISON_FUNC.D3D11_COMPARISON_ALWAYS,
-            };
-            dd.StencilEnable = true;
-            dd.StencilReadMask = 0xFF;
-            dd.StencilWriteMask = 0xFF;
-            dd.FrontFace = dd.BackFace = write;
-            Check(device->CreateDepthStencilState(&dd, &ds));
-            stencilWrite = ds;
-            var test = write with
-            {
-                StencilPassOp = D3D11_STENCIL_OP.D3D11_STENCIL_OP_KEEP,
-                StencilFunc = D3D11_COMPARISON_FUNC.D3D11_COMPARISON_EQUAL,
-            };
-            dd.StencilWriteMask = 0;
-            dd.FrontFace = dd.BackFace = test;
-            Check(device->CreateDepthStencilState(&dd, &ds));
-            stencilTest = ds;
 
             var sd = new D3D11_SAMPLER_DESC
             {
@@ -917,46 +906,169 @@ internal sealed unsafe class UnderUi : IDisposable
         }
     }
 
-    /// A stencil the size of the game's frame (its texture, which can be
-    /// bigger than the part in use), remade with it.
-    private bool EnsureStencil(ID3D11Texture2D* frame, uint w, uint h)
+    /// A silhouette's coverage into `mask.Srv`: the triangles at 4x MSAA
+    /// (where the card has it), resolved, then blurred by its softness.
+    /// Leaves the render target and t0/t1 unbound; SetImgui sets them again.
+    private void DrawMask(ID3D11DeviceContext* ctx, Frame f, in MaskInfo m, in D3D11_VIEWPORT viewport, Params p,
+                          Vector2 scale)
     {
-        if (stencil != null && stencilFor == (nint)frame) return true;
-        ReleaseStencil();
+        var nothing = (ID3D11ShaderResourceView*)null;
+        ctx->PSSetShaderResources(0, 1, &nothing);
+        ctx->PSSetShaderResources(1, 1, &nothing);
 
-        D3D11_TEXTURE2D_DESC fd;
-        frame->GetDesc(&fd);
-        var d = new D3D11_TEXTURE2D_DESC
+        var target = mask.Samples > 1 ? mask.MsRtv : mask.Rtv;
+        var clear = stackalloc float[4];
+        ctx->ClearRenderTargetView(target, clear);
+        p.Masked = 0f;
+        SetImgui(ctx, target, viewport, p);
+        var factor = stackalloc float[4];
+        ctx->OMSetBlendState(opaque, factor, 0xFFFFFFFF);
+        ctx->PSSetShader(psMask, null, 0);
+        var all = new RECT(0, 0, (int)mask.Width, (int)mask.Height);
+        ctx->RSSetScissorRects(1, &all);
+        for (var r = 0; r < m.RunCount; r++)
         {
-            Width = fd.Width,
-            Height = fd.Height,
-            MipLevels = 1,
-            ArraySize = 1,
-            Format = DXGI_FORMAT.DXGI_FORMAT_D24_UNORM_S8_UINT,
-            SampleDesc = new DXGI_SAMPLE_DESC(1, 0),
-            Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
-            BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_DEPTH_STENCIL,
-        };
-        ID3D11Texture2D* t;
-        if (device->CreateTexture2D(&d, null, &t).FAILED || t == null) return false;
-        ID3D11DepthStencilView* v;
-        if (device->CreateDepthStencilView((ID3D11Resource*)t, null, &v).FAILED || v == null)
-        {
-            t->Release();
-            return false;
+            var run = f.MaskRuns[m.RunStart + r];
+            ctx->DrawIndexed(run.ElemCount, run.IdxOffset, (int)run.VtxOffset);
         }
 
-        stencilTex = t;
-        stencil = v;
-        stencilFor = (nint)frame;
-        return true;
+        if (mask.Samples > 1)
+            ctx->ResolveSubresource((ID3D11Resource*)mask.Tex, 0, (ID3D11Resource*)mask.MsTex, 0,
+                                    DXGI_FORMAT.DXGI_FORMAT_R8_UNORM);
+
+        if (m.Soft > 0.05f)
+        {
+            // The soft edge spans about two sigma either side of the hard one.
+            var sigma = MathF.Min(m.Soft * 0.5f * scale.X, 32f);
+            var reach = (int)MathF.Ceiling(MathF.Min(sigma * 3f, 96f)) + 2;
+            var lo = (m.Lo - p.DisplayPos) * scale;
+            var hi = (m.Hi - p.DisplayPos) * scale;
+            int Cx(float v) => (int)Math.Clamp(v, 0, mask.Width);
+            int Cy(float v) => (int)Math.Clamp(v, 0, mask.Height);
+
+            ctx->IASetInputLayout(null);
+            ctx->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY.D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            ctx->VSSetShader(vsQuad, null, 0);
+            ctx->PSSetShader(psBlurH, null, 0);
+            p.TexelSize = new Vector2(1f / mask.Width, 1f / mask.Height);
+            p.Sigma = sigma;
+
+            // Across, into the spare texture, far enough up and down for the
+            // second pass to read only what this one wrote.
+            var across = new RECT(Cx(MathF.Floor(lo.X) - reach), Cy(MathF.Floor(lo.Y) - 2 * reach),
+                                  Cx(MathF.Ceiling(hi.X) + reach), Cy(MathF.Ceiling(hi.Y) + 2 * reach));
+            var spare = mask.SpareRtv;
+            ctx->OMSetRenderTargets(1, &spare, null);
+            ctx->RSSetScissorRects(1, &across);
+            p.RectMin = p.DisplayPos + new Vector2(across.left, across.top) / scale;
+            p.RectMax = p.DisplayPos + new Vector2(across.right, across.bottom) / scale;
+            p.Direction = new Vector2(1f / mask.Width, 0f);
+            SetConstants(ctx, p);
+            var srv = mask.Srv;
+            ctx->PSSetShaderResources(0, 1, &srv);
+            ctx->Draw(4, 0);
+
+            // Down, back into the mask.
+            ctx->PSSetShaderResources(0, 1, &nothing);
+            var down = new RECT(Cx(MathF.Floor(lo.X) - reach), Cy(MathF.Floor(lo.Y) - reach),
+                                Cx(MathF.Ceiling(hi.X) + reach), Cy(MathF.Ceiling(hi.Y) + reach));
+            var back = mask.Rtv;
+            ctx->OMSetRenderTargets(1, &back, null);
+            ctx->RSSetScissorRects(1, &down);
+            p.RectMin = p.DisplayPos + new Vector2(down.left, down.top) / scale;
+            p.RectMax = p.DisplayPos + new Vector2(down.right, down.bottom) / scale;
+            p.Direction = new Vector2(0f, 1f / mask.Height);
+            SetConstants(ctx, p);
+            srv = mask.SpareSrv;
+            ctx->PSSetShaderResources(0, 1, &srv);
+            ctx->Draw(4, 0);
+            ctx->PSSetShaderResources(0, 1, &nothing);
+        }
+
+        ctx->OMSetRenderTargets(0, null, null);
     }
 
-    private void ReleaseStencil()
+    /// The silhouette mask's textures, the size of the game's frame texture
+    /// (which can be bigger than the part in use), remade with it: R8
+    /// coverage, a 4x MSAA one it's drawn into first, and a spare for the
+    /// blur's middle step.
+    private struct MaskTargets
     {
-        Release(ref stencil);
-        Release(ref stencilTex);
-        stencilFor = 0;
+        public ID3D11Texture2D* MsTex, Tex, Spare;
+        public ID3D11RenderTargetView* MsRtv, Rtv, SpareRtv;
+        public ID3D11ShaderResourceView* Srv, SpareSrv;
+        public uint Width, Height, Samples;
+        private nint forTexture;
+
+        public bool Ensure(ID3D11Device* device, ID3D11Texture2D* frame)
+        {
+            if (Tex != null && forTexture == (nint)frame) return true;
+            Release();
+
+            D3D11_TEXTURE2D_DESC fd;
+            frame->GetDesc(&fd);
+            Width = fd.Width;
+            Height = fd.Height;
+
+            uint quality;
+            Samples = device->CheckMultisampleQualityLevels(DXGI_FORMAT.DXGI_FORMAT_R8_UNORM, 4, &quality).SUCCEEDED &&
+                      quality > 0 ? 4u : 1u;
+
+            if (!Make(device, 1, true, out Tex, out Rtv, out Srv) ||
+                !Make(device, 1, true, out Spare, out SpareRtv, out SpareSrv) ||
+                (Samples > 1 && !Make(device, Samples, false, out MsTex, out MsRtv, out _)))
+            {
+                Release();
+                return false;
+            }
+
+            forTexture = (nint)frame;
+            return true;
+        }
+
+        private readonly bool Make(ID3D11Device* device, uint samples, bool readable, out ID3D11Texture2D* tex,
+                                   out ID3D11RenderTargetView* rtv, out ID3D11ShaderResourceView* srv)
+        {
+            tex = null;
+            rtv = null;
+            srv = null;
+            var d = new D3D11_TEXTURE2D_DESC
+            {
+                Width = Width,
+                Height = Height,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = DXGI_FORMAT.DXGI_FORMAT_R8_UNORM,
+                SampleDesc = new DXGI_SAMPLE_DESC(samples, 0),
+                Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
+                BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_RENDER_TARGET |
+                            (readable ? (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE : 0),
+            };
+            ID3D11Texture2D* t;
+            if (device->CreateTexture2D(&d, null, &t).FAILED || t == null) return false;
+            tex = t;
+            ID3D11RenderTargetView* r;
+            if (device->CreateRenderTargetView((ID3D11Resource*)t, null, &r).FAILED || r == null) return false;
+            rtv = r;
+            if (!readable) return true;
+            ID3D11ShaderResourceView* v;
+            if (device->CreateShaderResourceView((ID3D11Resource*)t, null, &v).FAILED || v == null) return false;
+            srv = v;
+            return true;
+        }
+
+        public void Release()
+        {
+            UnderUi.Release(ref Srv);
+            UnderUi.Release(ref SpareSrv);
+            UnderUi.Release(ref Rtv);
+            UnderUi.Release(ref SpareRtv);
+            UnderUi.Release(ref MsRtv);
+            UnderUi.Release(ref Tex);
+            UnderUi.Release(ref Spare);
+            UnderUi.Release(ref MsTex);
+            forTexture = 0;
+        }
     }
 
     private ID3D11PixelShader* Pixel(byte[] src, string entry)
@@ -1006,7 +1118,7 @@ internal sealed unsafe class UnderUi : IDisposable
         foreach (var f in ready) f.Clear();
         foreach (var f in pool) f.Clear();
         drawing?.Clear();
-        ReleaseStencil();
+        mask.Release();
 
         scene.Release();
         blurA.Release();
@@ -1016,17 +1128,15 @@ internal sealed unsafe class UnderUi : IDisposable
         Release(ref psImgui);
         Release(ref psBlurH);
         Release(ref psBlurV);
+        Release(ref psMask);
         Release(ref layout);
         Release(ref constants);
         Release(ref vb);
         Release(ref ib);
         Release(ref blend);
         Release(ref opaque);
-        Release(ref noColour);
         Release(ref raster);
         Release(ref noDepth);
-        Release(ref stencilWrite);
-        Release(ref stencilTest);
         Release(ref linear);
         Release(ref device);
     }

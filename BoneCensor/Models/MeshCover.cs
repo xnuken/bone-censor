@@ -1009,12 +1009,18 @@ internal sealed unsafe class MeshCover
     /// silhouettes: coarser than the arms', which a silhouette doesn't miss.
     private const float BodyMerge = 0.004f;
 
-    /// The visible skin with its middle within `reach` of the region's
-    /// centre, for a Silhouette layer shaped to it.
+    /// How much wider than the region's selection the skin for silhouettes
+    /// is picked. Painting cuts it to the region's outline on screen; picked
+    /// just to the selection, whole triangles in or out left a jagged,
+    /// spiky edge across the skin (in game, 2026-12-17).
+    private const float SkinReach = 1.5f;
+
+    /// The visible skin with a corner within `reach` (times SkinReach) of
+    /// the region's centre, for a Silhouette layer shaped to it.
     private static PinnedTris? SkinTriangles(Loaded loaded, Dictionary<string, BoneXf> bind, Vector3 centre,
                                              float reach)
     {
-        var reach2 = reach * reach;
+        var reach2 = reach * reach * SkinReach * SkinReach;
         var b = new PinnedTris.Builder(bind, Merge);
 
         for (var m = 0; m < loaded.Models.Count; m++)
@@ -1025,9 +1031,9 @@ internal sealed unsafe class MeshCover
                 if ((geo.TriangleAttributes[t] & ~info.EnabledAttributes) != 0) continue;   // part hidden
                 if (Classify(info, geo.TriangleMaterial[t]) != Kind.Skin) continue;
 
-                var mid = (geo.Positions[geo.Triangles[t * 3]] + geo.Positions[geo.Triangles[t * 3 + 1]] +
-                           geo.Positions[geo.Triangles[t * 3 + 2]]) / 3f;
-                if (Vector3.DistanceSquared(mid, centre) > reach2) continue;
+                if (Vector3.DistanceSquared(geo.Positions[geo.Triangles[t * 3]], centre) > reach2 &&
+                    Vector3.DistanceSquared(geo.Positions[geo.Triangles[t * 3 + 1]], centre) > reach2 &&
+                    Vector3.DistanceSquared(geo.Positions[geo.Triangles[t * 3 + 2]], centre) > reach2) continue;
 
                 b.Add(m, geo, t);
             }

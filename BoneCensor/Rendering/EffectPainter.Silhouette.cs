@@ -14,10 +14,15 @@ internal sealed partial class EffectPainter
     // a style on many regions fills the body once. Cleared in BeginFrame.
     private readonly HashSet<(ulong Owner, CensorEffect Layer)> bodiesDrawn = new();
 
+    /// Widest soft edge (px) a silhouette can have.
+    public const float MaxSoftness = 24f;
+
     /// Most triangles reserved at once, well inside 16-bit indices.
     private const int TriChunk = 4096;
 
-    private void Silhouette(ImDrawListPtr dl, List<Blob> blobs, in PaintTarget t, CensorEffect e)
+    /// `regionBlobs` are the region's own, `blobs` this layer's.
+    private void Silhouette(ImDrawListPtr dl, List<Blob> regionBlobs, List<Blob> blobs, in PaintTarget t,
+                            CensorEffect e)
     {
         var col = Colour(e.Color, e.Opacity);
         var tris = e.WholeBody ? t.BodyTris : t.SkinTris;
@@ -30,17 +35,46 @@ internal sealed partial class EffectPainter
             return;
         }
 
+        // Under the UI: a fill cut to the shape, which gives it an
+        // anti-aliased (or soft) edge and one even opacity where the body
+        // overlaps itself.
+        if (under?.Is(dl) == true)
+        {
+            var fill = e.Clone();
+            fill.Kind = EffectKind.Box;
+            fill.OutlineWidth = 0f;
+            fill.Shape = e.WholeBody ? LayerShape.BodySilhouette : LayerShape.Silhouette;
+            if (Cut(dl, regionBlobs, t, fill, e)) return;
+        }
+
         if (e.WholeBody && !bodiesDrawn.Add((t.Owner, e))) return;
 
         cost.Blobs += tris.Count;
-        EmitTris(dl, tris, col, Math.Clamp(e.Grow, 0f, 16f));
+        EmitTris(dl, tris, col, Math.Clamp(e.Grow, 0f, 16f), e.WholeBody ? null : blobs);
+    }
+
+    /// Whether `p` is inside one of the blobs, taken as the ellipses that
+    /// fit their boxes: the skin is picked a little wider than the region
+    /// (MeshCover.SkinTriangles), for cutting to the region's outline.
+    private static bool InsideAny(List<Blob> blobs, Vector2 p)
+    {
+        foreach (var b in blobs)
+        {
+            var h = b.Half;
+            if (h.X < 1e-3f || h.Y < 1e-3f) continue;
+            var d = (p - b.Centre) / h;
+            if (d.LengthSquared() <= 1f) return true;
+        }
+
+        return false;
     }
 
     /// Every triangle filled in `col`, each corner pushed `grow` pixels
     /// away from its triangle's middle so neighbours overlap instead of
     /// leaving hairline seams. Written straight into what PrimReserve set
     /// aside, as EmitGlyphs does: a body is thousands of triangles.
-    private unsafe void EmitTris(ImDrawListPtr dl, ScreenTris tris, uint col, float grow)
+    /// `within`: only triangles whose middle is inside these blobs.
+    private unsafe void EmitTris(ImDrawListPtr dl, ScreenTris tris, uint col, float grow, List<Blob>? within)
     {
         var uv = ImGui.GetFontTexUvWhitePixel();
         for (var start = 0; start < tris.Count; start += TriChunk)
@@ -52,11 +86,14 @@ internal sealed partial class EffectPainter
             var vtx = list->VtxWritePtr;
             var idx = list->IdxWritePtr;
             var at = list->VtxCurrentIdx;
+            var kept = 0;
             for (var i = start; i < start + n; i++)
             {
                 var a = new Vector2(tris.Ax[i], tris.Ay[i]);
                 var b = new Vector2(tris.Bx[i], tris.By[i]);
                 var c = new Vector2(tris.Cx[i], tris.Cy[i]);
+                if (within != null && !InsideAny(within, (a + b + c) / 3f)) continue;
+                kept++;
                 if (grow > 0f)
                 {
                     var mid = (a + b + c) / 3f;
@@ -79,6 +116,10 @@ internal sealed partial class EffectPainter
             list->VtxWritePtr = vtx;
             list->IdxWritePtr = idx;
             list->VtxCurrentIdx = at;
+
+            // Hand back what the skipped triangles had reserved.
+            var unused = 3 * (n - kept);
+            if (unused > 0) dl.PrimUnreserve(unused, unused);
         }
     }
 
@@ -86,10 +127,12 @@ internal sealed partial class EffectPainter
     private readonly List<Blob> cutBlobs = new(1);
 
     /// A layer cut to a silhouette shape: drawn over the box around the
-    /// triangles, inside a stencil of them (UnderUi). False when it can't
+    /// triangles, faded by a mask of them (UnderUi). False when it can't
     /// be (not under the UI, or the triangles aren't known yet): the layer
-    /// is then drawn over the region with a plain outline.
-    private bool Cut(ImDrawListPtr dl, in PaintTarget t, CensorEffect e)
+    /// is then drawn over the region with a plain outline. `key` is the
+    /// layer as configured, for drawing a whole body once (e can be a copy).
+    private bool Cut(ImDrawListPtr dl, List<Blob> regionBlobs, in PaintTarget t, CensorEffect e,
+                     CensorEffect? key = null)
     {
         var body = e.CutToBody;
         if (!body && !e.CutToSkin(t.Shape)) return false;
@@ -99,7 +142,24 @@ internal sealed partial class EffectPainter
         if (tris == null || tris.Count == 0) return false;
 
         // The whole body once per character, however many regions have it.
-        if (body && !bodiesDrawn.Add((t.Owner, e))) return true;
+        if (body && !bodiesDrawn.Add((t.Owner, key ?? e))) return true;
+
+        var grow = Math.Clamp(e.Grow, 0f, 16f);
+        var soft = Math.Clamp(e.Softness, 0f, MaxSoftness);
+
+        if (!body)
+        {
+            // The skin is picked a little wider than the region: across it,
+            // the layer stops at the region's outline (with its size and
+            // feather), and the mask gives only the body's own edge. A
+            // region that is itself a silhouette is taken as a circle.
+            var shaped = e.Clone();
+            shaped.Shape = t.Shape == RegionShape.Silhouette ? LayerShape.Circle : LayerShape.Region;
+            under.BeginMask(dl, tris, grow, soft);
+            PaintOne(dl, regionBlobs, t, shaped);
+            under.EndMask(dl);
+            return true;
+        }
 
         // Triangles reaching past the screen don't need covering there.
         var lo = new Vector2(float.MaxValue);
@@ -112,13 +172,13 @@ internal sealed partial class EffectPainter
                                              Vector2.Max(new Vector2(tris.Bx[i], tris.By[i]), new Vector2(tris.Cx[i], tris.Cy[i]))));
         }
 
-        var grow = Math.Clamp(e.Grow, 0f, 16f);
-        lo = Vector2.Max(lo - new Vector2(grow + 1f), Projection.ViewMin);
-        hi = Vector2.Min(hi + new Vector2(grow + 1f), Projection.ViewMax);
+        var margin = grow + 1.5f * soft + 1f;
+        lo = Vector2.Max(lo - new Vector2(margin), Projection.ViewMin);
+        hi = Vector2.Min(hi + new Vector2(margin), Projection.ViewMax);
         if (hi.X - lo.X < 1f || hi.Y - lo.Y < 1f) return true;
 
-        // The layer square over the box, and flat: a feather would fade at
-        // the box, not at the body.
+        // The whole body: the layer square over the box, and flat (a
+        // feather would fade at the box, not at the body).
         var flat = e.Clone();
         flat.Shape = LayerShape.Square;
         flat.Size = 1f;
@@ -127,7 +187,7 @@ internal sealed partial class EffectPainter
         cutBlobs.Clear();
         cutBlobs.Add(new Blob(lo, hi, 0f));
         var half = (hi - lo) * 0.5f;
-        under.BeginMask(dl, tris, grow);
+        under.BeginMask(dl, tris, grow, soft);
         PaintOne(dl, cutBlobs, t with { Origin = (lo + hi) * 0.5f, Extent = MathF.Max(half.X, half.Y) }, flat);
         under.EndMask(dl);
         return true;

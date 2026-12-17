@@ -230,6 +230,11 @@ public class CensorEffect
     /// silhouette shape.
     public float Grow = 1.5f;
 
+    /// Pixels the silhouette's edge fades out over, drawn under the UI;
+    /// 0 = a crisp, anti-aliased edge. Also any layer cut to a silhouette
+    /// shape.
+    public float Softness;
+
     // ---- Noise ----
 
     /// Pixels per grain.

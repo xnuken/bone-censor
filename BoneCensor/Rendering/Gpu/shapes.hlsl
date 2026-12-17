@@ -29,12 +29,20 @@ cbuffer Params : register(b0)
     float4 Colour;       // ps_fill: straight alpha
     float2 UvAt;         // ps_fill: texture coordinates at screen position 0,
     float2 UvPerPx;      //          and their change a pixel
+    float Masked;        // 1: fade by the silhouette mask's coverage (t1), under the UI
+    float3 MaskPad;
 };
 
 // ps_pixelate: the frame capture, with our point sampler. ps_fill: its
 // texture, with Dalamud's sampler (left bound), as ImGui would draw it.
 Texture2D Frame : register(t0);
+Texture2D Mask : register(t1);
 SamplerState Smp : register(s0);
+
+float MaskAt(float4 pos)
+{
+    return Masked > 0.5 ? Mask.Load(int3(pos.xy, 0)).r : 1.0;
+}
 
 struct VSOut { float4 pos : SV_Position; };
 
@@ -75,17 +83,17 @@ float4 ps_pixelate(VSOut i) : SV_Target
            At(cell + float2(0.25, 0.75)) + At(cell + float2(0.75, 0.75))) * 0.25
         : At(cell + 0.5);
 
-    return float4(col, EdgeAlpha(p) * Opacity);
+    return float4(col, EdgeAlpha(p) * Opacity * MaskAt(i.pos));
 }
 
 float4 ps_solid(VSOut i) : SV_Target
 {
-    return float4(Colour.rgb, Colour.a * EdgeAlpha(i.pos.xy * (PxScale > 0 ? PxScale : 1) + DisplayPos));
+    return float4(Colour.rgb, Colour.a * EdgeAlpha(i.pos.xy * (PxScale > 0 ? PxScale : 1) + DisplayPos) * MaskAt(i.pos));
 }
 
 float4 ps_fill(VSOut i) : SV_Target
 {
     float2 p = i.pos.xy * (PxScale > 0 ? PxScale : 1) + DisplayPos;
     float4 c = Frame.Sample(Smp, UvAt + p * UvPerPx) * Colour;
-    return float4(c.rgb, c.a * EdgeAlpha(p));
+    return float4(c.rgb, c.a * EdgeAlpha(p) * MaskAt(i.pos));
 }

@@ -167,7 +167,7 @@ internal sealed partial class EffectPainter : IDisposable
     private void PaintOne(ImDrawListPtr dl, List<Blob> regionBlobs, in PaintTarget region, CensorEffect e)
     {
         using var zone = Tracy.Scope(e.Kind == EffectKind.Text && e.Wall ? TextWallZone : LayerZones[(int)e.Kind]);
-        if (Cut(dl, region, e)) return;
+        if (Cut(dl, regionBlobs, region, e)) return;
         cost.Layers++;
         var blobs = BlobsFor(regionBlobs, e);
         var size = Math.Clamp(e.Size, 0.1f, 4f);
@@ -192,7 +192,7 @@ internal sealed partial class EffectPainter : IDisposable
                 return;
 
             case EffectKind.Silhouette:
-                Silhouette(dl, blobs, region, e);
+                Silhouette(dl, regionBlobs, blobs, region, e);
                 return;
         }
 

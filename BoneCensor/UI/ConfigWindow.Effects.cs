@@ -184,7 +184,9 @@ internal sealed partial class ConfigWindow
                  "The silhouettes cut this layer to the body, from the equipped models: the skin under the " +
                  "region, or the whole character (hair and clothes included, once per character however " +
                  "many regions have it). They need \"Draw under the game's UI\" (Targets tab); without it, " +
-                 "and while the models load, the layer is a rounded square. Size and Feather don't apply to them.");
+                 "and while the models load, the layer is a rounded square. Cut to the skin, the layer stops at " +
+                 "the region's outline (a circle for a silhouette region), with its size and feather; Soft " +
+                 "edge softens the body's edge. Size and Feather don't apply to the whole body.");
 
             var cut = e.Shape is LayerShape.Silhouette or LayerShape.BodySilhouette ||
                       e.Shape == LayerShape.Region && cfg.Rules.Exists(r => r.Shape == RegionShape.Silhouette);
@@ -194,6 +196,7 @@ internal sealed partial class ConfigWindow
                 ImGui.SameLine();
                 Help("For silhouette shapes: pushes the cut out by this many pixels, covering for the posed " +
                      "model being a little off the real one.");
+                Softness(e);
                 if (!own.DrawUnderGameUi)
                     ImGui.TextDisabled("Silhouette shapes need \"Draw under the game's UI\" (Targets tab).");
             }
@@ -401,12 +404,14 @@ internal sealed partial class ConfigWindow
                 Colour(e, "Fill colour");
                 Opacity(e);
                 ImGui.SameLine();
-                Help("Below 1, where the body overlaps itself (an arm in front of the chest) it shows " +
-                     "darker, since each part is faded on its own.");
+                Help("Drawn under the game's UI, it's one even shade. As an overlay, where the body " +
+                     "overlaps itself (an arm in front of the chest) it shows darker below 1, since each " +
+                     "part is faded on its own.");
                 if (ImGui.SliderFloat("Grow (px)", ref e.Grow, 0f, 8f, "%.1f")) Changed();
                 ImGui.SameLine();
                 Help("Pushes the shape out by this many pixels, closing hairline seams and covering " +
                      "for the posed model being a little off the real one.");
+                Softness(e);
                 if (!e.WholeBody && cfg.MeshCover == MeshCoverMode.Off)
                     ImGui.TextDisabled("Mesh cover is off, but this still reads the skin under the region.");
                 break;
@@ -459,6 +464,14 @@ internal sealed partial class ConfigWindow
         Help("Every region using this layer shows the same pick and pattern at the same time, " +
              "e.g. both chest regions say the same thing. Off: each region and character chooses " +
              "on its own. The \"each time it's shown\" modes still count per region.");
+    }
+
+    private void Softness(CensorEffect e)
+    {
+        if (ImGui.SliderFloat("Soft edge (px)", ref e.Softness, 0f, EffectPainter.MaxSoftness, "%.1f")) Changed();
+        ImGui.SameLine();
+        Help("Fades the silhouette's edge out over this many pixels. 0 = a crisp edge, still smoothed " +
+             "(anti-aliased). Needs \"Draw under the game's UI\".");
     }
 
     private void Opacity(CensorEffect e)

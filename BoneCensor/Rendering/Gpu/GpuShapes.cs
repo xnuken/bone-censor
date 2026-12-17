@@ -41,6 +41,7 @@ internal sealed unsafe class GpuShapes : IDisposable
         public float FadeW, Opacity, Smooth, PxScale;
         public Vector4 Colour;
         public Vector2 UvAt, UvPerPx;
+        public float Masked, MaskPad0, MaskPad1, MaskPad2;
 
         // Not in the constant buffer:
         public nint Frame;        // SRV: the frame capture, or the fill's texture
