@@ -17,11 +17,9 @@ internal sealed class ThemeFonts : IDisposable
     private static readonly ushort[] Blocks = { 0x2500, 0x259F, 0 };
 
     private const float TitlePx = 30f;
-    private const float MarkPx = 17f;
     private const float CapsPx = 11.5f;
 
     private readonly IFontHandle?[] titles = new IFontHandle?[3];
-    private readonly IFontHandle?[] marks = new IFontHandle?[3];
 
     /// Small spaced capitals.
     public IFontHandle? Caps { get; }
@@ -39,7 +37,6 @@ internal sealed class ThemeFonts : IDisposable
         for (var i = 0; i < faces.Length; i++)
         {
             titles[i] = Make(atlas, faces[i], blocks, TitlePx * scale[i]);
-            marks[i] = Make(atlas, faces[i], blocks, MarkPx * scale[i]);
         }
     }
 
@@ -63,9 +60,6 @@ internal sealed class ThemeFonts : IDisposable
     /// Titles in the typeface picked.
     public IFontHandle? Title(TitleFont f) => titles[(int)f];
 
-    /// The window's name, in the same typeface at a smaller size.
-    public IFontHandle? Mark(TitleFont f) => marks[(int)f];
-
     /// Pushes `font` if it's there and built, for a `using`; nothing otherwise.
     public static IDisposable? Use(IFontHandle? font) => font is { Available: true } ? font.Push() : null;
 
@@ -73,6 +67,5 @@ internal sealed class ThemeFonts : IDisposable
     {
         Caps?.Dispose();
         foreach (var f in titles) f?.Dispose();
-        foreach (var f in marks) f?.Dispose();
     }
 }

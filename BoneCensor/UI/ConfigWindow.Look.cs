@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.IO;
 using System.Numerics;
@@ -42,27 +42,6 @@ internal sealed partial class ConfigWindow
     }
 
     private static uint U(Vector4 c) => ImGui.GetColorU32(c);
-
-    /// A small bar in the text colour with a stub of the accent (a censor bar
-    /// being drawn), and the name in the titles' typeface.
-    private void DrawWordmark()
-    {
-        var p = ThemeStyle.P;
-        var s = ImGuiHelpers.GlobalScale;
-        using (ThemeFonts.Use(themeFonts?.Mark(own.TitleFont)))
-        {
-            const string Name = "BoneCensor";
-            var text = ImGui.CalcTextSize(Name);
-            var height = MathF.Max(text.Y, 28f * s);
-            var pos = ImGui.GetCursorScreenPos();
-            ImGui.Dummy(new Vector2(22f * s + 10f * s + text.X, height));
-            var dl = ImGui.GetWindowDrawList();
-            var bar = new Vector2(pos.X, pos.Y + height / 2f - 5.5f * s);
-            dl.AddRectFilled(bar, bar + new Vector2(22f * s, 11f * s), U(p.Paper), 1f);
-            dl.AddRectFilled(bar + new Vector2(19f * s, 0f), bar + new Vector2(27f * s, 11f * s), U(p.Signal));
-            dl.AddText(new Vector2(pos.X + 22f * s + 10f * s, pos.Y + (height - text.Y) / 2f), U(p.Paper), Name);
-        }
-    }
 
     /// A page's title and the line under it, by its tab's name.
     private static (string Lead, string Last, string About) PageTitle(string tab) => tab switch
@@ -172,7 +151,7 @@ internal sealed partial class ConfigWindow
 
         if (Ui.Segmented("titles", ref own.TitleFont, (TitleFont.Serif, "Serif"), (TitleFont.Mono, "Mono"), (TitleFont.Terminal, "Terminal"))) Changed();
         SideLabel("Titles");
-        Tip("The typeface of page titles and the name at the top.");
+        Tip("The typeface of page titles.");
         if (Ui.Segmented("reveal", ref own.Reveal, (RevealMode.Ascii, "ASCII"), (RevealMode.Bar, "Bar"), (RevealMode.Off, "Off")))
         {
             Changed();

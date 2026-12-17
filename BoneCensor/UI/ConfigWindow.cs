@@ -170,12 +170,10 @@ internal sealed partial class ConfigWindow : Window
             live.SettingsChanged(MyKey(make: false), people);
     }
 
-    /// The name, on/off, what censoring is doing right now, profiles, and at
-    /// the right the Advanced switch.
+    /// On/off, what censoring is doing right now, profiles, and at the right
+    /// the Advanced switch. The window's title bar already gives its name.
     private void DrawTopBar()
     {
-        DrawWordmark();
-        ImGui.SameLine(0f, 16f * ImGuiHelpers.GlobalScale);
         var short_ = ImGui.GetContentRegionAvail().X < 520f * ImGuiHelpers.GlobalScale;
         var text = (own.Enabled, short_) switch
         {
