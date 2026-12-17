@@ -93,7 +93,7 @@ internal sealed partial class ConfigWindow
 
     private static void ControlTab(string label, bool select, Action draw)
     {
-        if (!ImGui.BeginTabItem(label, select ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None)) return;
+        if (!ImGui.BeginTabItem(label, select ? ImGuiTabItemFlags.SetSelected : PreviewFlags(label))) return;
         ImGui.Spacing();
         draw();
         ImGui.EndTabItem();

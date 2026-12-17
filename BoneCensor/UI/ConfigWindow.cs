@@ -79,6 +79,28 @@ internal sealed partial class ConfigWindow : Window
     private readonly ThemeFonts? themeFonts;
     private string activeTab = "Scope";
 
+    /// For the UI preview tool (BoneCensor.UiPreview), which draws each page
+    /// to a picture outside the game: the tab to show, and the sub-tab (by
+    /// its visible name) to open in it.
+    internal string ActiveTab { get => activeTab; set => activeTab = value; }
+    internal static string? PreviewSubTab { get; set; }
+
+    /// Sub-tabs drawn since the preview tool last cleared this; null in the game.
+    internal static List<string>? PreviewSeen { get; set; }
+
+    /// The tabs there are now, for the UI preview tool.
+    internal IReadOnlyList<string> TabNames => BuildTabs().ConvertAll(t => t.Name);
+
+    /// Whether a sub-tab should be opened this frame: only for the preview.
+    private static ImGuiTabItemFlags PreviewFlags(string label)
+    {
+        if (PreviewSeen == null) return ImGuiTabItemFlags.None;
+        var at = label.IndexOf("##", StringComparison.Ordinal);
+        var name = at < 0 ? label : label[..at];
+        if (!PreviewSeen.Contains(name)) PreviewSeen.Add(name);
+        return name == PreviewSubTab ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
+    }
+
     private static readonly (string Label, TargetFilter Value)[] FilterOptions =
     {
         ("Everyone",                             TargetFilter.Everyone),
@@ -308,7 +330,7 @@ internal sealed partial class ConfigWindow : Window
         if (!ImGui.BeginTabBar(id)) return;
         foreach (var (name, draw) in tabs)
         {
-            if (!ImGui.BeginTabItem(name)) continue;
+            if (!ImGui.BeginTabItem(name, PreviewFlags(name))) continue;
             ImGui.Spacing();
             draw();
             ImGui.EndTabItem();

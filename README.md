@@ -60,6 +60,14 @@ dotnet test
 
 The tests cover the parts that don't need the game: the painter's maths, finding where an arm shows in front of the body, surface-anchor triangle maths, config migration, style import and export, the ready-made styles, and GIF decoding (against files written by Pillow; `BoneCensor.Tests/tools/make_gif_fixtures.py` regenerates them). They still need Dalamud installed, as for building.
 
+### Previewing the settings window
+
+```sh
+tools/ui-preview.sh              # add --advanced for the advanced settings
+```
+
+Draws every tab and sub-tab of the settings window to a PNG in `.context/ui-preview/`, without the game, using Dalamud's own ImGui and the plugin's fonts and theme at your Dalamud UI scale. Each picture is as long as its page (`--fixed` cuts it off at the window's height instead). It shows your own settings from `~/.xlcore/pluginConfigs/BoneCensor.json` (only read, never written), or a fresh install's with `--defaults`; `--only control` draws just the pages whose name contains "control". Game services are stand-ins, so anything that needs a character, a target or the screen shows its empty state, and blurs aren't drawn. It runs `BoneCensor.UiPreview` under XIVLauncher's Wine and .NET (on Windows, run that project directly).
+
 ### Where things are
 
 The plugin's source in `BoneCensor/` is split by topic; `BoneCensor.Tests/` uses the same folders for the tests of each part.

@@ -17,6 +17,7 @@ Rules support per-race and per-player offsets, auto-fitting from the character's
 
   <ItemGroup>
     <InternalsVisibleTo Include="BoneCensor.Tests" />
+    <InternalsVisibleTo Include="BoneCensor.UiPreview" />
   </ItemGroup>
 
   <!-- Dalamud shows images/icon.png from the plugin's folder; the repository
