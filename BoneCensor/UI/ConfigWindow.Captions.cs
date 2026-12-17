@@ -169,7 +169,7 @@ internal sealed partial class ConfigWindow
     {
         var changed = false;
         ImGui.SetNextItemWidth(Px(160f));
-        changed |= ImGui.SliderFloat("Chance", ref chance, 0f, 1f, "%.2f");
+        changed |= Slider("Chance", ref chance, 0f, 1f, 1f, "%.2f");
         Tip($"How likely this {what} is next to the others when picked at random. 0 = never; " +
              "the in-order modes skip it too.");
 

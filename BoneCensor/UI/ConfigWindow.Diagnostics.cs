@@ -39,11 +39,11 @@ internal sealed partial class ConfigWindow
 
         if (Advanced)
         {
-            if (ImGui.SliderFloat("Skin search radius (x region radius)", ref cfg.MeshSelectScale, 0.8f, 3f)) Changed();
+            if (Slider("Skin search radius (x region radius)", ref cfg.MeshSelectScale, 0.8f, 3f, Defaults.MeshSelectScale)) Changed();
             Tip("How far from the region centre skin still counts as part of the region. " +
                  "Raise it if edges of the area show; lower it if the cover spreads too far.");
 
-            if (ImGui.SliderFloat("Cover padding (m)", ref cfg.MeshCoverPadding, 0f, 0.06f)) Changed();
+            if (Slider("Cover padding (m)", ref cfg.MeshCoverPadding, 0f, 0.06f, Defaults.MeshCoverPadding)) Changed();
             Tip("Extra margin around the skin the cover finds, in metres.");
         }
 
@@ -58,7 +58,7 @@ internal sealed partial class ConfigWindow
 
         if (cfg.SkipClothedRegions && Advanced)
         {
-            if (ImGui.SliderInt("Skin rays tolerated (of 25)", ref cfg.ClothedSkinTolerance, 0, 6)) Changed();
+            if (Slider("Skin rays tolerated (of 25)", ref cfg.ClothedSkinTolerance, 0, 6, Defaults.ClothedSkinTolerance)) Changed();
             Tip("Each region is probed with 25 rays, straight on and from four tilted angles. " +
                  "A hem right at the edge catches a few of them on bare skin; this many are still " +
                  "allowed. Vanilla smallclothes need about 3. 0 is strictest.");
@@ -181,19 +181,19 @@ internal sealed partial class ConfigWindow
 
         Heading("Tuning");
 
-        if (ImGui.SliderFloat("Backface slack", ref cfg.BackfaceSlack, 0f, 0.5f)) Changed();
+        if (Slider("Backface slack", ref cfg.BackfaceSlack, 0f, 0.5f, Defaults.BackfaceSlack)) Changed();
         Tip("How far a region may turn away from the camera and still be drawn. Higher = " +
              "censors further past the silhouette edge.");
 
-        if (ImGui.SliderInt("Hide after N frames", ref cfg.HideAfterFrames, 1, 30)) Changed();
+        if (Slider("Hide after N frames", ref cfg.HideAfterFrames, 1, 30, Defaults.HideAfterFrames)) Changed();
         Tip("Hiding is delayed by N frames; revealing is always instant.");
 
         if (cfg.Occlusion >= OcclusionMode.BackfaceAndWorld)
         {
-            if (ImGui.SliderFloat("Ray epsilon (m)", ref cfg.RayEpsilon, 0.05f, 1f)) Changed();
+            if (Slider("Ray epsilon (m)", ref cfg.RayEpsilon, 0.05f, 1f, Defaults.RayEpsilon)) Changed();
             Tip("Wall rays stop this far short of the region, so the character's own collision " +
                  "doesn't count as a wall in front of them.");
-            if (ImGui.SliderInt("Rays per frame", ref cfg.RaysPerFrame, 0, 200)) Changed();
+            if (Slider("Rays per frame", ref cfg.RaysPerFrame, 0, 200, Defaults.RaysPerFrame)) Changed();
             Tip("Most wall checks per frame, up to five per region. Regions left once they run " +
                  "out are drawn, to be safe. 0 = no wall checks.");
             if (ImGui.InputInt("Layer mask", ref cfg.RayLayerMask)) Changed();
@@ -234,25 +234,25 @@ internal sealed partial class ConfigWindow
         Tip("Bone boxes ship inside every model and always parse. Vertices are tighter " +
              "but not every file decodes.");
 
-        if (ImGui.SliderFloat("Box shrink", ref cfg.FitBoxShrink, 0.2f, 1f)) Changed();
+        if (Slider("Box shrink", ref cfg.FitBoxShrink, 0.2f, 1f, Defaults.FitBoxShrink)) Changed();
         Tip("A bone box covers everything weighted to the bone, so on big bones like the hips it " +
              "reaches too far. Boxes are pulled in by this factor.");
         if (ImGui.Checkbox("Fit by skin weights", ref cfg.FitUseWeights)) Changed();
         Tip("Measures the vertices weighted to the region's bone. Off: only the spatial fallback " +
              "below is used, so keep that on.");
-        if (ImGui.SliderFloat("Weight threshold", ref cfg.FitWeightThreshold, 0.01f, 1f)) Changed();
+        if (Slider("Weight threshold", ref cfg.FitWeightThreshold, 0.01f, 1f, Defaults.FitWeightThreshold)) Changed();
         Tip("How much weight a vertex needs on the bone to be measured.");
         if (ImGui.Checkbox("Spatial fallback", ref cfg.FitSpatialFallback)) Changed();
         Tip("When too few weighted vertices are found, measure every vertex near the bone instead, " +
              "within the gather radius.");
-        if (ImGui.SliderFloat("Fit gather radius (m)", ref cfg.FitGatherRadius, 0.05f, 0.6f)) Changed();
+        if (Slider("Fit gather radius (m)", ref cfg.FitGatherRadius, 0.05f, 0.6f, Defaults.FitGatherRadius)) Changed();
         Tip("How far from the bone the spatial search looks.");
-        if (ImGui.SliderFloat("Fit cone (deg)", ref cfg.FitConeDegrees, 10f, 80f)) Changed();
+        if (Slider("Fit cone (deg)", ref cfg.FitConeDegrees, 10f, 80f, Defaults.FitConeDegrees)) Changed();
         Tip("Only vertices within this angle of the offset's direction are measured.");
-        if (ImGui.SliderFloat("Fit percentile", ref cfg.FitPercentile, 0.5f, 1f)) Changed();
+        if (Slider("Fit percentile", ref cfg.FitPercentile, 0.5f, 1f, Defaults.FitPercentile)) Changed();
         Tip("Which measured distance counts as the surface: 0.9 takes the one 90% of vertices " +
              "fall within, ignoring the farthest 10% as stray.");
-        if (ImGui.SliderFloat("Fit padding", ref cfg.FitPadding, 1f, 1.5f)) Changed();
+        if (Slider("Fit padding", ref cfg.FitPadding, 1f, 1.5f, Defaults.FitPadding)) Changed();
         Tip("Grows the fitted radius by this factor, for a little margin.");
     }
 
@@ -321,7 +321,7 @@ internal sealed partial class ConfigWindow
             Tip("Writes a one-line occlusion summary to the log every interval.");
             if (cfg.DebugLogging)
             {
-                if (ImGui.SliderFloat("Interval (s)", ref cfg.DebugLogInterval, 0.25f, 30f)) Changed();
+                if (Slider("Interval (s)", ref cfg.DebugLogInterval, 0.25f, 30f, Defaults.DebugLogInterval)) Changed();
                 Tip("Seconds between summary lines.");
             }
 

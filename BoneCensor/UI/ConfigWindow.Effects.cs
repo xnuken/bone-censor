@@ -190,7 +190,7 @@ internal sealed partial class ConfigWindow
                       e.Shape == LayerShape.Region && cfg.Rules.Exists(r => r.Shape == RegionShape.Silhouette);
             if (cut)
             {
-                if (ImGui.SliderFloat("Grow (px)", ref e.Grow, 0f, 8f, "%.1f")) Changed();
+                if (Slider("Grow (px)", ref e.Grow, 0f, 8f, Fresh(e).Grow, "%.1f")) Changed();
                 Tip("For silhouette shapes: pushes the cut out by this many pixels, covering for the posed " +
                      "model being a little off the real one.");
                 Softness(e);
@@ -198,10 +198,10 @@ internal sealed partial class ConfigWindow
                     Dim("Silhouette shapes need \"Draw under the game's UI\" (Targets tab).");
             }
 
-            if (ImGui.SliderFloat("Layer size", ref e.Size, 0.25f, 2.5f, "%.2fx")) Changed();
+            if (Slider("Layer size", ref e.Size, 0.25f, 2.5f, Fresh(e).Size, "%.2fx")) Changed();
             Tip("Grows or shrinks just this layer around the region's centre.");
 
-            if (ImGui.SliderFloat("Feather", ref e.Feather, 0f, 1f, "%.2f")) Changed();
+            if (Slider("Feather", ref e.Feather, 0f, 1f, Fresh(e).Feather, "%.2f")) Changed();
             Tip("Softens the edge: the outer part of the layer fades out, as a share of its radius. " +
                  "0 = hard edge. The faded rim hides less, so grow the layer to make up for it. " +
                  "Blur and Mosaic fade in a few steps rather than smoothly.");
@@ -210,28 +210,28 @@ internal sealed partial class ConfigWindow
         switch (e.Kind)
         {
             case EffectKind.Blur:
-                if (ImGui.SliderFloat("Strength", ref e.BlurStrength, 0.5f, 16f)) Changed();
+                if (Slider("Strength", ref e.BlurStrength, 0.5f, 16f, Fresh(e).BlurStrength)) Changed();
                 Tip("How blurry. Dalamud's own default is 1.5.");
                 if (ColourEdit("Tint", ref e.Tint)) Changed();
                 Tip("Colour laid over the blur; its alpha sets how strong. A blur can't be faded " +
                      "out, so this is how to make it lighter or darker.");
-                if (ImGui.SliderFloat("Grain", ref e.Grain, 0f, 1f)) Changed();
+                if (Slider("Grain", ref e.Grain, 0f, 1f, Fresh(e).Grain)) Changed();
                 Tip("Dalamud's built-in grain over the blur, hides banding. Its default is 0.17.");
                 break;
 
             case EffectKind.Mosaic:
-                if (ImGui.SliderFloat("Blur strength", ref e.BlurStrength, 4f, 16f)) Changed();
+                if (Slider("Blur strength", ref e.BlurStrength, 4f, 16f, Fresh(e).BlurStrength)) Changed();
                 Tip("How blurry the image under the grid is.");
                 if (ColourEdit("Tint", ref e.Tint)) Changed();
                 Tip("Colour laid over the blur; its alpha sets how strong.");
-                if (ImGui.SliderFloat("Cell (px)", ref e.CellSize, 3f, 48f)) Changed();
+                if (Slider("Cell (px)", ref e.CellSize, 3f, 48f, Fresh(e).CellSize)) Changed();
                 Tip("Size of the grid's cells, in screen pixels.");
-                if (ImGui.SliderFloat("Grid alpha", ref e.GridAlpha, 0f, 1f)) Changed();
+                if (Slider("Grid alpha", ref e.GridAlpha, 0f, 1f, Fresh(e).GridAlpha)) Changed();
                 Tip("How visible the grid lines are. 0 = none.");
                 break;
 
             case EffectKind.Pixelate:
-                if (ImGui.SliderFloat("Cell (px)", ref e.CellSize, 2f, 48f)) Changed();
+                if (Slider("Cell (px)", ref e.CellSize, 2f, 48f, Fresh(e).CellSize)) Changed();
                 Tip("Size of each block, in screen pixels. Big regions get bigger cells than asked for.");
                 if (ImGui.Checkbox("Smooth", ref e.Smooth)) Changed();
                 Tip("Averages four points of each cell instead of taking one, so hair, lace and other " +
@@ -251,9 +251,9 @@ internal sealed partial class ConfigWindow
             case EffectKind.Bars:
                 Colour(e, "Colour of the bars");
                 Opacity(e);
-                if (ImGui.SliderInt("Bars", ref e.Count, 1, 12)) Changed();
+                if (Slider("Bars", ref e.Count, 1, 12, Fresh(e).Count)) Changed();
                 Tip("How many stripes cross the region.");
-                if (ImGui.SliderFloat("Thickness", ref e.Fill, 0.05f, 1f)) Changed();
+                if (Slider("Thickness", ref e.Fill, 0.05f, 1f, Fresh(e).Fill)) Changed();
                 Tip("Share of each bar's slot that is filled. 1 = solid.");
                 Angle(e);
                 break;
@@ -284,7 +284,7 @@ internal sealed partial class ConfigWindow
                 Tip("Fills the region, fully opaque, whenever there's no image to show: the file is " +
                      "missing, can't be read, or is still loading. So the region is never left bare.");
                 Opacity(e);
-                if (ImGui.SliderFloat("Size", ref e.Scale, 0.2f, 2f)) Changed();
+                if (Slider("Size", ref e.Scale, 0.2f, 2f, Fresh(e).Scale)) Changed();
                 Tip("The sticker's width as a share of the region's width. Above 1 it reaches past " +
                      "the region.");
                 if (ImGui.Checkbox("Keep proportions", ref e.KeepAspect)) Changed();
@@ -302,12 +302,12 @@ internal sealed partial class ConfigWindow
                 if (ColourEdit("Tint", ref e.Color)) Changed();
                 Tip("Colour the grain is multiplied by. White keeps it as it is.");
                 Opacity(e);
-                if (ImGui.SliderFloat("Grain (px)", ref e.GrainSize, 1f, 12f)) Changed();
+                if (Slider("Grain (px)", ref e.GrainSize, 1f, 12f, Fresh(e).GrainSize)) Changed();
                 Tip("Size of each grain dot, in screen pixels. Large regions get coarser grain than " +
                      "asked for.");
                 if (ImGui.Checkbox("Monochrome", ref e.Monochrome)) Changed();
                 Tip("Grey grain. Off: coloured grain.");
-                if (ImGui.SliderFloat("Updates / s", ref e.Speed, 0f, 60f)) Changed();
+                if (Slider("Updates / s", ref e.Speed, 0f, 60f, Fresh(e).Speed)) Changed();
                 Tip("How often the grain changes. 0 = still.");
                 Sync(e);
                 break;
@@ -332,15 +332,15 @@ internal sealed partial class ConfigWindow
 
                 if (e.Wall)
                 {
-                    if (ImGui.SliderInt("Rows", ref e.Rows, 1, 20)) Changed();
+                    if (Slider("Rows", ref e.Rows, 1, 20, Fresh(e).Rows)) Changed();
                     Tip("Rows across the region's height; more rows means smaller text.");
-                    if (ImGui.SliderFloat("Drift", ref e.Scroll, -1f, 1f, "%.2f")) Changed();
+                    if (Slider("Drift", ref e.Scroll, -1f, 1f, Fresh(e).Scroll, "%.2f")) Changed();
                     Tip("Rows slide sideways, every other row the opposite way. In region widths " +
                          "per second; 0 = still.");
                 }
                 else
                 {
-                    if (ImGui.SliderFloat("Width", ref e.Scale, 0.2f, 2f)) Changed();
+                    if (Slider("Width", ref e.Scale, 0.2f, 2f, Fresh(e).Scale)) Changed();
                     Tip("The text's width as a share of the region's width; it's sized to fit. It " +
                          "never gets taller than most of the region's height, so short lines can " +
                          "come out narrower.");
@@ -353,10 +353,10 @@ internal sealed partial class ConfigWindow
                 if (e.Shadow)
                 {
                     if (ColourEdit("Shadow colour", ref e.ShadowColor)) Changed();
-                    if (ImGui.SliderFloat2("Shadow offset", ref e.ShadowOffset, -0.3f, 0.3f, "%.2f")) Changed();
+                    if (Slider("Shadow offset", ref e.ShadowOffset, -0.3f, 0.3f, Fresh(e).ShadowOffset, "%.2f")) Changed();
                     Tip("Right and down, as a share of the text's height. It keeps falling the same " +
                          "way on screen when the text turns.");
-                    if (ImGui.SliderFloat("Shadow softness", ref e.ShadowSoftness, 0f, 1f, "%.2f")) Changed();
+                    if (Slider("Shadow softness", ref e.ShadowSoftness, 0f, 1f, Fresh(e).ShadowSoftness, "%.2f")) Changed();
                     Tip("0 = a crisp copy of the text, 1 = widely spread.");
                 }
                 break;
@@ -371,7 +371,7 @@ internal sealed partial class ConfigWindow
                 Tip("Drawn under the game's UI, it's one even shade. As an overlay, where the body " +
                      "overlaps itself (an arm in front of the chest) it shows darker below 1, since each " +
                      "part is faded on its own.");
-                if (ImGui.SliderFloat("Grow (px)", ref e.Grow, 0f, 8f, "%.1f")) Changed();
+                if (Slider("Grow (px)", ref e.Grow, 0f, 8f, Fresh(e).Grow, "%.1f")) Changed();
                 Tip("Pushes the shape out by this many pixels, closing hairline seams and covering " +
                      "for the posed model being a little off the real one.");
                 Softness(e);
@@ -381,11 +381,11 @@ internal sealed partial class ConfigWindow
 
             case EffectKind.Glitch:
                 Opacity(e);
-                if (ImGui.SliderInt("Bands", ref e.Count, 1, 24)) Changed();
+                if (Slider("Bands", ref e.Count, 1, 24, Fresh(e).Count)) Changed();
                 Tip("How many bands are drawn at a time.");
-                if (ImGui.SliderFloat("Shift", ref e.Intensity, 0f, 1f)) Changed();
+                if (Slider("Shift", ref e.Intensity, 0f, 1f, Fresh(e).Intensity)) Changed();
                 Tip("How far the bands can shift sideways. 1 = as far as the region's radius.");
-                if (ImGui.SliderFloat("Updates / s", ref e.Speed, 0f, 60f)) Changed();
+                if (Slider("Updates / s", ref e.Speed, 0f, 60f, Fresh(e).Speed)) Changed();
                 Tip("How often the bands jump to new places. 0 = still.");
                 Sync(e);
                 break;
@@ -401,7 +401,7 @@ internal sealed partial class ConfigWindow
 
             case EffectKind.Halftone:
                 Cell(e, 3f, 32f, "Distance between dots, in screen pixels.");
-                if (ImGui.SliderFloat("Angle", ref e.Angle, -90f, 90f, "%.0f deg")) Changed();
+                if (Slider("Angle", ref e.Angle, -90f, 90f, Fresh(e).Angle, "%.0f deg")) Changed();
                 Tip("Turns the dot grid; print uses 45.");
                 Brightness(e, "the dot sizes");
                 InkOrImage(e, "dots");
@@ -412,21 +412,21 @@ internal sealed partial class ConfigWindow
 
             case EffectKind.Crystallize:
                 Cell(e, 4f, 64f, "Rough size of each crystal, in screen pixels.");
-                if (ImGui.SliderFloat("Seams", ref e.Seams, 0f, 1f)) Changed();
+                if (Slider("Seams", ref e.Seams, 0f, 1f, Fresh(e).Seams)) Changed();
                 Tip("How dark the lines between crystals are. 0 = none.");
                 PinGrid(e);
                 Opacity(e);
                 break;
 
             case EffectKind.Swirl:
-                if (ImGui.SliderFloat("Twist", ref e.Twist, -3f, 3f, "%.2f turns")) Changed();
+                if (Slider("Twist", ref e.Twist, -3f, 3f, Fresh(e).Twist, "%.2f turns")) Changed();
                 Tip("How far the middle is turned, in whole turns; the turn fades to none at the layer's " +
                      "edge. Negative turns the other way. Grow the layer for a wider swirl.");
                 Opacity(e);
                 break;
 
             case EffectKind.Frosted:
-                if (ImGui.SliderFloat("Spread (px)", ref e.Spread, 1f, 48f, "%.0f")) Changed();
+                if (Slider("Spread (px)", ref e.Spread, 1f, 48f, Fresh(e).Spread, "%.0f")) Changed();
                 Tip("How far away each grain takes its colour from. Higher hides more.");
                 Cell(e, 1f, 12f, "Size of each grain of the glass, in screen pixels.");
                 if (ColourEdit("Frost", ref e.Frost)) Changed();
@@ -442,9 +442,9 @@ internal sealed partial class ConfigWindow
                 break;
 
             case EffectKind.Sketch:
-                if (ImGui.SliderFloat("Line width (px)", ref e.LineWidth, 0.5f, 8f, "%.1f")) Changed();
+                if (Slider("Line width (px)", ref e.LineWidth, 0.5f, 8f, Fresh(e).LineWidth, "%.1f")) Changed();
                 Tip("Thicker, rougher lines that leave out more of the fine detail.");
-                if (ImGui.SliderFloat("Edge strength", ref e.EdgeGain, 0.5f, 10f, "%.1f")) Changed();
+                if (Slider("Edge strength", ref e.EdgeGain, 0.5f, 10f, Fresh(e).EdgeGain, "%.1f")) Changed();
                 Tip("Higher draws fainter edges too.");
                 if (ColourEdit("Ink", ref e.Ink)) Changed();
                 Backdrop(e);
@@ -453,7 +453,7 @@ internal sealed partial class ConfigWindow
 
             case EffectKind.Crt:
                 Cell(e, 2f, 24f, "Size of each screen pixel, in game pixels.");
-                if (ImGui.SliderFloat("Colour split (px)", ref e.Spread, 0f, 16f, "%.1f")) Changed();
+                if (Slider("Colour split (px)", ref e.Spread, 0f, 16f, Fresh(e).Spread, "%.1f")) Changed();
                 Tip("How far red and blue slide apart.");
                 PinGrid(e);
                 Opacity(e);
@@ -463,13 +463,13 @@ internal sealed partial class ConfigWindow
 
     private void Cell(CensorEffect e, float min, float max, string help)
     {
-        if (ImGui.SliderFloat("Cell (px)", ref e.CellSize, min, max, "%.0f")) Changed();
+        if (Slider("Cell (px)", ref e.CellSize, min, max, Fresh(e).CellSize, "%.0f")) Changed();
         Tip(help);
     }
 
     private void Brightness(CensorEffect e, string what)
     {
-        if (ImGui.SliderFloat("Brightness", ref e.Brightness, 0.5f, 4f, "%.2fx")) Changed();
+        if (Slider("Brightness", ref e.Brightness, 0.5f, 4f, Fresh(e).Brightness, "%.2fx")) Changed();
         Tip($"Brightens the image before it picks {what}. The game is mostly darker than mid-grey, " +
              "so above 1 uses more of the range.");
     }
@@ -513,7 +513,7 @@ internal sealed partial class ConfigWindow
 
         if (e.Cycle is not (CycleMode.InOrder or CycleMode.Random)) return;
 
-        if (ImGui.SliderFloat("Every", ref e.CycleSeconds, 0.2f, 30f, "%.1f s")) Changed();
+        if (Slider("Every", ref e.CycleSeconds, 0.2f, 30f, Fresh(e).CycleSeconds, "%.1f s")) Changed();
         Tip("How long each pick stays before the next.");
     }
 
@@ -527,14 +527,14 @@ internal sealed partial class ConfigWindow
 
     private void Softness(CensorEffect e)
     {
-        if (ImGui.SliderFloat("Soft edge (px)", ref e.Softness, 0f, EffectPainter.MaxSoftness, "%.1f")) Changed();
+        if (Slider("Soft edge (px)", ref e.Softness, 0f, EffectPainter.MaxSoftness, Fresh(e).Softness, "%.1f")) Changed();
         Tip("Fades the silhouette's edge out over this many pixels. 0 = a crisp edge, still smoothed " +
              "(anti-aliased). Needs \"Draw under the game's UI\".");
     }
 
     private void Opacity(CensorEffect e)
     {
-        if (ImGui.SliderFloat("Opacity", ref e.Opacity, 0f, 1f)) Changed();
+        if (Slider("Opacity", ref e.Opacity, 0f, 1f, Fresh(e).Opacity)) Changed();
         Tip("Fades the whole layer: 0 = invisible, 1 = solid. Faded layers let what's under them show.");
     }
 
@@ -546,14 +546,14 @@ internal sealed partial class ConfigWindow
 
     private void Outline(CensorEffect e, float max)
     {
-        if (ImGui.SliderFloat("Outline (px)", ref e.OutlineWidth, 0f, max)) Changed();
+        if (Slider("Outline (px)", ref e.OutlineWidth, 0f, max, Fresh(e).OutlineWidth)) Changed();
         Tip("A line around the edge, in pixels. 0 = none.");
         if (e.OutlineWidth > 0f && ColourEdit("Outline colour", ref e.OutlineColor)) Changed();
     }
 
     private void Angle(CensorEffect e)
     {
-        if (ImGui.SliderFloat("Angle", ref e.Angle, -180f, 180f, "%.0f deg")) Changed();
+        if (Slider("Angle", ref e.Angle, -180f, 180f, Fresh(e).Angle, "%.0f deg")) Changed();
         Tip("Turns the layer, in degrees clockwise.");
         if (ImGui.Checkbox("Follow the body", ref e.FollowBody)) Changed();
         Tip("Measure the angle from the character's left-right axis instead of the screen, so it " +

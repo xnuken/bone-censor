@@ -45,13 +45,13 @@ internal sealed partial class ConfigWindow
         EndLock(locked);
         Heading("Range");
 
-        if (ImGui.SliderFloat("Max distance (m)", ref own.MaxDistance, 2f, 60f)) Changed();
+        if (Slider("Max distance (m)", ref own.MaxDistance, 2f, 60f, Defaults.MaxDistance)) Changed();
         Tip("Characters further than this from you aren't censored. Lower it to save frame time " +
              "in crowds.");
 
         if (Advanced)
         {
-            if (ImGui.SliderInt("Max regions per frame", ref own.MaxRegionsPerFrame, 4, 256)) Changed();
+            if (Slider("Max regions per frame", ref own.MaxRegionsPerFrame, 4, 256, Defaults.MaxRegionsPerFrame)) Changed();
             Tip("Hard cap on the pieces drawn per frame, so crowds can't stall the game. The Debug tab " +
                  "shows how often it's reached.");
 
@@ -216,7 +216,7 @@ internal sealed partial class ConfigWindow
              "condition, in the Regions tab.");
 
         var mb = (int)cfg.MinBust;
-        if (ImGui.SliderInt("Minimum bust slider", ref mb, 0, 100))
+        if (Slider("Minimum bust slider", ref mb, 0, 100, Defaults.MinBust))
         {
             cfg.MinBust = (byte)mb;
             Changed();

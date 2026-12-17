@@ -454,7 +454,7 @@ internal sealed partial class ConfigWindow : Window
         }
 
         tipFrame = frame;
-        if (now - tipSince >= TipDelay) WrappedTooltip(text);
+        if (now - tipSince >= TipDelay) WrappedTooltip(text + ResetHint());
     }
 
     private const double TipDelay = 0.35;

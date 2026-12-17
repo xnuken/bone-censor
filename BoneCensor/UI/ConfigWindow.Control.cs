@@ -293,7 +293,7 @@ internal sealed partial class ConfigWindow
 
         if (!c.Live) return;
 
-        if (ImGui.SliderInt("Check every (seconds)", ref c.PollSeconds, LiveControl.MinPollSeconds, LiveControl.MaxPollSeconds))
+        if (Slider("Check every (seconds)", ref c.PollSeconds, LiveControl.MinPollSeconds, LiveControl.MaxPollSeconds, Defaults.Control.PollSeconds))
             Changed();
         Tip("How long a new code can take to reach you. Each check is one request to the relay: " +
             "checking every 5 seconds makes 720 an hour while you're logged in. Checking less often " +

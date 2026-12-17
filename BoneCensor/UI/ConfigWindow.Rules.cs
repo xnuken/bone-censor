@@ -388,7 +388,7 @@ internal sealed partial class ConfigWindow
             Tip("Flips the offset's X when the bone is a right-side one (its name ends in _r). Leave it " +
                  "off when left and right are separate regions.");
 
-            if (ImGui.SliderFloat("Bust sensitivity", ref rule.BustSensitivity, 0f, 1f)) Changed();
+            if (Slider("Bust sensitivity", ref rule.BustSensitivity, 0f, 1f, RuleDefaults.BustSensitivity)) Changed();
             Tip("Grows the offset and radius with the vanilla bust slider above its middle, and shrinks " +
                  "them below it. ~0.4 on chest regions, 0 elsewhere.");
 
@@ -463,8 +463,7 @@ internal sealed partial class ConfigWindow
              "Hotdog has a penis; one with both has both. Without any, as on a vanilla body, it goes by body " +
              "type. With Body part on Genitals, stickers and captions follow it the same way.");
 
-        if (ImGui.SliderInt("Only if skin shows (%)", ref rule.MinSkinPercent, 0, 100,
-                            rule.MinSkinPercent == 0 ? "always" : "%d%%"))
+        if (Slider("Only if skin shows (%)", ref rule.MinSkinPercent, 0, 100, RuleDefaults.MinSkinPercent, rule.MinSkinPercent == 0 ? "always" : "%d%%"))
         {
             rule.MinSkinPercent = Math.Clamp(rule.MinSkinPercent, 0, 100);
             Changed();
