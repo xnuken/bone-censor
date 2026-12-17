@@ -23,6 +23,7 @@ internal sealed partial class ConfigWindow : Window
     private readonly MeshCover meshCover;
     private readonly AutoFit autoFit;
     private readonly Genitals genitals;
+    private readonly MoodlesIpc moodles;
     private readonly EffectPainter painter;
     private readonly CensorRenderer renderer;
     private readonly FrameCost cost;
@@ -110,7 +111,7 @@ internal sealed partial class ConfigWindow : Window
     };
 
     public ConfigWindow(Configuration cfg, Occlusion occlusion, MeshCover meshCover, AutoFit autoFit, Genitals genitals,
-                        EffectPainter painter,
+                        MoodlesIpc moodles, EffectPainter painter,
                         FrameCost cost, CensorRenderer renderer, LiveControl live, ThemeFonts? themeFonts)
         : base("BoneCensor###bonecensor")
     {
@@ -119,6 +120,7 @@ internal sealed partial class ConfigWindow : Window
         this.meshCover = meshCover;
         this.autoFit = autoFit;
         this.genitals = genitals;
+        this.moodles = moodles;
         this.painter = painter;
         this.cost = cost;
         this.renderer = renderer;
@@ -165,6 +167,7 @@ internal sealed partial class ConfigWindow : Window
 
         fileDialog.Draw();
         DrawPackQuestion();
+        DrawMoodleNotices();
     }
 
     public override void OnClose()

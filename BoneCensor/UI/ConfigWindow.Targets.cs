@@ -42,6 +42,8 @@ internal sealed partial class ConfigWindow
         if (cfg.Filter is TargetFilter.Whitelist or TargetFilter.Blacklist)
             DrawNameList();
 
+        if (own.Moodles.Enabled) DrawMoodleScope();
+
         EndLock(locked);
         Heading("Range");
 

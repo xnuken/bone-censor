@@ -129,10 +129,15 @@ internal sealed partial class CensorRenderer
         if (chr.ObjectKind is not (ObjectKind.Pc or ObjectKind.BattleNpc or ObjectKind.EventNpc or ObjectKind.Cutscene))
             return $"{chr.ObjectKind} characters are never censored";
 
-        var player = cfg.PlayersOnly || cfg.Rules.Exists(r => r.Players.Count > 0) ? copies.PlayerFor(chr) : null;
+        var byMoodle = moodles.Active && (cfg.MoodlesCensor.Count > 0 || cfg.MoodlesSkip.Count > 0);
+        var player = cfg.PlayersOnly || byMoodle || cfg.Rules.Exists(r => r.Players.Count > 0) ? copies.PlayerFor(chr) : null;
         if (cfg.PlayersOnly && player == null) return "Scope: players only, and this isn't one (or a copy of one)";
 
-        if (!ShouldCensor(chr, me.GameObjectId))
+        if (byMoodle && !ShouldCensor(chr, player, me.GameObjectId, true) &&
+            ShouldCensor(chr, player, me.GameObjectId, false))
+            return "Scope: they show a moodle from \"Don't censor anyone showing\"";
+
+        if (!ShouldCensor(chr, player, me.GameObjectId, byMoodle))
             return cfg.Filter switch
             {
                 TargetFilter.EveryoneButMe => "Scope: everyone but me, and this is you",

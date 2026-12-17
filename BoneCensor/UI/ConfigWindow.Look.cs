@@ -150,6 +150,8 @@ internal sealed partial class ConfigWindow
         Heading("This window");
         DrawLookSettings();
 
+        DrawMoodleSettings();
+
         Heading("Where it's kept");
         ImGui.PushStyleColor(ImGuiCol.Text, ThemeStyle.P.Paper2);
         ImGui.TextWrapped("Settings file: " + Svc.Pi.ConfigFile.FullName);

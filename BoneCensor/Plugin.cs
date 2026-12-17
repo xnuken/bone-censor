@@ -22,6 +22,8 @@ public sealed class Plugin : IDalamudPlugin
     private readonly ThemeFonts? themeFonts;
     private readonly LiveControl live;
     private readonly PlayerMenu menu;
+    private readonly MoodlesIpc moodles;
+    private readonly MoodleWatch moodleWatch;
 
     public Plugin(IDalamudPluginInterface pi)
     {
@@ -38,13 +40,15 @@ public sealed class Plugin : IDalamudPlugin
         meshCover = new MeshCover(cfg);
         autoFit   = new AutoFit(cfg);
         genitals  = new Genitals();
+        moodles   = new MoodlesIpc(cfg);
+        moodleWatch = new MoodleWatch(cfg, moodles);
         painter   = new EffectPainter(cost);
-        renderer  = new CensorRenderer(cfg, occlusion, meshCover, autoFit, genitals, painter, cost);
+        renderer  = new CensorRenderer(cfg, occlusion, meshCover, autoFit, genitals, moodles, painter, cost);
 
         live      = new LiveControl(cfg);
 
         themeFonts = MakeFonts(pi);
-        window = new ConfigWindow(cfg, occlusion, meshCover, autoFit, genitals, painter, cost, renderer, live, themeFonts);
+        window = new ConfigWindow(cfg, occlusion, meshCover, autoFit, genitals, moodles, painter, cost, renderer, live, themeFonts);
         windows.AddWindow(window);
         windows.AddWindow(window.Picker);
         status = new StatusEntry(cfg, renderer, cost, OpenUi);
@@ -144,6 +148,18 @@ public sealed class Plugin : IDalamudPlugin
             Svc.Log.Error(ex, "BoneCensor live control failed");
         }
 
+        // What's on you first, so it can still be taken off in the frame
+        // the integration is turned off.
+        try
+        {
+            moodleWatch.Update();
+            moodles.Update();
+        }
+        catch (Exception ex)
+        {
+            Svc.Log.Error(ex, "BoneCensor Moodles update failed");
+        }
+
         windows.Draw();
     }
 
@@ -212,6 +228,8 @@ public sealed class Plugin : IDalamudPlugin
         status.Dispose();
         menu.Dispose();
         live.Dispose();
+        moodleWatch.Dispose();
+        moodles.Dispose();
         painter.Dispose();
         cfg.Save();
         Tracy.Stop();

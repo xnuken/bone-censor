@@ -16,6 +16,7 @@ internal sealed partial class CensorRenderer
     private readonly MeshCover meshCover;
     private readonly AutoFit autoFit;
     private readonly Genitals genitals;
+    private readonly MoodlesIpc moodles;
     private readonly EffectPainter painter;
     private readonly List<Vector2> coverScratch = new(32);
     private readonly List<Blob> blobs = new(16);
@@ -63,8 +64,9 @@ internal sealed partial class CensorRenderer
     public string Paused { get; private set; } = string.Empty;
 
     public CensorRenderer(Configuration cfg, Occlusion occlusion, MeshCover meshCover, AutoFit autoFit, Genitals genitals,
-                          EffectPainter painter, FrameCost cost)
+                          MoodlesIpc moodles, EffectPainter painter, FrameCost cost)
     {
+        this.moodles = moodles;
         this.cfg = cfg;
         this.occlusion = occlusion;
         this.meshCover = meshCover;
@@ -154,6 +156,7 @@ internal sealed partial class CensorRenderer
         // the camera can sit well back from you, by other characters.
         cost.Enter(FrameCost.Stage.FindTargets);
         targets.Clear();
+        var byMoodle = moodles.Active && (cfg.MoodlesCensor.Count > 0 || cfg.MoodlesSkip.Count > 0);
         foreach (var obj in Svc.Objects)
         {
             if (obj is not ICharacter chr) continue;
@@ -170,9 +173,9 @@ internal sealed partial class CensorRenderer
             }
 
             // A cutscene or group pose copy of a player counts as that player.
-            var player = cfg.PlayersOnly || anyPlayerOverrides ? copies.PlayerFor(chr) : null;
+            var player = cfg.PlayersOnly || anyPlayerOverrides || byMoodle ? copies.PlayerFor(chr) : null;
             if (cfg.PlayersOnly && player == null) continue;
-            if (!ShouldCensor(chr, me.GameObjectId)) continue;
+            if (!ShouldCensor(chr, player, me.GameObjectId, byMoodle)) continue;
 
             var traits = CharacterTraits.Read(chr);
             if (!traits.Passes(cfg)) continue;
@@ -649,9 +652,11 @@ internal sealed partial class CensorRenderer
         return null;
     }
 
-    private bool ShouldCensor(ICharacter chr, ulong myId)
+    /// By the Who filter, then, with `byMoodle`, by the moodles the
+    /// player shows (a cutscene or group pose copy shows its player's).
+    private bool ShouldCensor(ICharacter chr, ICharacter? player, ulong myId, bool byMoodle)
     {
-        return cfg.Filter switch
+        var byFilter = cfg.Filter switch
         {
             TargetFilter.Everyone      => true,
             TargetFilter.EveryoneButMe => !copies.IsMe(chr, myId),
@@ -659,6 +664,14 @@ internal sealed partial class CensorRenderer
             TargetFilter.Blacklist     => !cfg.NameList.Contains(NameCache.Name(chr)),
             _ => false,
         };
+
+        // Only players have moodles; nothing to look up that can't change it.
+        if (!byMoodle || player == null) return byFilter;
+        if (byFilter ? cfg.MoodlesSkip.Count == 0 : cfg.MoodlesCensor.Count == 0) return byFilter;
+
+        var showing = moodles.Showing(player);
+        return MoodleMatch.Decide(byFilter, MoodleMatch.Any(showing, cfg.MoodlesCensor),
+                                  MoodleMatch.Any(showing, cfg.MoodlesSkip));
     }
 
     // --- projection -------------------------------------------------------

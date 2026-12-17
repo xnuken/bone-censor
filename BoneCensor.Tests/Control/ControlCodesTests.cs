@@ -14,6 +14,8 @@ public class ControlCodesTests
             NameList = { "Some One" },
             MinBust = 40,
             DisableInGpose = true,
+            MoodlesCensor = { "Censor Me" },
+            MoodlesSkip = { "[color=red]Not Me[/color]", "not me" },
         };
         var style = new CensorStyle { Name = "Bars", Effects = { new CensorEffect { Kind = EffectKind.Bars } } };
         cfg.Styles.Add(style);
@@ -48,6 +50,8 @@ public class ControlCodesTests
         Assert.Equal(new[] { "Some One" }, mine.NameList);
         Assert.Equal(40, mine.MinBust);
         Assert.True(mine.DisableInGpose);
+        Assert.Equal(new[] { "Censor Me" }, mine.MoodlesCensor);
+        Assert.Equal(new[] { "Not Me" }, mine.MoodlesSkip);   // plain, once
         Assert.Equal("Boss", mine.Control.ControllerName);
         Assert.Equal(3, mine.Rules.Count);    // regions weren't sent
     }

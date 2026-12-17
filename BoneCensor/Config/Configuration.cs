@@ -208,6 +208,14 @@ public class Configuration : IPluginConfiguration
     /// group pose use; NPCs are skipped before the filter above runs.
     public bool PlayersOnly = true;
 
+    /// Moodle titles: characters showing one are censored whatever the
+    /// filter says. Only while Moodles.Enabled is on. See MoodleMatch.
+    public List<string> MoodlesCensor = new();
+
+    /// Moodle titles: characters showing one aren't censored, unless they
+    /// also show one of MoodlesCensor. Only while Moodles.Enabled is on.
+    public List<string> MoodlesSkip = new();
+
     // ================= performance =================
 
     public float MaxDistance = 30f;
@@ -301,6 +309,11 @@ public class Configuration : IPluginConfiguration
 
     /// Someone else setting parts of these settings with signed codes.
     public ControlSettings Control = new();
+
+    // ================= moodles =================
+
+    /// Using the Moodles plugin; all off by default.
+    public MoodleSettings Moodles = new();
 
     // ================= profiles =================
 

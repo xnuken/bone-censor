@@ -361,6 +361,8 @@ internal static class ControlCodes
                 FailSafeFullBody = w.FailSafeFullBody,
                 DisableInCutscene = w.DisableInCutscene,
                 DisableInGpose = w.DisableInGpose,
+                MoodlesCensor = MoodleMatch.Clean(w.MoodlesCensor),
+                MoodlesSkip = MoodleMatch.Clean(w.MoodlesSkip),
             };
         }
         else
@@ -635,6 +637,10 @@ public class WhoSettings
     public bool DisableInCutscene;
     public bool DisableInGpose;
 
+    /// Moodle titles that censor, or leave out, whoever shows one.
+    public List<string> MoodlesCensor = new();
+    public List<string> MoodlesSkip = new();
+
     public static WhoSettings From(Configuration cfg) => new()
     {
         Filter = cfg.Filter,
@@ -648,6 +654,8 @@ public class WhoSettings
         FailSafeFullBody = cfg.FailSafeFullBody,
         DisableInCutscene = cfg.DisableInCutscene,
         DisableInGpose = cfg.DisableInGpose,
+        MoodlesCensor = new List<string>(cfg.MoodlesCensor),
+        MoodlesSkip = new List<string>(cfg.MoodlesSkip),
     };
 
     public void ApplyTo(Configuration cfg)
@@ -663,5 +671,7 @@ public class WhoSettings
         cfg.FailSafeFullBody = FailSafeFullBody;
         cfg.DisableInCutscene = DisableInCutscene;
         cfg.DisableInGpose = DisableInGpose;
+        cfg.MoodlesCensor = new List<string>(MoodlesCensor ?? new List<string>());
+        cfg.MoodlesSkip = new List<string>(MoodlesSkip ?? new List<string>());
     }
 }
