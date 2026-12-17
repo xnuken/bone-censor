@@ -473,7 +473,7 @@ internal sealed partial class ConfigWindow
                 foreach (var i in order)
                 {
                     if (stageMs[i] < 0.01) continue;
-                    Row(FrameCost.StageNames[i], $"{stageMs[i]:0.00} ms", s.AvgMs > 0 ? $"{stageMs[i] / s.AvgMs:P0}" : "");
+                    Row(char.ToUpperInvariant(FrameCost.StageNames[i][0]) + FrameCost.StageNames[i][1..], $"{stageMs[i]:0.00} ms", s.AvgMs > 0 ? $"{stageMs[i] / s.AvgMs:P0}" : "");
                 }
             }
 

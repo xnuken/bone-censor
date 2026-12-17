@@ -353,11 +353,15 @@ internal sealed partial class ConfigWindow : Window
         ImGui.PopStyleColor();
     }
 
-    /// A label to the right of the control just drawn, where ImGui puts its
-    /// own, for controls drawn by hand (Ui.Segmented) that have none.
-    private static void SideLabel(string text)
+    /// A label for a row of controls with none of their own (Ui.Segmented,
+    /// a row of checkboxes), in the column ImGui puts its labels in: the
+    /// control width on from where the row started (`rowStart`, the cursor's
+    /// X before the row). Just after the row when it runs past that column.
+    private static void SideLabel(string text, float rowStart)
     {
-        ImGui.SameLine(0f, ImGui.GetStyle().ItemInnerSpacing.X);
+        var column = rowStart + ImGui.CalcItemWidth() + ImGui.GetStyle().ItemInnerSpacing.X;
+        ImGui.SameLine();
+        if (ImGui.GetCursorPosX() < column) ImGui.SameLine(column);
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted(text);
     }

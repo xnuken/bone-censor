@@ -397,8 +397,9 @@ internal sealed partial class ConfigWindow
 
         DrawCodeSource();
 
+        var row = ImGui.GetCursorPosX();
         if (AreaChecks("send", ref c.Send, " Only the parts they let you set are applied.")) Changed();
-        SideLabel("Parts");
+        SideLabel("Parts codes set", row);
 
         var lasts = Array.IndexOf(DurationMinutes, c.SendMinutes);
         if (lasts < 0) lasts = 0;

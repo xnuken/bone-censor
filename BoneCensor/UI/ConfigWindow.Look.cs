@@ -149,8 +149,9 @@ internal sealed partial class ConfigWindow
             if (ImGui.ColorEdit3("Accent", ref own.CustomAccent, ImGuiColorEditFlags.NoInputs)) Changed();
         }
 
+        var row = ImGui.GetCursorPosX();
         if (Ui.Segmented("titles", ref own.TitleFont, (TitleFont.Serif, "Serif"), (TitleFont.Mono, "Mono"), (TitleFont.Terminal, "Terminal"))) Changed();
-        SideLabel("Titles");
+        SideLabel("Titles", row);
         Tip("The typeface of page titles.");
         if (Ui.Segmented("reveal", ref own.Reveal, (RevealMode.Ascii, "ASCII"), (RevealMode.Bar, "Bar"), (RevealMode.Off, "Off")))
         {
@@ -159,7 +160,7 @@ internal sealed partial class ConfigWindow
             Reveal.Restart();
         }
 
-        SideLabel("Reveal");
+        SideLabel("Reveal", row);
         Tip("How a page title appears when you open its tab.");
 
         ImGui.Spacing();
