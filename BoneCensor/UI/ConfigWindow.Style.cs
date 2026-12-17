@@ -15,10 +15,6 @@ internal sealed partial class ConfigWindow
                                                          "ASCII", "Halftone", "Crystallize", "Swirl", "Frosted glass",
                                                          "Thermal", "Sketch", "CRT" };
 
-    /// KindLabels for ImGui.Combo (the add-layer picker); made from them so
-    /// a new kind can't be left out of one.
-    private static readonly string KindNames = string.Join('\0', KindLabels) + '\0';
-
     /// Hover text for each kind, in KindLabels order.
     private static readonly string[] KindAbout =
     {
@@ -62,7 +58,6 @@ internal sealed partial class ConfigWindow
     // Result of the last copy, paste or import, shown under the buttons.
     private string shareNote = string.Empty;
     private Guid? shareNoteRule;    // null = the Looks tab's
-    private int presetPick;
 
     // The last style deleted and where it was, for Undo. Rules keep the
     // deleted style's Id, so they link back to it when it returns.
@@ -160,7 +155,7 @@ internal sealed partial class ConfigWindow
 
             ImGui.Spacing();
             ImGui.Separator();
-            ImGui.Spacing();
+            ImGui.TextDisabled("Files");
             if (ImGui.Selectable("Sticker packs###packs", showPacks)) showPacks = true;
             Tip("The .pstp packs you've imported: open or delete them.");
         }
@@ -331,33 +326,26 @@ internal sealed partial class ConfigWindow
             "or imported the same pack.");
 
         ImGui.SameLine();
-        var presets = StylePresets.All;
-        presetPick = Math.Clamp(presetPick, 0, presets.Length - 1);
-        ImGui.SetNextItemWidth(Px(180f));
-        if (ImGui.BeginCombo("##preset", presets[presetPick].Name))
+        if (ImGui.Button("Ready-made styles...")) ImGui.OpenPopup("##presets");
+        Tip("Adds one of the styles that come with BoneCensor to your styles. No region changes until you " +
+            "link it to the style. Hover one in the list for what it does.");
+        if (!ImGui.BeginPopup("##presets")) return;
+
+        foreach (var preset in StylePresets.All)
         {
-            for (var i = 0; i < presets.Length; i++)
+            if (ImGui.Selectable(preset.Name))
             {
-                if (ImGui.Selectable(presets[i].Name, i == presetPick)) presetPick = i;
-                Tip(presets[i].About);
+                var added = new CensorStyle { Name = preset.Name, Effects = preset.Make() };
+                cfg.Styles.Add(added);
+                Select(added.Id);
+                Note($"Added \"{preset.Name}\". Link regions to it from the Regions tab, under Look.");
+                Changed();
             }
 
-            ImGui.EndCombo();
+            Tip(preset.About);
         }
 
-        ImGui.SameLine();
-        if (ImGui.Button("Add ready-made style"))
-        {
-            var preset = presets[presetPick];
-            var added = new CensorStyle { Name = preset.Name, Effects = preset.Make() };
-            cfg.Styles.Add(added);
-            Select(added.Id);
-            Note($"Added \"{preset.Name}\". Link regions to it from the Regions tab, under Look.");
-            Changed();
-        }
-
-        Tip("Adds the ready-made style picked on the left to your styles. No region changes until you " +
-            "link it to the style. Hover a style in the drop-down for what it does.");
+        ImGui.EndPopup();
     }
 
     private void Note(string note, Guid? rule = null)
@@ -493,35 +481,59 @@ internal sealed partial class ConfigWindow
 
         int? remove = null, up = null, down = null;
 
+        // Each layer's row is a table of its own, so the layer's settings can
+        // go under it at full width; the fixed columns line the rows up.
+        var width = MathF.Min(ImGui.GetContentRegionAvail().X, ImGui.CalcItemWidth() + Px(180f));
         for (var i = 0; i < stack.Count; i++)
         {
             var e = stack[i];
             ImGui.PushID($"fx{i}");
 
-            if (ImGui.Checkbox("##on", ref e.Enabled)) Changed();
-            Tip("Layer on or off. Off layers aren't drawn.");
-            ImGui.SameLine();
-            var open = ImGui.TreeNode($"{i + 1}. {KindLabels[(int)e.Kind]}###node");
+            var open = false;
+            if (ImGui.BeginTable("##layer", 3, ImGuiTableFlags.SizingFixedFit, new Vector2(width, 0f)))
+            {
+                ImGui.TableSetupColumn("##name", ImGuiTableColumnFlags.WidthStretch);
+                ImGui.TableSetupColumn("##move", ImGuiTableColumnFlags.WidthFixed);
+                ImGui.TableSetupColumn("##remove", ImGuiTableColumnFlags.WidthFixed);
+                ImGui.TableNextRow();
 
-            ImGui.SameLine();
-            if (i == 0) ImGui.BeginDisabled();
-            if (ImGui.ArrowButton("##up", ImGuiDir.Up)) up = i;
-            Tip("Move up: drawn earlier, under the layers below it.");
-            if (i == 0) ImGui.EndDisabled();
+                ImGui.TableNextColumn();
+                if (ImGui.Checkbox("##on", ref e.Enabled)) Changed();
+                Tip(e.Enabled ? "On - click to turn this layer off" : "Off - click to turn it on. Off layers aren't drawn.");
+                ImGui.SameLine();
+                if (!e.Enabled) ImGui.PushStyleColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]);
+                open = ImGui.TreeNodeEx($"{i + 1}. {KindLabels[(int)e.Kind]}###node",
+                                        ImGuiTreeNodeFlags.NoTreePushOnOpen | ImGuiTreeNodeFlags.SpanAvailWidth |
+                                        ImGuiTreeNodeFlags.FramePadding);
+                if (!e.Enabled) ImGui.PopStyleColor();
+                Tip(KindAbout[(int)e.Kind]);
 
-            ImGui.SameLine();
-            if (i == stack.Count - 1) ImGui.BeginDisabled();
-            if (ImGui.ArrowButton("##down", ImGuiDir.Down)) down = i;
-            Tip("Move down: drawn later, over the layers above it.");
-            if (i == stack.Count - 1) ImGui.EndDisabled();
+                ImGui.TableNextColumn();
+                if (i == 0) ImGui.BeginDisabled();
+                if (ImGui.ArrowButton("##up", ImGuiDir.Up)) up = i;
+                if (i == 0) ImGui.EndDisabled();
+                Tip("Move up: drawn earlier, under the layers below it.");
 
-            ImGui.SameLine();
-            if (ImGui.SmallButton("Remove")) remove = i;
+                ImGui.SameLine();
+                if (i == stack.Count - 1) ImGui.BeginDisabled();
+                if (ImGui.ArrowButton("##down", ImGuiDir.Down)) down = i;
+                if (i == stack.Count - 1) ImGui.EndDisabled();
+                Tip("Move down: drawn later, over the layers above it.");
+
+                ImGui.TableNextColumn();
+                ImGui.Dummy(new Vector2(Px(8f), 0f));
+                ImGui.SameLine();
+                if (ImGui.Button("Remove")) remove = i;
+
+                ImGui.EndTable();
+            }
 
             if (open)
             {
+                ImGui.Indent();
                 DrawEffect(e);
-                ImGui.TreePop();
+                ImGui.Unindent();
+                ImGui.Spacing();
             }
 
             ImGui.PopID();
@@ -531,17 +543,24 @@ internal sealed partial class ConfigWindow
         if (up is { } u) { (stack[u - 1], stack[u]) = (stack[u], stack[u - 1]); Changed(); }
         if (down is { } d) { (stack[d + 1], stack[d]) = (stack[d], stack[d + 1]); Changed(); }
 
-        ImGui.SetNextItemWidth(Px(140f));
-        ImGui.Combo("##addkind", ref addKind, KindNames);
-        ImGui.SameLine();
-        if (ImGui.Button("Add layer"))
+        ImGui.Spacing();
+        if (ImGui.Button("Add layer...")) ImGui.OpenPopup("##addlayer");
+        Tip("Adds a layer at the end of the list, so it's drawn over the others.");
+        if (ImGui.BeginPopup("##addlayer"))
         {
-            stack.Add(CensorEffect.Create((EffectKind)addKind));
-            Changed();
-        }
+            for (var k = 0; k < KindLabels.Length; k++)
+            {
+                if (ImGui.Selectable(KindLabels[k]))
+                {
+                    stack.Add(CensorEffect.Create((EffectKind)k));
+                    Changed();
+                }
 
-        Tip("Adds a layer of the kind picked on the left at the end of the list, so it's drawn " +
-             "over the others.");
+                Tip(KindAbout[k]);
+            }
+
+            ImGui.EndPopup();
+        }
 
         if (stack.Count == 0 || !stack.Exists(e => e.Enabled))
             ImGui.TextDisabled("No layers on: regions fall back to a plain blur, so nothing is left uncovered.");

@@ -212,7 +212,7 @@ internal sealed partial class ConfigWindow
             case EffectKind.Blur:
                 if (ImGui.SliderFloat("Strength", ref e.BlurStrength, 0.5f, 16f)) Changed();
                 Tip("How blurry. Dalamud's own default is 1.5.");
-                if (ImGui.ColorEdit4("Tint", ref e.Tint)) Changed();
+                if (ColourEdit("Tint", ref e.Tint)) Changed();
                 Tip("Colour laid over the blur; its alpha sets how strong. A blur can't be faded " +
                      "out, so this is how to make it lighter or darker.");
                 if (ImGui.SliderFloat("Grain", ref e.Grain, 0f, 1f)) Changed();
@@ -222,7 +222,7 @@ internal sealed partial class ConfigWindow
             case EffectKind.Mosaic:
                 if (ImGui.SliderFloat("Blur strength", ref e.BlurStrength, 4f, 16f)) Changed();
                 Tip("How blurry the image under the grid is.");
-                if (ImGui.ColorEdit4("Tint", ref e.Tint)) Changed();
+                if (ColourEdit("Tint", ref e.Tint)) Changed();
                 Tip("Colour laid over the blur; its alpha sets how strong.");
                 if (ImGui.SliderFloat("Cell (px)", ref e.CellSize, 3f, 48f)) Changed();
                 Tip("Size of the grid's cells, in screen pixels.");
@@ -280,7 +280,7 @@ internal sealed partial class ConfigWindow
                 var stickerPath = StickerPaths.Resolve(e.Path);
                 if (e.Path.Length > 0 && !System.IO.File.Exists(stickerPath) && !System.IO.Directory.Exists(stickerPath))
                     ImGui.TextDisabled("Not found - falls back to the fill colour.");
-                if (ImGui.ColorEdit4("Fill if missing", ref e.Color)) Changed();
+                if (ColourEdit("Fill if missing", ref e.Color)) Changed();
                 Tip("Fills the region, fully opaque, whenever there's no image to show: the file is " +
                      "missing, can't be read, or is still loading. So the region is never left bare.");
                 Opacity(e);
@@ -299,7 +299,7 @@ internal sealed partial class ConfigWindow
                 break;
 
             case EffectKind.Noise:
-                if (ImGui.ColorEdit4("Tint", ref e.Color)) Changed();
+                if (ColourEdit("Tint", ref e.Color)) Changed();
                 Tip("Colour the grain is multiplied by. White keeps it as it is.");
                 Opacity(e);
                 if (ImGui.SliderFloat("Grain (px)", ref e.GrainSize, 1f, 12f)) Changed();
@@ -352,7 +352,7 @@ internal sealed partial class ConfigWindow
                 Tip("A drop shadow behind the text, to keep it readable on any background.");
                 if (e.Shadow)
                 {
-                    if (ImGui.ColorEdit4("Shadow colour", ref e.ShadowColor)) Changed();
+                    if (ColourEdit("Shadow colour", ref e.ShadowColor)) Changed();
                     if (ImGui.SliderFloat2("Shadow offset", ref e.ShadowOffset, -0.3f, 0.3f, "%.2f")) Changed();
                     Tip("Right and down, as a share of the text's height. It keeps falling the same " +
                          "way on screen when the text turns.");
@@ -429,7 +429,7 @@ internal sealed partial class ConfigWindow
                 if (ImGui.SliderFloat("Spread (px)", ref e.Spread, 1f, 48f, "%.0f")) Changed();
                 Tip("How far away each grain takes its colour from. Higher hides more.");
                 Cell(e, 1f, 12f, "Size of each grain of the glass, in screen pixels.");
-                if (ImGui.ColorEdit4("Frost", ref e.Frost)) Changed();
+                if (ColourEdit("Frost", ref e.Frost)) Changed();
                 Tip("Colour laid over the glass; its alpha sets how strong.");
                 Opacity(e);
                 break;
@@ -446,7 +446,7 @@ internal sealed partial class ConfigWindow
                 Tip("Thicker, rougher lines that leave out more of the fine detail.");
                 if (ImGui.SliderFloat("Edge strength", ref e.EdgeGain, 0.5f, 10f, "%.1f")) Changed();
                 Tip("Higher draws fainter edges too.");
-                if (ImGui.ColorEdit4("Ink", ref e.Ink)) Changed();
+                if (ColourEdit("Ink", ref e.Ink)) Changed();
                 Backdrop(e);
                 Opacity(e);
                 break;
@@ -478,12 +478,12 @@ internal sealed partial class ConfigWindow
     {
         if (ImGui.Checkbox("One ink colour", ref e.UseInk)) Changed();
         Tip($"Draws the {what} in one colour instead of the image's own colours.");
-        if (e.UseInk && ImGui.ColorEdit4("Ink", ref e.Ink)) Changed();
+        if (e.UseInk && ColourEdit("Ink", ref e.Ink)) Changed();
     }
 
     private void Backdrop(CensorEffect e)
     {
-        if (ImGui.ColorEdit4("Background", ref e.Background)) Changed();
+        if (ColourEdit("Background", ref e.Background)) Changed();
         Tip("Behind the drawing. Lower its alpha to let the layers under this one show through.");
     }
 
@@ -540,7 +540,7 @@ internal sealed partial class ConfigWindow
 
     private void Colour(CensorEffect e, string what)
     {
-        if (ImGui.ColorEdit4("Colour", ref e.Color)) Changed();
+        if (ColourEdit("Colour", ref e.Color)) Changed();
         Tip($"{what}. Its alpha and Opacity both fade it.");
     }
 
@@ -548,7 +548,7 @@ internal sealed partial class ConfigWindow
     {
         if (ImGui.SliderFloat("Outline (px)", ref e.OutlineWidth, 0f, max)) Changed();
         Tip("A line around the edge, in pixels. 0 = none.");
-        if (e.OutlineWidth > 0f && ImGui.ColorEdit4("Outline colour", ref e.OutlineColor)) Changed();
+        if (e.OutlineWidth > 0f && ColourEdit("Outline colour", ref e.OutlineColor)) Changed();
     }
 
     private void Angle(CensorEffect e)

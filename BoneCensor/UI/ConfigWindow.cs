@@ -28,7 +28,6 @@ internal sealed partial class ConfigWindow : Window
     private readonly FrameCost cost;
     private readonly LiveControl live;
     private readonly List<Blob> previewBlobs = new(1);
-    private int addKind;
     private readonly Dictionary<string, BoneXf> browse = new(256, StringComparer.Ordinal);
     private string boneFilter = string.Empty;
 
@@ -329,6 +328,12 @@ internal sealed partial class ConfigWindow : Window
         ImGui.TextWrapped(text);
         ImGui.PopStyleColor();
     }
+
+    /// A colour as a swatch that opens a picker (with exact values in it),
+    /// instead of a row of number boxes.
+    private static bool ColourEdit(string label, ref Vector4 colour)
+        => ImGui.ColorEdit4(label, ref colour,
+                            ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.AlphaBar | ImGuiColorEditFlags.AlphaPreviewHalf);
 
     /// A caution about the setting above, wrapped, in the theme's warning colour.
     private static void Warning(string text)
