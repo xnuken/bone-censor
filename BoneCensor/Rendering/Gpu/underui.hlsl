@@ -104,7 +104,8 @@ cbuffer Mesh : register(b1)
 {
     uint BoneBase;       // this mesh's first bone in Bones
     float MinDepth;      // nearer than this (m) is clipped away
-    float2 MeshPad;
+    float Grow;          // silhouette: each triangle pushed out this far from its middle (display px)
+    float MeshPad;
     float4 Ndc;          // game clip x / w, y / w -> the render target's: xy * Ndc.xy + Ndc.zw
 };
 
@@ -160,6 +161,37 @@ float4 ps_arm_mesh_debug(MeshOut i) : SV_Target
              : abs(scene - i.depth) <= ArmDepth.z ? float3(0, 1, 0)
              : scene > i.depth ? float3(0.2, 0.4, 1) : float3(1, 0.1, 0.1);
     return float4(c, 0.5);
+}
+
+// A silhouette's triangles grown as on the CPU (UnderUi.BeginMask): each
+// corner pushed Grow display px away from its triangle's middle, so
+// neighbours overlap instead of leaving hairline seams. A triangle with a
+// corner that couldn't be posed, or at or behind the camera plane, is left
+// out, as on the CPU. Out as ImGui's vertices, for ps_mask.
+[maxvertexcount(3)]
+void gs_grow(triangle MeshOut i[3], inout TriangleStream<VsOut> s)
+{
+    if (!(i[0].depth >= MinDepth) || !(i[1].depth >= MinDepth) || !(i[2].depth >= MinDepth))
+        return;
+
+    float2 half_ = DisplaySize * 0.5;
+    float2 q[3];
+    [unroll]
+    for (int j = 0; j < 3; j++) q[j] = i[j].pos.xy / i[j].pos.w * half_;
+    float2 mid = (q[0] + q[1] + q[2]) / 3.0;
+
+    [unroll]
+    for (int k = 0; k < 3; k++)
+    {
+        float2 d = q[k] - mid;
+        float len = length(d);
+        float2 p = len > 1e-3 ? q[k] + d * (Grow / len) : q[k];
+        VsOut o;
+        o.pos = float4(p / half_, 0, 1);
+        o.uv = 0;
+        o.col = 1;
+        s.Append(o);
+    }
 }
 
 // A hole in an arm mask: what someone else's region censors stays censored.

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
@@ -27,14 +27,6 @@ internal sealed partial class EffectPainter
         var col = Colour(e.Color, e.Opacity);
         var tris = e.WholeBody ? t.BodyTris : t.SkinTris;
 
-        // Not known yet (models loading, mesh cover off, no skin found):
-        // the region's own outline, so it's still covered.
-        if (tris == null || tris.Count == 0)
-        {
-            foreach (var b in blobs) dl.AddRectFilled(b.Min, b.Max, col, b.Rounding);
-            return;
-        }
-
         // Under the UI: a fill cut to the shape, which gives it an
         // anti-aliased (or soft) edge and one even opacity where the body
         // overlaps itself.
@@ -45,6 +37,14 @@ internal sealed partial class EffectPainter
             fill.OutlineWidth = 0f;
             fill.Shape = e.WholeBody ? LayerShape.BodySilhouette : LayerShape.Silhouette;
             if (Cut(dl, regionBlobs, t, fill, e)) return;
+        }
+
+        // Not known yet (models loading, mesh cover off, no skin found):
+        // the region's own outline, so it's still covered.
+        if (tris == null || tris.Count == 0)
+        {
+            foreach (var b in blobs) dl.AddRectFilled(b.Min, b.Max, col, b.Rounding);
+            return;
         }
 
         if (e.WholeBody && !bodiesDrawn.Add((t.Owner, e))) return;
@@ -138,8 +138,11 @@ internal sealed partial class EffectPainter
         if (!body && !e.CutToSkin(t.Shape)) return false;
         if (under?.Is(dl) != true) return false;
 
+        // Posed on the GPU (a mesh and bones), else triangles on screen.
         var tris = body ? t.BodyTris : t.SkinTris;
-        if (tris == null || tris.Count == 0) return false;
+        var mesh = body ? t.BodyMesh : t.SkinMesh;
+        var gpu = mesh is { Blended: true, Count: > 0 } && t.Live != null;
+        if (!gpu && (tris == null || tris.Count == 0)) return false;
 
         // The whole body once per character, however many regions have it.
         if (body && !bodiesDrawn.Add((t.Owner, key ?? e))) return true;
@@ -155,22 +158,41 @@ internal sealed partial class EffectPainter
             // region that is itself a silhouette is taken as a circle.
             var shaped = e.Clone();
             shaped.Shape = t.Shape == RegionShape.Silhouette ? LayerShape.Circle : LayerShape.Region;
-            under.BeginMask(dl, tris, grow, soft);
+            if (gpu)
+            {
+                // The mask only matters under the layer: the region's
+                // outline, at the layer's size, and the soft edge past it.
+                var rLo = new Vector2(float.MaxValue);
+                var rHi = new Vector2(float.MinValue);
+                var size = MathF.Max(Math.Clamp(shaped.Size, 0.1f, 4f), 1f);
+                foreach (var b in regionBlobs)
+                {
+                    rLo = Vector2.Min(rLo, b.Centre - b.Half * size);
+                    rHi = Vector2.Max(rHi, b.Centre + b.Half * size);
+                }
+
+                var pad = new Vector2(grow + 1.5f * soft + 2f);
+                under.BeginMask(dl, mesh!, t.Live!, grow, soft, rLo - pad, rHi + pad);
+            }
+            else under.BeginMask(dl, tris!, grow, soft);
             PaintOne(dl, regionBlobs, t, shaped);
             under.EndMask(dl);
             return true;
         }
 
         // Triangles reaching past the screen don't need covering there.
+        // Posed on the GPU, the box comes from the bones instead.
         var lo = new Vector2(float.MaxValue);
         var hi = new Vector2(float.MinValue);
-        for (var i = 0; i < tris.Count; i++)
-        {
-            lo = Vector2.Min(lo, Vector2.Min(new Vector2(tris.Ax[i], tris.Ay[i]),
-                                             Vector2.Min(new Vector2(tris.Bx[i], tris.By[i]), new Vector2(tris.Cx[i], tris.Cy[i]))));
-            hi = Vector2.Max(hi, Vector2.Max(new Vector2(tris.Ax[i], tris.Ay[i]),
-                                             Vector2.Max(new Vector2(tris.Bx[i], tris.By[i]), new Vector2(tris.Cx[i], tris.Cy[i]))));
-        }
+        if (gpu) BonesBox(t.Live!, out lo, out hi);
+        else
+            for (var i = 0; i < tris!.Count; i++)
+            {
+                lo = Vector2.Min(lo, Vector2.Min(new Vector2(tris.Ax[i], tris.Ay[i]),
+                                                 Vector2.Min(new Vector2(tris.Bx[i], tris.By[i]), new Vector2(tris.Cx[i], tris.Cy[i]))));
+                hi = Vector2.Max(hi, Vector2.Max(new Vector2(tris.Ax[i], tris.Ay[i]),
+                                                 Vector2.Max(new Vector2(tris.Bx[i], tris.By[i]), new Vector2(tris.Cx[i], tris.Cy[i]))));
+            }
 
         var margin = grow + 1.5f * soft + 1f;
         lo = Vector2.Max(lo - new Vector2(margin), Projection.ViewMin);
@@ -187,10 +209,43 @@ internal sealed partial class EffectPainter
         cutBlobs.Clear();
         cutBlobs.Add(new Blob(lo, hi, 0f));
         var half = (hi - lo) * 0.5f;
-        under.BeginMask(dl, tris, grow, soft);
+        if (gpu) under.BeginMask(dl, mesh!, t.Live!, grow, soft, lo, hi);
+        else under.BeginMask(dl, tris!, grow, soft);
         PaintOne(dl, cutBlobs, t with { Origin = (lo + hi) * 0.5f, Extent = MathF.Max(half.X, half.Y) }, flat);
         under.EndMask(dl);
         return true;
+    }
+
+    /// How far (metres) a body's outline can reach past its bones: hair,
+    /// skirts, sleeves, a big body's curves.
+    private const float BodyPastBones = 0.35f;
+
+    private static readonly Vector3[] BoxAxes = { Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ };
+
+    /// The screen box a character's body can be in, from its bones and
+    /// BodyPastBones; the whole view when a bone is at or behind the camera
+    /// plane, where the body can reach anywhere on screen.
+    private static void BonesBox(IReadOnlyDictionary<string, BoneXf> live, out Vector2 lo, out Vector2 hi)
+    {
+        lo = new Vector2(float.MaxValue);
+        hi = new Vector2(float.MinValue);
+        foreach (var b in live.Values)
+        {
+            if (!Projection.WorldToScreen(b.Pos, out var s, out var z) || z - BodyPastBones < Projection.MinDepth)
+            {
+                lo = Projection.ViewMin;
+                hi = Projection.ViewMax;
+                return;
+            }
+
+            // BodyPastBones on screen there, the longest of the three axes.
+            var r = 0f;
+            foreach (var ax in BoxAxes)
+                if (Projection.WorldToScreen(b.Pos + ax * BodyPastBones, out var e, out _))
+                    r = MathF.Max(r, Vector2.Distance(s, e));
+            lo = Vector2.Min(lo, s - new Vector2(r));
+            hi = Vector2.Max(hi, s + new Vector2(r));
+        }
     }
 
     private static Vector2 Out(Vector2 p, Vector2 mid, float grow)

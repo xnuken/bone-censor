@@ -1,4 +1,4 @@
-using TerraFX.Interop.DirectX;
+﻿using TerraFX.Interop.DirectX;
 using TerraFX.Interop.Windows;
 
 namespace BoneCensor;
@@ -37,6 +37,7 @@ internal unsafe struct StateBlock
     private fixed ulong psCb[CbSlots];
     private fixed ulong vsCb[CbSlots];
     private fixed ulong vsSrv[Slots];
+    private fixed ulong gsCb[CbSlots];
     private RECT scissor;
     private uint scissorCount;
     private ID3D11Buffer* vb, ib;
@@ -84,6 +85,7 @@ internal unsafe struct StateBlock
         fixed (ulong* c = psCb) ctx->PSGetConstantBuffers(0, CbSlots, (ID3D11Buffer**)c);
         fixed (ulong* c = vsCb) ctx->VSGetConstantBuffers(0, CbSlots, (ID3D11Buffer**)c);
         fixed (ulong* v = vsSrv) ctx->VSGetShaderResources(0, Slots, (ID3D11ShaderResourceView**)v);
+        fixed (ulong* c = gsCb) ctx->GSGetConstantBuffers(0, CbSlots, (ID3D11Buffer**)c);
     }
 
     public void Restore(ID3D11DeviceContext* ctx)
@@ -112,12 +114,13 @@ internal unsafe struct StateBlock
         fixed (ulong* c = psCb) ctx->PSSetConstantBuffers(0, CbSlots, (ID3D11Buffer**)c);
         fixed (ulong* c = vsCb) ctx->VSSetConstantBuffers(0, CbSlots, (ID3D11Buffer**)c);
         fixed (ulong* v = vsSrv) ctx->VSSetShaderResources(0, Slots, (ID3D11ShaderResourceView**)v);
+        fixed (ulong* c = gsCb) ctx->GSSetConstantBuffers(0, CbSlots, (ID3D11Buffer**)c);
 
         // The Get* calls above AddRef'd everything they returned.
         Release(rtv0); Release(rtv1); Release(rtv2); Release(rtv3); Release(dsv);
         Release(vs); Release(ps); Release(layout); Release(blend); Release(depth); Release(raster);
         for (var i = 0; i < Slots; i++) { Release((IUnknown*)psSrv[i]); Release((IUnknown*)psSampler[i]); Release((IUnknown*)vsSrv[i]); }
-        for (var i = 0; i < CbSlots; i++) { Release((IUnknown*)psCb[i]); Release((IUnknown*)vsCb[i]); }
+        for (var i = 0; i < CbSlots; i++) { Release((IUnknown*)psCb[i]); Release((IUnknown*)vsCb[i]); Release((IUnknown*)gsCb[i]); }
         this = default;
     }
 

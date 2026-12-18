@@ -883,13 +883,24 @@ internal sealed partial class CensorRenderer
         // The model's triangles on screen, only for a stack with a Silhouette
         // layer or a layer cut to one.
         var cuts = painter.HasUnder && painter.Under.Active;
+        // Under the UI they're posed on the GPU: only the meshes go along.
         ScreenTris? skinTris = null, bodyTris = null;
+        PinnedTris? skinMesh = null, bodyMesh = null;
         cost.Enter(FrameCost.Stage.PoseSilhouette);
         foreach (var e in effects)
         {
             if (!e.Enabled) continue;
-            if (e.NeedsBody(cuts)) bodyTris ??= meshCover.BodyOnScreen(actor, bones);
-            if (e.NeedsSkin(rule.Shape, cuts)) skinTris ??= meshCover.SkinOnScreen(cover, bones);
+            if (e.NeedsBody(cuts))
+            {
+                if (cuts) bodyMesh ??= meshCover.BodyMesh(actor);
+                else bodyTris ??= meshCover.BodyOnScreen(actor, bones);
+            }
+
+            if (e.NeedsSkin(rule.Shape, cuts))
+            {
+                if (cuts) skinMesh ??= cover?.Skin;
+                else skinTris ??= meshCover.SkinOnScreen(cover, bones);
+            }
         }
 
         cost.Enter(FrameCost.Stage.Paint);
@@ -913,7 +924,8 @@ internal sealed partial class CensorRenderer
         var target = new PaintTarget((min + max) * 0.5f, MathF.Max(half.X, half.Y), bodyAngle,
                                      HashCode.Combine(chr.GameObjectId, rule.Id),
                                      PartsFor(chr, rule.Part, traits), cover?.Exposure ?? Exposure.Unknown,
-                                     chr.GameObjectId, skinTris, bodyTris, rule.Shape);
+                                     chr.GameObjectId, skinTris, bodyTris, rule.Shape, skinMesh, bodyMesh,
+                                     cuts ? bones : null);
         cost.Regions++;
         cost.Blobs += blobs.Count;
         painter.Paint(dl, blobs, target, effects);

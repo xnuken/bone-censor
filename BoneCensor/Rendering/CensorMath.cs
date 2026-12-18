@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Numerics;
 
 namespace BoneCensor;
@@ -23,11 +24,15 @@ internal readonly record struct Blob(Vector2 Min, Vector2 Max, float Rounding)
 /// what the region covers on this character, None when it doesn't say, and
 /// Skin whether mesh cover found it bare or clothed. For Silhouette
 /// layers: Owner is the character, SkinTris the skin under the region and
-/// BodyTris their whole body on screen, each null when not known.
+/// BodyTris their whole body on screen, each null when not known. Drawing
+/// under the UI they aren't projected: SkinMesh and BodyMesh are posed on
+/// the GPU with Live, the character's bones.
 internal readonly record struct PaintTarget(Vector2 Origin, float Extent, float BodyAngle, int Seed,
                                             BodyParts Parts = BodyParts.None, Exposure Skin = Exposure.Unknown,
                                             ulong Owner = 0, ScreenTris? SkinTris = null, ScreenTris? BodyTris = null,
-                                            RegionShape Shape = RegionShape.Circle);
+                                            RegionShape Shape = RegionShape.Circle, PinnedTris? SkinMesh = null,
+                                            PinnedTris? BodyMesh = null,
+                                            IReadOnlyDictionary<string, BoneXf>? Live = null);
 
 /// The pure maths behind the painter: no ImGui, no game, so it can be tested.
 internal static class CensorMath

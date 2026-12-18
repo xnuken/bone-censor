@@ -82,6 +82,8 @@ internal sealed unsafe class UnderUi : IDisposable
         /// game's clip space onto the render target's for them.
         public int MeshStart, MeshCount;
         public Vector4 Ndc;
+        /// A silhouette posed on the GPU: how far (px) its triangles grow.
+        public float Grow;
     }
 
     /// A posed mesh in an arm mask: the mesh, and its first bone in the
@@ -103,7 +105,8 @@ internal sealed unsafe class UnderUi : IDisposable
     {
         public uint BoneBase;
         public float MinDepth;
-        public Vector2 Pad;
+        public float Grow;
+        public float Pad;
         public Vector4 Ndc;
     }
 
@@ -121,7 +124,8 @@ internal sealed unsafe class UnderUi : IDisposable
     /// mask, HoleCount triangles cut out of it.
     private readonly record struct PendingMask(int Start, int Count, float Soft, Vector2 Lo, Vector2 Hi, bool Arm,
                                                float Erode, Vector4 Depth, bool Debug = false, int HoleCount = 0,
-                                               int MeshStart = 0, int MeshCount = 0, Vector4 Ndc = default);
+                                               int MeshStart = 0, int MeshCount = 0, Vector4 Ndc = default,
+                                               float Grow = 0f);
 
     private sealed class Frame
     {
@@ -206,6 +210,7 @@ internal sealed unsafe class UnderUi : IDisposable
     private ID3D11VertexShader* vsImgui, vsQuad;
     private ID3D11PixelShader* psImgui, psScene, psBlurH, psBlurV, psMask, psArmMask, psArmDebug, psErode, psHole;
     private ID3D11VertexShader* vsMesh;
+    private ID3D11GeometryShader* gsGrow;
     private ID3D11PixelShader* psArmMesh, psArmMeshDebug;
     private ID3D11InputLayout* meshLayout;
     private ID3D11Buffer* meshConstants, bones;
@@ -420,7 +425,7 @@ internal sealed unsafe class UnderUi : IDisposable
                     f.Masks[f.MaskCount] = new MaskInfo
                     {
                         RunStart = runStart, RunCount = (int)runs, HoleRunStart = holeStart, HoleRunCount = (int)holeRuns,
-                        MeshStart = mk.MeshStart, MeshCount = mk.MeshCount, Ndc = mk.Ndc,
+                        MeshStart = mk.MeshStart, MeshCount = mk.MeshCount, Ndc = mk.Ndc, Grow = mk.Grow,
                         Lo = mk.Lo, Hi = mk.Hi, Soft = mk.Soft,
                         Arm = mk.Arm, Erode = mk.Erode, Depth = mk.Depth, Debug = mk.Debug,
                     };
@@ -573,14 +578,7 @@ internal sealed unsafe class UnderUi : IDisposable
 
         var holeCount = AddHoles(holes, lo - new Vector2(erode + 1f), hi + new Vector2(erode + 1f));
 
-        // The game's clip x / w, y / w (its viewport) onto ours (ImGui's display).
-        var display = ImGuiHelpers.MainViewport;
-        var vMin = Projection.ViewMin;
-        var vSize = Projection.ViewMax - vMin;
-        var ds = display.Size;
-        var ndc = new Vector4(vSize.X / ds.X, vSize.Y / ds.Y,
-                              (vMin.X + 0.5f * vSize.X - display.Pos.X) * 2f / ds.X - 1f,
-                              1f - (vMin.Y + 0.5f * vSize.Y - display.Pos.Y) * 2f / ds.Y);
+        var ndc = GameToTarget();
 
         DepthLine(vp, out var a, out var b);
         armMasks++;
@@ -593,6 +591,39 @@ internal sealed unsafe class UnderUi : IDisposable
                                   meshStart, meshDraws.Count - meshStart, ndc));
         var cb = (delegate* unmanaged<ImDrawList*, ImDrawCmd*, void>)&MaskMarker;
         ImGuiNative.AddCallback(dl, (delegate*<ImDrawList*, ImDrawCmd*, void>)cb, (void*)(nint)index);
+    }
+
+    /// From here to EndMask, what's drawn into `dl` only lands on `mesh`
+    /// (blended PinnedTris), posed on the GPU with `live`, each triangle
+    /// pushed `grow` pixels out from its middle, with an anti-aliased edge
+    /// that fades over `soft` pixels more. As the other BeginMask, but the
+    /// box it matters in, [lo, hi] (display px), is given: the soft edge is
+    /// only made there.
+    public void BeginMask(ImDrawListPtr dl, PinnedTris mesh, IReadOnlyDictionary<string, BoneXf> live, float grow,
+                          float soft, Vector2 lo, Vector2 hi)
+    {
+        var meshStart = meshDraws.Count;
+        meshDraws.Add(new MeshDraw(mesh, meshBones.Count / 5));
+        mesh.GpuBones(live, Projection.ViewProj, meshBones);
+
+        var index = masks.Count;
+        masks.Add(new PendingMask(maskPts.Count, 0, soft, lo, hi, false, 0f, default, false, 0, meshStart, 1,
+                                  GameToTarget(), grow));
+        var cb = (delegate* unmanaged<ImDrawList*, ImDrawCmd*, void>)&MaskMarker;
+        ImGuiNative.AddCallback(dl, (delegate*<ImDrawList*, ImDrawCmd*, void>)cb, (void*)(nint)index);
+    }
+
+    /// The game's clip x / w, y / w (its viewport) onto ours (ImGui's
+    /// display): xy * result.xy + result.zw.
+    private static Vector4 GameToTarget()
+    {
+        var display = ImGuiHelpers.MainViewport;
+        var vMin = Projection.ViewMin;
+        var vSize = Projection.ViewMax - vMin;
+        var ds = display.Size;
+        return new Vector4(vSize.X / ds.X, vSize.Y / ds.Y,
+                           (vMin.X + 0.5f * vSize.X - display.Pos.X) * 2f / ds.X - 1f,
+                           1f - (vMin.Y + 0.5f * vSize.Y - display.Pos.Y) * 2f / ds.Y);
     }
 
     /// Holes (display px boxes) reaching [reachLo, reachHi] into maskPts,
@@ -1114,6 +1145,10 @@ internal sealed unsafe class UnderUi : IDisposable
             psHole = Pixel(src, "ps_hole");
             psArmMesh = Pixel(src, "ps_arm_mesh");
             psArmMeshDebug = Pixel(src, "ps_arm_mesh_debug");
+            var gsCode = GpuShapes.Compile(src, "underui.hlsl", "gs_grow", "gs_4_0");
+            ID3D11GeometryShader* g;
+            fixed (byte* c = gsCode) Check(device->CreateGeometryShader(c, (nuint)gsCode.Length, null, &g));
+            gsGrow = g;
             var meshCode = GpuShapes.Compile(src, "underui.hlsl", "vs_mesh", "vs_4_0");
             fixed (byte* c = meshCode) Check(device->CreateVertexShader(c, (nuint)meshCode.Length, null, &v));
             vsMesh = v;
@@ -1250,9 +1285,18 @@ internal sealed unsafe class UnderUi : IDisposable
                 ctx->DrawIndexed(run.ElemCount, run.IdxOffset, (int)run.VtxOffset);
             }
 
+            // A silhouette posed on the GPU, grown by the geometry shader.
+            if (!m.Arm && m.MeshCount > 0)
+            {
+                DrawMeshes(ctx, f, m, psMask, gsGrow);
+                SetImgui(ctx, target, viewport, p);
+                ctx->OMSetBlendState(opaque, factor, 0xFFFFFFFF);
+                ctx->RSSetScissorRects(1, &all);
+            }
+
             // Posed on the GPU, cut to the box (and as far round as the
             // shrink reads), then ImGui's pipeline again for the holes.
-            if (m.MeshCount > 0)
+            if (m.Arm && m.MeshCount > 0)
             {
                 var margin = (int)MathF.Ceiling(m.Erode * scale.X) + 2;
                 var lo = (m.Lo - p.DisplayPos) * scale;
@@ -1262,7 +1306,7 @@ internal sealed unsafe class UnderUi : IDisposable
                                    (int)Math.Clamp(MathF.Ceiling(hi.X) + margin, 0, mask.Width),
                                    (int)Math.Clamp(MathF.Ceiling(hi.Y) + margin, 0, mask.Height));
                 ctx->RSSetScissorRects(1, &box);
-                DrawMeshes(ctx, f, m, psArmMesh);
+                DrawMeshes(ctx, f, m, psArmMesh, null);
                 SetImgui(ctx, target, viewport, p);
                 ctx->OMSetBlendState(opaque, factor, 0xFFFFFFFF);
                 ctx->RSSetScissorRects(1, &all);
@@ -1361,16 +1405,17 @@ internal sealed unsafe class UnderUi : IDisposable
             ctx->DrawIndexed(run.ElemCount, run.IdxOffset, (int)run.VtxOffset);
         }
 
-        if (m.MeshCount > 0) DrawMeshes(ctx, f, m, psArmMeshDebug);
+        if (m.MeshCount > 0) DrawMeshes(ctx, f, m, psArmMeshDebug, null);
 
         var nothing = (ID3D11ShaderResourceView*)null;
         ctx->PSSetShaderResources(2, 1, &nothing);
     }
 
-    /// The mask's posed meshes through vs_mesh and `ps`, into whatever
-    /// render target and scissor are set. Leaves ImGui's input layout,
-    /// buffers and vertex shader replaced; SetImgui puts them back.
-    private void DrawMeshes(ID3D11DeviceContext* ctx, Frame f, in MaskInfo m, ID3D11PixelShader* ps)
+    /// The mask's posed meshes through vs_mesh, `gs` (if any) and `ps`,
+    /// into whatever render target and scissor are set. Leaves ImGui's
+    /// input layout, buffers and shaders replaced; SetImgui puts them back.
+    private void DrawMeshes(ID3D11DeviceContext* ctx, Frame f, in MaskInfo m, ID3D11PixelShader* ps,
+                            ID3D11GeometryShader* gs)
     {
         ctx->IASetInputLayout(meshLayout);
         ctx->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY.D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -1378,6 +1423,8 @@ internal sealed unsafe class UnderUi : IDisposable
         ctx->PSSetShader(ps, null, 0);
         var cbs = stackalloc ID3D11Buffer*[2] { constants, meshConstants };
         ctx->VSSetConstantBuffers(0, 2, cbs);
+        ctx->GSSetShader(gs, null, 0);
+        if (gs != null) ctx->GSSetConstantBuffers(0, 2, cbs);
         var srv = bonesSrv;
         ctx->VSSetShaderResources(3, 1, &srv);
 
@@ -1393,7 +1440,7 @@ internal sealed unsafe class UnderUi : IDisposable
             Check(ctx->Map((ID3D11Resource*)meshConstants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &map));
             *(MeshParams*)map.pData = new MeshParams
             {
-                BoneBase = (uint)draw.BoneBase, MinDepth = Projection.MinDepth, Ndc = m.Ndc,
+                BoneBase = (uint)draw.BoneBase, MinDepth = Projection.MinDepth, Ndc = m.Ndc, Grow = m.Grow,
             };
             ctx->Unmap((ID3D11Resource*)meshConstants, 0);
 
@@ -1709,6 +1756,7 @@ internal sealed unsafe class UnderUi : IDisposable
         Release(ref psArmMesh);
         Release(ref psArmMeshDebug);
         Release(ref vsMesh);
+        Release(ref gsGrow);
         Release(ref meshLayout);
         Release(ref meshConstants);
         Release(ref bonesSrv);
