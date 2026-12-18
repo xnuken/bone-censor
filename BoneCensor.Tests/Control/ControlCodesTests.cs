@@ -29,15 +29,28 @@ public class ControlCodesTests
         return cfg;
     }
 
+    /// `mine` paired with `key`, through a pairing key made for `secret`.
+    private static void PairWith(Configuration mine, Org.BouncyCastle.Crypto.Parameters.Ed25519PrivateKeyParameters key,
+                                 byte[] secret)
+    {
+        Assert.True(ControlCodes.TryReadKey(ControlCodes.KeyCode(key, secret), out var pub, out var s, out var box,
+                                            out var error), error);
+        ControlCodes.Pair(mine, pub, s, box, string.Empty);
+    }
+
+    private static string Code(Org.BouncyCastle.Crypto.Parameters.Ed25519PrivateKeyParameters key, byte[] secret,
+                               long issued, ControlAreas sent = ControlAreas.Who, long until = 0, string from = "")
+        => ControlCodes.Create(key, from, sent, Controller(), issued, new[] { secret }, until);
+
     /// Paired with a fresh key, and the code that key made for these areas.
     private static (Configuration Mine, string Code) Paired(ControlAreas locked, ControlAreas sent, long issued = 1000)
     {
         var key = ControlCodes.NewKey();
+        var secret = LiveControl.NewSecret();
         var mine = Configuration.Default();
         mine.Control.Locked = locked;
-        Assert.True(ControlCodes.TryReadKey(ControlCodes.KeyCode(key), out var pub, out var secret, out var error), error);
-        ControlCodes.Pair(mine, pub, secret, string.Empty);
-        return (mine, ControlCodes.Create(key, "Boss", sent, Controller(), issued));
+        PairWith(mine, key, secret);
+        return (mine, Code(key, secret, issued, sent, from: "Boss"));
     }
 
     [Fact]
@@ -60,12 +73,44 @@ public class ControlCodesTests
     public void ACodeFromAnotherKeyIsRefused()
     {
         var (mine, _) = Paired(ControlAreas.All, ControlAreas.Who);
-        var other = ControlCodes.NewKey();
-        var code = ControlCodes.Create(other, "Someone else", ControlAreas.All, Controller(), 5000);
+        var code = Code(ControlCodes.NewKey(), Convert.FromBase64String(mine.Control.ControllerSecret), 5000,
+                        ControlAreas.All);
 
         Assert.False(ControlCodes.TryApply(mine, code, out var note));
         Assert.Contains("wasn't made by your controller", note);
         Assert.Equal(TargetFilter.EveryoneButMe, mine.Filter);
+    }
+
+    [Fact]
+    public void ACodeMadeForSomeoneElseIsRefused()
+    {
+        // Two people the same controller controls: a code for one can't be
+        // passed on to the other, nor one made for both after one was removed.
+        var key = ControlCodes.NewKey();
+        var (a, b) = (LiveControl.NewSecret(), LiveControl.NewSecret());
+        var mine = Configuration.Default();
+        PairWith(mine, key, b);
+
+        Assert.False(ControlCodes.TryApply(mine, Code(key, a, 1000), out var note));
+        Assert.Contains("wasn't made for you", note);
+
+        var forBoth = ControlCodes.Create(key, "", ControlAreas.Who, Controller(), 2000, new[] { a, b });
+        Assert.True(ControlCodes.TryApply(mine, forBoth, out note), note);
+    }
+
+    [Fact]
+    public void ACodeFromFarInTheFutureIsRefused()
+    {
+        var key = ControlCodes.NewKey();
+        var secret = LiveControl.NewSecret();
+        var mine = Configuration.Default();
+        PairWith(mine, key, secret);
+
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        Assert.False(ControlCodes.TryApply(mine, Code(key, secret, now + 2 * ControlCodes.MaxFutureMs), out var note));
+        Assert.Contains("clock", note);
+        Assert.Equal(0, mine.Control.LastIssued);
+        Assert.True(ControlCodes.TryApply(mine, Code(key, secret, now + 60_000), out note), note);
     }
 
     [Fact]
@@ -84,12 +129,12 @@ public class ControlCodesTests
     public void AnOlderOrRepeatedCodeIsRefused()
     {
         var key = ControlCodes.NewKey();
+        var secret = LiveControl.NewSecret();
         var mine = Configuration.Default();
-        ControlCodes.TryReadKey(ControlCodes.KeyCode(key), out var pub, out _, out _);
-        ControlCodes.Pair(mine, pub, string.Empty, string.Empty);
+        PairWith(mine, key, secret);
 
-        var older = ControlCodes.Create(key, "", ControlAreas.Who, Controller(), 1000);
-        var newer = ControlCodes.Create(key, "", ControlAreas.Who, Controller(), 2000);
+        var older = Code(key, secret, 1000);
+        var newer = Code(key, secret, 2000);
         Assert.True(ControlCodes.TryApply(mine, newer, out _));
         Assert.False(ControlCodes.TryApply(mine, newer, out _));
         Assert.False(ControlCodes.TryApply(mine, older, out var note));
@@ -135,13 +180,12 @@ public class ControlCodesTests
     public void ControlEndsWhenTheTimeACodeSetIsUp()
     {
         var key = ControlCodes.NewKey();
+        var secret = LiveControl.NewSecret();
         var mine = Configuration.Default();
-        ControlCodes.TryReadKey(ControlCodes.KeyCode(key), out var pub, out _, out _);
-        ControlCodes.Pair(mine, pub, string.Empty, string.Empty);
+        PairWith(mine, key, secret);
 
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var code = ControlCodes.Create(key, "", ControlAreas.Who, Controller(), now, now + 60_000);
-        Assert.True(ControlCodes.TryApply(mine, code, out var note), note);
+        Assert.True(ControlCodes.TryApply(mine, Code(key, secret, now, until: now + 60_000), out var note), note);
 
         Assert.Equal(now + 60_000, mine.Control.Until);
         Assert.True(ControlCodes.Locked(mine, ControlAreas.Who));
@@ -156,14 +200,14 @@ public class ControlCodesTests
     public void ALaterCodeWithoutATimeLimitClearsIt()
     {
         var key = ControlCodes.NewKey();
+        var secret = LiveControl.NewSecret();
         var mine = Configuration.Default();
-        ControlCodes.TryReadKey(ControlCodes.KeyCode(key), out var pub, out _, out _);
-        ControlCodes.Pair(mine, pub, string.Empty, string.Empty);
+        PairWith(mine, key, secret);
 
         var later = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 3_600_000;
-        Assert.True(ControlCodes.TryApply(mine, ControlCodes.Create(key, "", ControlAreas.Who, Controller(), 1000, later), out var note), note);
+        Assert.True(ControlCodes.TryApply(mine, Code(key, secret, 1000, until: later), out var note), note);
         Assert.Equal(later, mine.Control.Until);
-        Assert.True(ControlCodes.TryApply(mine, ControlCodes.Create(key, "", ControlAreas.Who, Controller(), 2000), out note), note);
+        Assert.True(ControlCodes.TryApply(mine, Code(key, secret, 2000), out note), note);
 
         Assert.Equal(0, mine.Control.Until);
         Assert.False(ControlCodes.Expire(mine, long.MaxValue));
@@ -186,55 +230,80 @@ public class ControlCodesTests
     public void KeysAndCodesAreToldApart()
     {
         var key = ControlCodes.NewKey();
-        Assert.False(ControlCodes.TryReadKey("BCCTRL1:abc.def", out _, out _, out var error));
+        var secret = LiveControl.NewSecret();
+        Assert.False(ControlCodes.TryReadKey("BCCTRL1:abc.def", out _, out _, out _, out var error));
         Assert.Contains("control code", error);
-        Assert.False(ControlCodes.TryReadKey(ControlCodes.KeyPrefix + "bm90IGEga2V5", out _, out _, out _));
-        Assert.Equal(ControlCodes.KeyCode(key), ControlCodes.KeyCode(ControlCodes.LoadKey(ControlCodes.SaveKey(key))));
-        Assert.Equal(ControlCodes.Fingerprint(key),
-                     ControlCodes.Fingerprint(ControlCodes.KeyCode(key)[ControlCodes.KeyPrefix.Length..]));
+        Assert.False(ControlCodes.TryReadKey(ControlCodes.LiveKeyPrefix + "bm90IGEga2V5", out _, out _, out _, out _));
+        Assert.Equal(ControlCodes.KeyCode(key, secret),
+                     ControlCodes.KeyCode(ControlCodes.LoadKey(ControlCodes.SaveKey(key)), secret));
+        Assert.True(ControlCodes.TryReadKey(ControlCodes.KeyCode(key, secret), out var pub, out _, out _, out _));
+        Assert.Equal(ControlCodes.Fingerprint(key), ControlCodes.Fingerprint(pub));
+
+        var (mine, _) = Paired(ControlAreas.All, ControlAreas.Who);
+        Assert.False(ControlCodes.TryApply(mine, ControlCodes.KeyCode(key, secret), out var note));
+        Assert.Contains("pairing key, not a control code", note);
     }
 
     [Fact]
     public void ACodeWhoseTimeIsUpIsRefused()
     {
         var key = ControlCodes.NewKey();
+        var secret = LiveControl.NewSecret();
         var mine = Configuration.Default();
-        ControlCodes.TryReadKey(ControlCodes.KeyCode(key), out var pub, out _, out _);
-        ControlCodes.Pair(mine, pub, string.Empty, string.Empty);
+        PairWith(mine, key, secret);
 
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var code = ControlCodes.Create(key, "", ControlAreas.Who, Controller(), now - 120_000, now - 60_000);
-        Assert.False(ControlCodes.TryApply(mine, code, out var note));
+        Assert.False(ControlCodes.TryApply(mine, Code(key, secret, now - 120_000, until: now - 60_000), out var note));
         Assert.Contains("time that code set is already up", note);
         Assert.True(ControlCodes.Paired(mine));
     }
 
     [Fact]
-    public void PairingAgainWithTheSameKeyStillRefusesOldCodes()
+    public void PairingAgainWithAKeyStillRefusesItsOldCodes()
     {
         var key = ControlCodes.NewKey();
-        var (mine, _) = Paired(ControlAreas.All, ControlAreas.Who);
-        ControlCodes.TryReadKey(ControlCodes.KeyCode(key), out var pub, out _, out _);
-        ControlCodes.Pair(mine, pub, string.Empty, string.Empty);
-        var code = ControlCodes.Create(key, "", ControlAreas.Who, Controller(), 1000);
+        var secret = LiveControl.NewSecret();
+        var mine = Configuration.Default();
+        PairWith(mine, key, secret);
+        var code = Code(key, secret, 1000);
         Assert.True(ControlCodes.TryApply(mine, code, out var note), note);
 
         ControlCodes.Release(mine);
-        ControlCodes.Pair(mine, pub, string.Empty, string.Empty);
+        PairWith(mine, key, secret);
         Assert.False(ControlCodes.TryApply(mine, code, out _));
 
-        // Another key starts afresh.
+        // Another key starts afresh...
         var other = ControlCodes.NewKey();
         ControlCodes.Release(mine);
-        ControlCodes.TryReadKey(ControlCodes.KeyCode(other), out var otherPub, out _, out _);
-        ControlCodes.Pair(mine, otherPub, string.Empty, string.Empty);
-        Assert.True(ControlCodes.TryApply(mine, ControlCodes.Create(other, "", ControlAreas.Who, Controller(), 1000), out note), note);
+        PairWith(mine, other, secret);
+        Assert.True(ControlCodes.TryApply(mine, Code(other, secret, 500), out note), note);
+
+        // ...and going back to the first still refuses its old codes.
+        ControlCodes.Release(mine);
+        PairWith(mine, key, secret);
+        Assert.False(ControlCodes.TryApply(mine, code, out _));
+        Assert.True(ControlCodes.TryApply(mine, Code(key, secret, 1001), out note), note);
     }
 
     [Fact]
-    public void KeysFromTheFirstLiveControlAreRefused()
+    public void KeysFromOlderBoneCensorsAreRefused()
     {
-        Assert.False(ControlCodes.TryReadKey(ControlCodes.OldLiveKeyPrefix + "abc.def", out _, out _, out var error));
-        Assert.Contains("older BoneCensor", error);
+        foreach (var prefix in ControlCodes.OldKeyPrefixes)
+        {
+            Assert.False(ControlCodes.TryReadKey(prefix + "abc.def", out _, out _, out _, out var error));
+            Assert.Contains("older BoneCensor", error);
+        }
+    }
+
+    [Fact]
+    public void APairingFromBeforeIsReleasedOnUpdate()
+    {
+        var cfg = Newtonsoft.Json.JsonConvert.DeserializeObject<Configuration>(
+            """{ "Version": 4, "Control": { "ControllerKey": "abc", "ControllerName": "Boss", "ControllerSecret": "c2VjcmV0", "Live": true, "LastIssued": 5, "IssuedKey": "abc" } }""")!;
+        Assert.True(cfg.Migrate());
+        Assert.False(ControlCodes.Paired(cfg));
+        Assert.False(cfg.Control.Live);
+        Assert.Contains("Boss", cfg.Control.History[^1].What);
+        Assert.Equal(5, cfg.Control.LastIssued);
     }
 }

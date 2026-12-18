@@ -8,10 +8,15 @@
 //!   lowercase hex of SHA-256(UTF-8 "bcrelay2-box\n" followed by the 32 key bytes)
 //! so only that key's signed writes are stored there, and nobody can claim a
 //! mailbox that isn't theirs, even an empty or expired one. The plugin
-//! derives the key from a pairing secret, and encrypts the message with
-//! another key derived from it, so the relay can't read it or tell who it
+//! derives the key from a pairing secret (with the controller's own key, for
+//! the mailbox codes go in), and encrypts the message with another key
+//! derived from the secret, so the relay can't read it or tell who it
 //! belongs to. Each write must be newer than the one it replaces. Messages
 //! expire after TTL_SECONDS.
+//!
+//! One address (an IPv4 address, or an IPv6 /64) can make at most
+//! MAX_BOXES_PER_ADDRESS new mailboxes in TTL_SECONDS, so nobody can fill the
+//! relay alone and lock everyone else out of making new ones.
 //!
 //! A PUT body is JSON: { key, ts, data, sig }, with key (Ed25519 public key,
 //! 32 bytes), data and sig (64 bytes) in base64, and ts the message's issue
@@ -34,6 +39,8 @@
 //! Mailboxes are files in the data directory, `<id>.json`, holding
 //! { key, ts, data, expires } with expires in Unix milliseconds.
 
+use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -80,11 +87,26 @@ pub struct Store {
     count: AtomicUsize,
     /// Most mailboxes kept at once, so nobody can fill the disk.
     max: usize,
+    /// When each address made each mailbox it made in the last TTL_SECONDS,
+    /// at most per_address of them. Addresses are kept as keyed hashes, with
+    /// a key made at startup, and only in memory.
+    made: std::sync::Mutex<HashMap<u64, Vec<i64>>>,
+    hasher: RandomState,
+    per_address: usize,
     started: Instant,
 }
 
+/// What became of a write.
+pub enum Stored {
+    Yes,
+    /// It would be a new mailbox, and the relay holds its most.
+    Full,
+    /// It would be a new mailbox, and this address made its most lately.
+    TooMany,
+}
+
 impl Store {
-    pub async fn open(dir: impl Into<PathBuf>, max: usize) -> std::io::Result<Store> {
+    pub async fn open(dir: impl Into<PathBuf>, max: usize, per_address: usize) -> std::io::Result<Store> {
         let dir = dir.into();
         tokio::fs::create_dir_all(&dir).await?;
         let mut count = 0;
@@ -99,6 +121,9 @@ impl Store {
             locks: (0..256).map(|_| Mutex::new(())).collect(),
             count: AtomicUsize::new(count),
             max,
+            made: std::sync::Mutex::new(HashMap::new()),
+            hasher: RandomState::new(),
+            per_address,
             started: Instant::now(),
         })
     }
@@ -119,15 +144,44 @@ impl Store {
         }
     }
 
-    /// Call with the mailbox's lock held. False, with nothing written, when
-    /// it would be a new mailbox and the relay already holds its most.
-    async fn put(&self, id: &str, mailbox: &Mailbox) -> std::io::Result<bool> {
+    /// Counts a new mailbox `client` makes at `now`, unless it already made
+    /// its most in the last TTL_SECONDS. The hash of the address it's kept
+    /// under, or None.
+    fn reserve_for(&self, client: &str, now: i64) -> Option<u64> {
+        let who = self.hasher.hash_one(client);
+        let mut made = self.made.lock().unwrap();
+        let times = made.entry(who).or_default();
+        times.retain(|&t| t > now - TTL_SECONDS * 1000);
+        if times.len() >= self.per_address {
+            return None;
+        }
+        times.push(now);
+        Some(who)
+    }
+
+    fn unreserve(&self, who: u64, now: i64) {
+        if let Some(times) = self.made.lock().unwrap().get_mut(&who) {
+            if let Some(at) = times.iter().rposition(|&t| t == now) {
+                times.remove(at);
+            }
+        }
+    }
+
+    /// Call with the mailbox's lock held. Writes nothing unless it says Yes.
+    async fn put(&self, id: &str, mailbox: &Mailbox, client: &str, now: i64) -> std::io::Result<Stored> {
         let file = self.path(id);
         let new = !tokio::fs::try_exists(&file).await?;
+        let mut who = None;
         if new {
+            if self.full() {
+                return Ok(Stored::Full);
+            }
+            let Some(w) = self.reserve_for(client, now) else { return Ok(Stored::TooMany) };
+            who = Some(w);
             let reserved = self.count.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < self.max).then_some(n + 1));
             if reserved.is_err() {
-                return Ok(false);
+                self.unreserve(w, now);
+                return Ok(Stored::Full);
             }
         }
         let tmp = self.dir.join(format!("{id}.json.tmp"));
@@ -135,10 +189,13 @@ impl Store {
             Ok(()) => tokio::fs::rename(&tmp, &file).await,
             Err(e) => Err(e),
         };
-        if new && written.is_err() {
-            self.count.fetch_sub(1, Ordering::SeqCst);
+        if written.is_err() {
+            if let Some(w) = who {
+                self.count.fetch_sub(1, Ordering::SeqCst);
+                self.unreserve(w, now);
+            }
         }
-        written.map(|()| true)
+        written.map(|()| Stored::Yes)
     }
 
     /// Whether the data directory still takes writes (a full disk, a
@@ -153,8 +210,13 @@ impl Store {
         self.count.load(Ordering::SeqCst) >= self.max
     }
 
-    /// Deletes expired mailboxes, and anything a crash left half-written.
+    /// Deletes expired mailboxes, and anything a crash left half-written, and
+    /// forgets addresses that made no mailbox lately.
     pub async fn sweep(&self, now: i64) -> std::io::Result<()> {
+        self.made.lock().unwrap().retain(|_, times| {
+            times.retain(|&t| t > now - TTL_SECONDS * 1000);
+            !times.is_empty()
+        });
         let mut entries = tokio::fs::read_dir(&self.dir).await?;
         while let Some(entry) = entries.next_entry().await? {
             let name = entry.file_name();
@@ -194,7 +256,9 @@ fn is_id(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-pub async fn handle(store: &Store, request: Request<Body>, now: i64) -> std::io::Result<Response> {
+/// `client` is who sent it, as main.rs tells them apart: an IPv4 address or
+/// an IPv6 /64.
+pub async fn handle(store: &Store, request: Request<Body>, now: i64, client: &str) -> std::io::Result<Response> {
     let path = request.uri().path();
     if path == "/" || path == "/v1/health" {
         return Ok(text(StatusCode::OK, "BoneCensor relay"));
@@ -227,7 +291,7 @@ pub async fn handle(store: &Store, request: Request<Body>, now: i64) -> std::io:
             let body = serde_json::json!({ "ts": mailbox.ts, "data": mailbox.data });
             Ok(respond(StatusCode::OK, "application/json", body.to_string()))
         }
-        Method::PUT => put(store, request, &id, now).await,
+        Method::PUT => put(store, request, &id, now, client).await,
         _ => Ok(text(StatusCode::METHOD_NOT_ALLOWED, "use GET or PUT")),
     }
 }
@@ -259,7 +323,7 @@ fn since(query: Option<&str>) -> Option<f64> {
     if value.is_empty() { Some(0.0) } else { value.parse::<f64>().ok().filter(|n| n.is_finite()) }
 }
 
-async fn put(store: &Store, request: Request<Body>, id: &str, now: i64) -> std::io::Result<Response> {
+async fn put(store: &Store, request: Request<Body>, id: &str, now: i64, client: &str) -> std::io::Result<Response> {
     let length = request
         .headers()
         .get(header::CONTENT_LENGTH)
@@ -316,10 +380,14 @@ async fn put(store: &Store, request: Request<Body>, id: &str, now: i64) -> std::
 
     let data = field("data").unwrap_or_default().to_owned();
     let mailbox = Mailbox { key: key.to_owned(), ts, data, expires: now + TTL_SECONDS * 1000 };
-    if !store.put(id, &mailbox).await? {
-        return Ok(text(StatusCode::INSUFFICIENT_STORAGE, "this relay is full; try again later"));
-    }
-    Ok(empty(StatusCode::NO_CONTENT))
+    Ok(match store.put(id, &mailbox, client, now).await? {
+        Stored::Yes => empty(StatusCode::NO_CONTENT),
+        Stored::Full => text(StatusCode::INSUFFICIENT_STORAGE, "this relay is full; try again later"),
+        Stored::TooMany => text(
+            StatusCode::TOO_MANY_REQUESTS,
+            "your address made too many new mailboxes on this relay this week; try again later",
+        ),
+    })
 }
 
 pub fn signed_bytes(id: &str, ts: i64, data: &[u8]) -> Vec<u8> {
@@ -376,11 +444,15 @@ mod tests {
     const NOW: i64 = 10_000;
 
     async fn store_with(max: usize) -> Store {
+        store_limited(max, 1000).await
+    }
+
+    async fn store_limited(max: usize, per_address: usize) -> Store {
         static N: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir()
             .join(format!("bcrelay-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
-        Store::open(dir, max).await.unwrap()
+        Store::open(dir, max, per_address).await.unwrap()
     }
 
     async fn store() -> Store {
@@ -407,8 +479,12 @@ mod tests {
     }
 
     async fn request(store: &Store, method: &str, uri: &str, body: String) -> Response {
+        request_from(store, method, uri, body, "198.51.100.7").await
+    }
+
+    async fn request_from(store: &Store, method: &str, uri: &str, body: String, client: &str) -> Response {
         let req = Request::builder().method(method).uri(uri).body(Body::from(body)).unwrap();
-        handle(store, req, NOW).await.unwrap()
+        handle(store, req, NOW, client).await.unwrap()
     }
 
     async fn put_to(store: &Store, id: &str, body: String) -> StatusCode {
@@ -503,7 +579,7 @@ mod tests {
         put(&s, &key(), 1000, &[1]).await;
         assert_eq!(health_of(&s).await.1["full"], true);
         // The probe file isn't a mailbox.
-        assert_eq!(Store::open(s.dir.clone(), 1).await.unwrap().count.load(Ordering::SeqCst), 1);
+        assert_eq!(Store::open(s.dir.clone(), 1, 1).await.unwrap().count.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -525,7 +601,7 @@ mod tests {
         // Sweeping expired ones makes room, and a restart counts what's there.
         s.sweep(NOW + TTL_SECONDS * 1000).await.unwrap();
         assert_eq!(put(&s, &c, 3000, &[1]).await, StatusCode::NO_CONTENT);
-        let reopened = Store::open(s.dir.clone(), 1).await.unwrap();
+        let reopened = Store::open(s.dir.clone(), 1, 1).await.unwrap();
         assert_eq!(put(&reopened, &a, 4000, &[1]).await, StatusCode::INSUFFICIENT_STORAGE);
     }
 
@@ -554,6 +630,30 @@ mod tests {
             }
             assert_eq!(get(&s, &id(&k), t0 + 8).await.status(), StatusCode::OK, "round {round}");
         }
+    }
+
+    #[tokio::test]
+    async fn one_address_can_only_make_so_many_mailboxes() {
+        let s = store_limited(100, 2).await;
+        let put_from = |k: SigningKey, ts: i64, client: &'static str| {
+            let s = &s;
+            async move {
+                let uri = format!("/v2/box/{}", id(&k));
+                request_from(s, "PUT", &uri, message(&k, ts, &[1], &id(&k)), client).await.status()
+            }
+        };
+        let (a, b, c) = (key(), key(), key());
+        assert_eq!(put_from(a.clone(), 1000, "203.0.113.1").await, StatusCode::NO_CONTENT);
+        assert_eq!(put_from(b.clone(), 1000, "203.0.113.1").await, StatusCode::NO_CONTENT);
+        assert_eq!(put_from(c.clone(), 1000, "203.0.113.1").await, StatusCode::TOO_MANY_REQUESTS);
+        // Updating the ones it has is fine, and others can still make theirs.
+        assert_eq!(put_from(a.clone(), 2000, "203.0.113.1").await, StatusCode::NO_CONTENT);
+        assert_eq!(put_from(c.clone(), 1000, "203.0.113.2").await, StatusCode::NO_CONTENT);
+        assert_eq!(s.made.lock().unwrap().len(), 2);
+
+        // A week on, the address may make more, and a sweep forgets it.
+        s.sweep(NOW + TTL_SECONDS * 1000).await.unwrap();
+        assert!(s.made.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -14,17 +14,24 @@ control. Each relay only serves the people who know its address.
 
 What it can see is limited by design:
 
-- Each player controlled has a pairing secret of their own, in the key code
-  the controller made for them. Every key below is derived from it.
+- Each player controlled has a pairing secret of their own, in the pairing
+  key the controller made for them. The keys below are derived from it.
 - A mailbox's id is a hash of the key that writes to it, so it isn't linked
   to either player or to the controller's own key. The relay only stores
-  writes signed with that key, so nobody without the secret can write to a
-  mailbox, even an empty one, and each write must be newer than the last.
+  writes signed with that key, and each write must be newer than the last.
+  The key that writes a player's codes comes from the controller's own key
+  and the secret together, so only the controller can write there, even if
+  someone else sees the pairing key. Receipts go back through a mailbox
+  whose key comes from the secret alone.
 - Messages are encrypted (ChaCha20-Poly1305) with another key from the
   secret. The relay can't read them; inside is an ordinary signed control
   code that the plugin checks the same way as a pasted one.
 - Messages are deleted after 7 days. Nothing else is stored. It keeps at
-  most 10,000 mailboxes (`MAX_MAILBOXES`), so nobody can fill its disk.
+  most 10,000 mailboxes (`MAX_MAILBOXES`), so nobody can fill its disk, and
+  one address (an IPv4 address, or an IPv6 /64) can make at most 200 new
+  ones a week (`MAX_BOXES_PER_ADDRESS`), so nobody can fill it alone and
+  lock others out. That count is kept in memory only, under a keyed hash of
+  the address, and forgotten after a week or a restart.
 
 Like any server, it does see the IP addresses that connect to it.
 
@@ -53,15 +60,26 @@ cargo build --release
 PORT=8080 DATA_DIR=./data ./target/release/bonecensor-relay
 ```
 
-Put it behind a reverse proxy that does TLS, and set `TRUST_PROXY: "1"` in
-`docker-compose.yml` so its rate limit (60 requests a minute per address,
-`RATE_LIMIT`) sees players' addresses rather than the proxy's. It then takes
-the **last** `X-Forwarded-For` entry, the one your proxy added; anything before
-it was sent by the client and could be made up. So keep the relay's port
-reachable only by the proxy (otherwise anyone can send that header directly),
-and don't put a second proxy in front that adds its own entry. With Docker,
-that means changing `ports` in `docker-compose.yml` to
-`"127.0.0.1:8080:8080"` when the proxy runs on the same machine. With
+Put it behind a reverse proxy that does TLS, and set `TRUST_PROXY` so its
+limits (60 requests a minute per address, `RATE_LIMIT`, and the new
+mailboxes above) see players' addresses rather than the proxy's. It then
+takes the **last** `X-Forwarded-For` entry, the one your proxy added;
+anything before it was sent by the client and could be made up. Don't put a
+second proxy in front that adds its own entry.
+
+- Proxy on another machine: set `TRUST_PROXY` to its address (several,
+  separated by commas, if there's more than one). The header is then only
+  believed from there.
+- Proxy on the same machine, without Docker: set `BIND=127.0.0.1` so only
+  this machine can reach the relay, and `TRUST_PROXY=127.0.0.1`.
+- Proxy on the same machine, with Docker: requests reach the relay from
+  Docker's network, so change `ports` to `"127.0.0.1:8080:8080"` and set
+  `TRUST_PROXY: "1"`, which believes the header from anyone who can reach the
+  port. Only use `"1"` when nothing but the proxy can; the relay warns about
+  it when it starts.
+
+`BIND` is the address the relay listens on, `0.0.0.0` (everywhere) by
+default. With
 [Caddy](https://caddyserver.com), for example:
 
 ```

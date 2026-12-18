@@ -12,10 +12,13 @@ services:
       # this machine can reach it; otherwise anyone can make up an address.
       - "8080:8080"
     environment:
-      # Set to 1 behind a reverse proxy, so rate limits see players' addresses.
+      # Behind a reverse proxy, so limits see players' addresses: the proxy's
+      # address, or 1 with the 127.0.0.1 port above (see README.md).
       TRUST_PROXY: "0"
       # Most mailboxes kept at once; each is at most about 350 KB.
       MAX_MAILBOXES: "10000"
+      # Most new mailboxes one address (or IPv6 /64) can make in a week.
+      MAX_BOXES_PER_ADDRESS: "200"
     volumes:
       - relay-data:/data
 

@@ -134,17 +134,17 @@ public class ConfigurationTests
     }
 
     [Fact]
-    public void LiveControlFromBeforeV4NeedsANewKey()
+    public void APairingFromBeforeV5IsReleasedButKeepsRefusingOldCodes()
     {
         var cfg = JsonConvert.DeserializeObject<Configuration>(
             """{ "Version": 3, "Control": { "ControllerKey": "abc", "ControllerSecret": "c2VjcmV0", "Live": true, "LastIssued": 5 } }""")!;
         Assert.True(cfg.Migrate());
 
-        Assert.Equal("abc", cfg.Control.ControllerKey);
+        Assert.False(ControlCodes.Paired(cfg));
         Assert.Equal("", cfg.Control.ControllerSecret);
         Assert.False(cfg.Control.Live);
         Assert.Equal("abc", cfg.Control.IssuedKey);
         Assert.Equal(5, cfg.Control.LastIssued);
-        Assert.Contains("new key", cfg.Control.History[^1].What);
+        Assert.Contains("new pairing key", cfg.Control.History[^1].What);
     }
 }

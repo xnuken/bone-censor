@@ -31,27 +31,38 @@ public enum ControlAreas
 /// pasted between the two players and no server.
 ///
 /// The controller has a key pair; the player they control trusts its public
-/// half once ("pairing"). The controller's control codes carry settings and
-/// an Ed25519 signature over them, so only codes made with the paired key are
-/// applied, and a code that's been edited, or is older than the last one
-/// applied, is refused. Codes hold settings only, never who either player is.
+/// half once ("pairing"), along with a pairing secret made for them alone.
+/// The controller's control codes carry settings and an Ed25519 signature
+/// over them, so only codes made with the paired key are applied, and a code
+/// that's been edited, is older than the last one applied, or says it was
+/// made more than a day from now, is refused. Each code also lists a tag for
+/// each person it was made for (LiveControl.Tag), so it can't be passed on to
+/// someone else the same controller controls, or to someone they removed.
+/// Codes hold settings only, never who either player is.
 ///
 /// The crypto is BouncyCastle's, in managed code: .NET's ECDsa goes through
 /// Windows' CNG, which Wine doesn't implement for it, so it fails on Linux
 /// and macOS.
 internal static class ControlCodes
 {
-    /// A key alone, for pasted codes only.
-    public const string KeyPrefix = "BCKEY1:";
+    /// A pairing key: the controller's public key, the pairing secret made
+    /// for one player alone, and the public key of their codes mailbox on
+    /// the relay (see LiveControl), which only the controller can write to.
+    public const string LiveKeyPrefix = "BCKEY4:";
 
-    /// A key and the pairing secret live control uses (see LiveControl),
-    /// made for one player alone.
-    public const string LiveKeyPrefix = "BCKEY3:";
-
-    /// A key and the secret the first live control shared between everyone
-    /// a controller controlled. No longer accepted.
-    public const string OldLiveKeyPrefix = "BCKEY2:";
+    /// Pairing keys from older BoneCensors, no longer accepted: a key alone
+    /// (1), with a secret shared by everyone a controller controlled (2), and
+    /// with a secret of their own but a mailbox anyone with it could write
+    /// to (3).
+    public static readonly string[] OldKeyPrefixes = { "BCKEY1:", "BCKEY2:", "BCKEY3:" };
     public const string Prefix = "BCCTRL1:";
+
+    /// The code format: 2 lists who each code is for.
+    private const int CodeVersion = 2;
+
+    /// Codes issued further ahead than this are refused, so a controller
+    /// whose clock is wrong can't make every later code look older.
+    public const long MaxFutureMs = 24 * 3600 * 1000;
 
     private const int MaxInput = 1024 * 1024;
     private const int MaxJson = 8 * 1024 * 1024;
@@ -60,8 +71,11 @@ internal static class ControlCodes
 
     internal sealed class Payload
     {
-        public int V = 1;
+        public int V = CodeVersion;
         public string From = string.Empty;
+
+        /// LiveControl.Tag of each person the code is for.
+        public List<string> To = new();
         public long Issued;
         public ControlAreas Areas;
 
@@ -87,27 +101,26 @@ internal static class ControlCodes
     private static string Public(Ed25519PrivateKeyParameters key)
         => Convert.ToBase64String(key.GeneratePublicKey().GetEncoded());
 
-    /// The public half of `key` as text to give the player being controlled,
-    /// with the pairing secret when there is one.
-    public static string KeyCode(Ed25519PrivateKeyParameters key, byte[]? secret = null)
-        => secret == null ? KeyPrefix + Public(key) : LiveKeyPrefix + Public(key) + "." + Convert.ToBase64String(secret);
+    /// The pairing key to give one player being controlled: the public half
+    /// of `key`, their pairing secret, and their codes mailbox's key.
+    public static string KeyCode(Ed25519PrivateKeyParameters key, byte[] secret)
+        => LiveKeyPrefix + Public(key) + "." + Convert.ToBase64String(secret) + "." +
+           Convert.ToBase64String(LiveControl.CodesBoxKey(key, secret));
 
-    /// A key code, checked: the key in base64, and its pairing secret in
-    /// base64 or empty when it has none.
-    public static bool TryReadKey(string? text, out string key, out string secret, out string error)
+    /// A pairing key, checked: the controller's key, the pairing secret and
+    /// the codes mailbox's key, each in base64.
+    public static bool TryReadKey(string? text, out string key, out string secret, out string box, out string error)
     {
-        key = string.Empty;
-        secret = string.Empty;
-        error = string.Empty;
+        key = secret = box = error = string.Empty;
         text = text?.Trim() ?? string.Empty;
-        if (text.StartsWith(OldLiveKeyPrefix, StringComparison.Ordinal))
-        {
-            error = "that key is from an older BoneCensor - ask them to update and copy you a new one";
-            return false;
-        }
+        foreach (var old in OldKeyPrefixes)
+            if (text.StartsWith(old, StringComparison.Ordinal))
+            {
+                error = "that key is from an older BoneCensor - ask them to update and copy you a new one";
+                return false;
+            }
 
-        var live = text.StartsWith(LiveKeyPrefix, StringComparison.Ordinal);
-        if (!live && !text.StartsWith(KeyPrefix, StringComparison.Ordinal))
+        if (!text.StartsWith(LiveKeyPrefix, StringComparison.Ordinal))
         {
             error = text.StartsWith(Prefix, StringComparison.Ordinal)
                 ? "that's a control code, not a pairing key - pair with their pairing key first, then apply codes"
@@ -117,19 +130,12 @@ internal static class ControlCodes
 
         try
         {
-            var body = text[(live ? LiveKeyPrefix : KeyPrefix).Length..];
-            var pub = body;
-            if (live)
-            {
-                var dot = body.IndexOf('.');
-                if (dot < 0) throw new FormatException();
-                pub = body[..dot];
-                secret = body[(dot + 1)..];
-                if (Convert.FromBase64String(secret).Length != LiveControl.SecretSize) throw new FormatException();
-            }
-
-            PublicKey(pub);
-            key = pub;
+            var parts = text[LiveKeyPrefix.Length..].Split('.');
+            if (parts.Length != 3) throw new FormatException();
+            PublicKey(parts[0]);
+            if (Convert.FromBase64String(parts[1]).Length != LiveControl.SecretSize) throw new FormatException();
+            PublicKey(parts[2]);
+            (key, secret, box) = (parts[0], parts[1], parts[2]);
             return true;
         }
         catch (Exception ex) when (ex is FormatException or ArgumentException)
@@ -171,17 +177,20 @@ internal static class ControlCodes
 
     // ---- codes ----
 
-    /// A control code setting `areas` of the player's settings to these.
-    /// A control code setting `areas` of the player's settings to those in
-    /// `cfg`, with control ending at `until` (Unix ms), or 0 for never.
+    /// A control code for the people with these pairing secrets, setting
+    /// `areas` of their settings to those in `cfg`, with control ending at
+    /// `until` (Unix ms), or 0 for never.
     public static string Create(Ed25519PrivateKeyParameters key, string from, ControlAreas areas, Configuration cfg,
-                                long issued, long until = 0)
+                                long issued, IEnumerable<byte[]> to, long until = 0)
     {
         var p = new Payload
         {
             From = StyleShare.Clip(from.Trim(), 32), Issued = issued, Areas = areas & ControlAreas.All,
             Until = Math.Max(0, until),
         };
+        foreach (var secret in to) p.To.Add(LiveControl.Tag(secret));
+        // Sorted, so the order doesn't tell anyone where they are in the list.
+        p.To.Sort(StringComparer.Ordinal);
 
         if ((areas & ControlAreas.Who) != 0) p.Who = WhoSettings.From(cfg);
 
@@ -229,11 +238,12 @@ internal static class ControlCodes
         return Prefix + Convert.ToBase64String(packed) + "." + Convert.ToBase64String(signer.GenerateSignature());
     }
 
-    /// The code in `text`, if it was signed with `controllerKey`, is newer
-    /// than `lastIssued` and its time isn't up at `nowMs`, checked and
-    /// clamped; or why it can't be used.
-    public static bool TryRead(string? text, string controllerKey, long lastIssued, long nowMs, out Payload payload,
-                               out string error)
+    /// The code in `text`, if it was signed with `controllerKey`, is for the
+    /// player with pairing secret `secret` (base64), is newer than
+    /// `lastIssued` and not from more than a day after `nowMs`, and its time
+    /// isn't up; checked and clamped. Or why it can't be used.
+    public static bool TryRead(string? text, string controllerKey, string secret, long lastIssued, long nowMs,
+                               out Payload payload, out string error)
     {
         payload = new Payload();
         error = string.Empty;
@@ -241,8 +251,8 @@ internal static class ControlCodes
         text = text?.Trim() ?? string.Empty;
         if (!text.StartsWith(Prefix, StringComparison.Ordinal))
         {
-            error = text.StartsWith(KeyPrefix, StringComparison.Ordinal)
-                ? "that's a controller key, not a control code"
+            error = text.StartsWith("BCKEY", StringComparison.Ordinal)
+                ? "that's a pairing key, not a control code"
                 : "that isn't a control code (it should start with " + Prefix + ")";
             return false;
         }
@@ -256,6 +266,19 @@ internal static class ControlCodes
         if (controllerKey.Length == 0)
         {
             error = "you aren't paired with a controller";
+            return false;
+        }
+
+        string myTag;
+        try
+        {
+            var bytes = Convert.FromBase64String(secret);
+            if (bytes.Length != LiveControl.SecretSize) throw new FormatException();
+            myTag = LiveControl.Tag(bytes);
+        }
+        catch (FormatException)
+        {
+            error = "your pairing is from an older BoneCensor - Release, and pair again with a new key from them";
             return false;
         }
 
@@ -310,9 +333,27 @@ internal static class ControlCodes
             return false;
         }
 
-        if (read == null || read.V != 1)
+        if (read == null || read.V > CodeVersion)
         {
             error = "that code is from a newer BoneCensor - update the plugin";
+            return false;
+        }
+
+        if (read.V < CodeVersion)
+        {
+            error = "that code is from an older BoneCensor - ask them to update";
+            return false;
+        }
+
+        if (read.To?.Contains(myTag) != true)
+        {
+            error = "that code wasn't made for you";
+            return false;
+        }
+
+        if (read.Issued > nowMs + MaxFutureMs)
+        {
+            error = "that code says it was made more than a day from now - their clock or yours is wrong";
             return false;
         }
 
@@ -481,20 +522,34 @@ internal static class ControlCodes
         return true;
     }
 
-    public static void Pair(Configuration cfg, string key, string secret, string name)
+    /// How many earlier controllers' keys are remembered with their last code.
+    private const int MaxKeysRemembered = 32;
+
+    public static void Pair(Configuration cfg, string key, string secret, string box, string name)
     {
         var c = cfg.Control;
         c.ControllerKey = key;
         c.ControllerSecret = secret;
+        c.ControllerBox = box;
         c.ControllerName = StyleShare.Clip(name.Trim(), 32);
         c.Until = 0;
 
-        // Pairing with the same key again keeps refusing the codes it had
-        // already applied, so an old one can't be applied a second time.
+        // Pairing with a key paired with before keeps refusing the codes it
+        // had already applied, so an old one can't be applied a second time,
+        // even after pairing with someone else in between.
         if (c.IssuedKey != key)
         {
+            if (c.IssuedKey.Length > 0 && c.LastIssued > 0) c.IssuedBefore[c.IssuedKey] = c.LastIssued;
+            c.LastIssued = c.IssuedBefore.Remove(key, out var was) ? was : 0;
             c.IssuedKey = key;
-            c.LastIssued = 0;
+            while (c.IssuedBefore.Count > MaxKeysRemembered)
+            {
+                var oldest = string.Empty;
+                var at = long.MaxValue;
+                foreach (var (k, issued) in c.IssuedBefore)
+                    if (issued < at) (oldest, at) = (k, issued);
+                c.IssuedBefore.Remove(oldest);
+            }
         }
 
         Log(cfg, $"Paired with {Who(cfg)} ({Fingerprint(key)})");
@@ -510,6 +565,7 @@ internal static class ControlCodes
         c.Until = 0;
         c.ControllerKey = string.Empty;
         c.ControllerSecret = string.Empty;
+        c.ControllerBox = string.Empty;
         c.ControllerName = string.Empty;
     }
 
@@ -517,8 +573,8 @@ internal static class ControlCodes
     public static bool TryApply(Configuration cfg, string? text, out string note)
     {
         var c = cfg.Control;
-        if (!TryRead(text, c.ControllerKey, c.LastIssued, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out var p,
-                     out var error))
+        if (!TryRead(text, c.ControllerKey, c.ControllerSecret, c.LastIssued,
+                     DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out var p, out var error))
         {
             note = $"Not applied: {error}.";
             return false;
@@ -557,10 +613,13 @@ public class ControlSettings
     /// What the controller calls themself, as their codes say.
     public string ControllerName = string.Empty;
 
-    /// The pairing secret (base64) from their key code, for live control,
-    /// made for this player alone. Empty when they paired with a key that
-    /// has none.
+    /// The pairing secret (base64) from their pairing key, made for this
+    /// player alone: which codes are for them, and their live mailboxes.
     public string ControllerSecret = string.Empty;
+
+    /// The public key (base64) of this player's codes mailbox on the relay,
+    /// from their pairing key. Only the controller can write to it.
+    public string ControllerBox = string.Empty;
 
     /// Fetch their codes from the relay by themselves.
     public bool Live = false;
@@ -577,6 +636,10 @@ public class ControlSettings
     /// The key LastIssued is for. It outlasts Release, so pairing with the
     /// same key again doesn't let its old codes be applied again.
     public string IssuedKey = string.Empty;
+
+    /// LastIssued for keys paired with before IssuedKey, so pairing with one
+    /// of them again keeps refusing its old codes too.
+    public Dictionary<string, long> IssuedBefore = new();
 
     /// When control ends (Unix ms), as the last code applied set it; 0 =
     /// when released.

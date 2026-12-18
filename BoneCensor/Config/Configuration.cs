@@ -54,7 +54,7 @@ public enum FitSource
 public class Configuration : IPluginConfiguration
 {
     /// What Migrate brings older configs up to.
-    public const int CurrentVersion = 4;
+    public const int CurrentVersion = 5;
 
     public int Version { get; set; } = CurrentVersion;
 
@@ -375,6 +375,20 @@ public class Configuration : IPluginConfiguration
                     What = "Live control was updated: ask your controller for a new key and pair with it again " +
                            "to get their codes live. Pasted codes still work.",
                 });
+            }
+        }
+
+        if (Version < 5)
+        {
+            // v5: pairing keys carry the codes mailbox's key, and codes say
+            // who they're for, so an older pairing can't apply new codes.
+            // Release it, so nothing stays locked with no way to change it.
+            var c = Control;
+            if (c.ControllerKey.Length > 0)
+            {
+                ControlCodes.Release(this, "BoneCensor's pairing changed, so you were released: ask " +
+                                           $"{ControlCodes.Who(this)} to update and copy you a new pairing key.");
+                c.Live = false;
             }
         }
 

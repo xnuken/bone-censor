@@ -151,9 +151,9 @@ internal sealed partial class ConfigWindow
             if (none) ImGui.BeginDisabled();
             if (ImGui.Button("Pair"))
             {
-                if (ControlCodes.TryReadKey(pairInput, out var key, out var secret, out var error))
+                if (ControlCodes.TryReadKey(pairInput, out var key, out var secret, out var box, out var error))
                 {
-                    ControlCodes.Pair(cfg, key, secret, string.Empty);
+                    ControlCodes.Pair(cfg, key, secret, box, string.Empty);
                     pairInput = string.Empty;
                     controlNote = $"Paired. Check with them that their fingerprint is {ControlCodes.Fingerprint(key)}.";
                     Changed();
@@ -264,11 +264,11 @@ internal sealed partial class ConfigWindow
     private void DrawReceiveLive()
     {
         var c = cfg.Control;
-        if (c.ControllerSecret.Length == 0)
+        if (c.ControllerSecret.Length == 0 || c.ControllerBox.Length == 0)
         {
-            DisabledWrapped("Their pairing key is an older kind, without live codes. For live codes, ask them to " +
-                            "copy you a new pairing key (it starts with " + ControlCodes.LiveKeyPrefix + "), then " +
-                            "Release and pair with it.");
+            DisabledWrapped("Their pairing key is an older kind. Ask them to update BoneCensor and copy you a new " +
+                            "pairing key (it starts with " + ControlCodes.LiveKeyPrefix + "), then Release and " +
+                            "pair with it.");
             return;
         }
 
@@ -419,18 +419,22 @@ internal sealed partial class ConfigWindow
 
         Heading("Send");
         var nothing = c.Send == ControlAreas.None;
-        if (nothing) ImGui.BeginDisabled();
+        var noCopy = nothing || people.Count == 0;
+        if (noCopy) ImGui.BeginDisabled();
         if (ImGui.Button("Copy control code"))
         {
             var issued = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            ImGui.SetClipboardText(live.MakeCode(key, issued));
+            ImGui.SetClipboardText(live.MakeCode(key, issued, people));
             live.Sent(issued, people);
             sendNote = "Copied a control code. Send it to them: they apply it under Control > Being controlled.";
         }
 
-        if (nothing) ImGui.EndDisabled();
-        Tip("A code carries the settings chosen above for the parts ticked, never player overrides. Each " +
-            "code replaces the last one you sent; an older code can't be applied after a newer one.");
+        if (noCopy) ImGui.EndDisabled();
+        Tip(!nothing && people.Count == 0
+                ? "Add someone under People first: a code only works for the people it was made for."
+                : "A code carries the settings chosen above for the parts ticked, never player overrides. It " +
+                  "works only for the people under People now. Each code replaces the last one you sent; an " +
+                  "older code can't be applied after a newer one.");
 
         var why = nothing ? "Tick at least one part above to make codes."
                 : live.Relay.Length == 0 ? "Sending live needs a relay: set one in the Relay tab."
@@ -475,7 +479,7 @@ internal sealed partial class ConfigWindow
     {
         if (people.Count == 0)
         {
-            DisabledWrapped("Nobody yet. Pasted codes still work for anyone paired with an older key of yours.");
+            DisabledWrapped("Nobody yet.");
             return;
         }
 
@@ -513,8 +517,8 @@ internal sealed partial class ConfigWindow
                 if (!ctrl) ImGui.BeginDisabled();
                 if (ImGui.SmallButton("Remove")) remove = i;
                 if (!ctrl) ImGui.EndDisabled();
-                Tip("Hold Ctrl and click. Their live codes stop. Codes you paste to them still " +
-                    "work until they release, since they're paired with your key.");
+                Tip("Hold Ctrl and click. Codes you make from then on aren't for them, pasted or live, so " +
+                    "they can't apply them. They stay paired, with nothing new to apply, until they release.");
                 ImGui.PopID();
             }
 
