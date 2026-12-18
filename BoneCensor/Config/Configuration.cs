@@ -67,8 +67,10 @@ public class Configuration : IPluginConfiguration
     /// Draw the censor into the game's frame before its UI, so hotbars,
     /// chat and nameplates stay on top (UnderUi). Off: an overlay over
     /// everything, as before. Falls back to that when the game's renderer
-    /// can't be hooked.
-    public bool DrawUnderGameUi = false;
+    /// can't be hooked. On for new installs (2026-12-18), since mesh cover's
+    /// GPU paths (what's in front, posed silhouettes) only run this way;
+    /// saved settings keep their own value.
+    public bool DrawUnderGameUi = true;
 
     /// With DrawUnderGameUi: under the nameplates too, not only the rest of
     /// the UI (GameRender's two points in the frame).
