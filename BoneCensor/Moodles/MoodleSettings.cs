@@ -39,6 +39,24 @@ public class MoodleSettings
     /// Your moodle to show while someone controls your settings; empty for none.
     public Guid WhileControlled = Guid.Empty;
 
+    /// Show a moodle with numbers about censoring in it: one of your moodles
+    /// as the template, its {placeholders} filled in (MoodleStats).
+    public bool StatsOnMe = false;
+
+    /// Your moodle whose icon, title and description are the template.
+    public Guid StatsTemplate = Guid.Empty;
+
+    /// The Id the stats moodle is shown under, its own, so the template
+    /// itself can still be used as it is.
+    public Guid StatsId = Guid.NewGuid();
+
+    /// Show it always, not only while censoring is on.
+    public bool StatsAlways = false;
+
+    /// Update it at most this often, in minutes: each update is sent on
+    /// to whoever sync plugins share your moodles with.
+    public int StatsMinutes = 1;
+
     /// The moodles BoneCensor has put on you and not yet taken off, kept
     /// across sessions so one left over is taken off once it's not wanted.
     public List<Guid> PutOn = new();

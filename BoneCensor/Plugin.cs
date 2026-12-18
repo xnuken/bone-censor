@@ -24,6 +24,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly PlayerMenu menu;
     private readonly MoodlesIpc moodles;
     private readonly MoodleWatch moodleWatch;
+    private readonly MoodleStats moodleStats;
 
     public Plugin(IDalamudPluginInterface pi)
     {
@@ -40,15 +41,17 @@ public sealed class Plugin : IDalamudPlugin
         meshCover = new MeshCover(cfg);
         autoFit   = new AutoFit(cfg);
         genitals  = new Genitals();
-        moodles   = new MoodlesIpc(cfg);
-        moodleWatch = new MoodleWatch(cfg, moodles);
         painter   = new EffectPainter(cost);
-        renderer  = new CensorRenderer(cfg, occlusion, meshCover, autoFit, genitals, moodles, painter, cost);
+        moodles   = new MoodlesIpc(cfg);
+        moodleStats = new MoodleStats(cfg, cost, painter, pi.ConfigDirectory.FullName);
+        moodleWatch = new MoodleWatch(cfg, moodles, moodleStats);
+        renderer  = new CensorRenderer(cfg, occlusion, meshCover, autoFit, genitals, moodles, moodleStats, painter, cost);
 
         live      = new LiveControl(cfg);
 
         themeFonts = MakeFonts(pi);
-        window = new ConfigWindow(cfg, occlusion, meshCover, autoFit, genitals, moodles, painter, cost, renderer, live, themeFonts);
+        window = new ConfigWindow(cfg, occlusion, meshCover, autoFit, genitals, moodles, moodleWatch, moodleStats, painter,
+                                  cost, renderer, live, themeFonts);
         windows.AddWindow(window);
         windows.AddWindow(window.Picker);
 
@@ -125,6 +128,7 @@ public sealed class Plugin : IDalamudPlugin
     // API 15: Logout carries (int type, int code). Drop the args on older API.
     private void OnLogout(int type, int code)
     {
+        moodleStats.NewSession();
         occlusion.ForgetAll();
         meshCover.ForgetAll();
         autoFit.ForgetAll();
@@ -158,6 +162,7 @@ public sealed class Plugin : IDalamudPlugin
         {
             moodleWatch.Update();
             moodles.Update();
+            moodleStats.Update();
         }
         catch (Exception ex)
         {
@@ -176,6 +181,7 @@ public sealed class Plugin : IDalamudPlugin
         try
         {
             renderer.Draw();
+            if (moodleStats.Active) moodleStats.FrameDone();
         }
         catch (Exception ex)
         {
@@ -234,6 +240,7 @@ public sealed class Plugin : IDalamudPlugin
         live.Dispose();
         moodleWatch.Dispose();
         moodles.Dispose();
+        moodleStats.Save();
         painter.Dispose();
         cfg.Save();
         Tracy.Stop();

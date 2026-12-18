@@ -45,6 +45,8 @@ internal sealed class MoodlesIpc : IDisposable
         public readonly ICallGateSubscriber<List<MoodleListing>> Registered;
         public readonly ICallGateSubscriber<Guid, nint, object> AddByPtr;
         public readonly ICallGateSubscriber<List<Guid>, nint, object> RemoveByPtr;
+        public readonly ICallGateSubscriber<MoodleStatusInfo, nint, object> AddDataByPtr;
+        public readonly ICallGateSubscriber<Guid, MoodleStatusInfo> StatusInfo;
 
         public Gates()
         {
@@ -58,6 +60,8 @@ internal sealed class MoodlesIpc : IDisposable
             Registered  = pi.GetIpcSubscriber<List<MoodleListing>>("Moodles.GetRegisteredMoodlesV2");
             AddByPtr    = pi.GetIpcSubscriber<Guid, nint, object>("Moodles.AddOrUpdateMoodleByPtrV2");
             RemoveByPtr = pi.GetIpcSubscriber<List<Guid>, nint, object>("Moodles.RemoveMoodlesByPtrV2");
+            AddDataByPtr = pi.GetIpcSubscriber<MoodleStatusInfo, nint, object>("Moodles.AddOrUpdateMoodleByDataByPtrV2");
+            StatusInfo  = pi.GetIpcSubscriber<Guid, MoodleStatusInfo>("Moodles.GetStatusInfoV2");
         }
     }
 
@@ -151,12 +155,48 @@ internal sealed class MoodlesIpc : IDisposable
         return have ? e.Titles : Array.Empty<string>();
     }
 
-    /// The titles of your own moodles now; null when they can't be read.
-    public IReadOnlyList<string>? Mine()
+    /// Your moodles now, by Id and title; null when they can't be read.
+    public List<(Guid Id, string Title)>? Mine()
     {
         if (!Active || Svc.Objects.LocalPlayer == null) return null;
         var list = Call(() => gates!.ClientInfo.InvokeFunc());
-        return list == null ? null : Titles(list);
+        if (list == null) return null;
+
+        var mine = new List<(Guid, string)>(list.Count);
+        foreach (var m in list) mine.Add((m.GUID, MoodleMatch.Plain(m.Title)));
+        return mine;
+    }
+
+    /// One of your saved moodles' title and description, as written
+    /// (formatting tags and all); null when it isn't in your list.
+    public (string Title, string Description)? Template(Guid id)
+    {
+        if (!Active || id == Guid.Empty) return null;
+        var info = Call(() => gates!.StatusInfo.InvokeFunc(id));
+        return info.GUID == id && info.Title is { Length: > 0 } ? (info.Title, info.Description ?? "") : null;
+    }
+
+    /// Puts on you, as `id`, a copy of your saved moodle `template` with
+    /// this title and description, without a time limit. False when the
+    /// template isn't there or Moodles couldn't be asked; Moodles can still
+    /// refuse it (see MoodleWatch).
+    public bool PutOnMeCopy(Guid template, Guid id, string title, string description)
+    {
+        if (!Ready || Svc.Objects.LocalPlayer is not { } me) return false;
+        var info = Call(() => gates!.StatusInfo.InvokeFunc(template));
+        if (info.GUID != template || info.Title is not { Length: > 0 }) return false;
+
+        info.GUID = id;
+        info.Title = title;
+        info.Description = description;
+        info.ExpireTicks = -1;
+        info.ChainedStatus = Guid.Empty;
+        info.Applier = PlayerKey.For(me) ?? "";
+        info.Dispeller = "";
+        info.Permanent = false;
+
+        var addr = me.Address;
+        return OnMe(me, () => Call(() => { gates!.AddDataByPtr.InvokeAction(info, addr); return true; }));
     }
 
     /// The moodles in your own Moodles list, to choose from, refreshed every

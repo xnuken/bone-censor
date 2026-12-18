@@ -17,6 +17,7 @@ internal sealed partial class CensorRenderer
     private readonly AutoFit autoFit;
     private readonly Genitals genitals;
     private readonly MoodlesIpc moodles;
+    private readonly MoodleStats stats;
     private readonly EffectPainter painter;
     private readonly List<Vector2> coverScratch = new(32);
     private readonly List<Blob> blobs = new(16);
@@ -64,9 +65,10 @@ internal sealed partial class CensorRenderer
     public string Paused { get; private set; } = string.Empty;
 
     public CensorRenderer(Configuration cfg, Occlusion occlusion, MeshCover meshCover, AutoFit autoFit, Genitals genitals,
-                          MoodlesIpc moodles, EffectPainter painter, FrameCost cost)
+                          MoodlesIpc moodles, MoodleStats stats, EffectPainter painter, FrameCost cost)
     {
         this.moodles = moodles;
+        this.stats = stats;
         this.cfg = cfg;
         this.occlusion = occlusion;
         this.meshCover = meshCover;
@@ -157,6 +159,7 @@ internal sealed partial class CensorRenderer
         cost.Enter(FrameCost.Stage.FindTargets);
         targets.Clear();
         var byMoodle = moodles.Active && (cfg.MoodlesCensor.Count > 0 || cfg.MoodlesSkip.Count > 0);
+        var counting = stats.Active;
         foreach (var obj in Svc.Objects)
         {
             if (obj is not ICharacter chr) continue;
@@ -173,7 +176,7 @@ internal sealed partial class CensorRenderer
             }
 
             // A cutscene or group pose copy of a player counts as that player.
-            var player = cfg.PlayersOnly || anyPlayerOverrides || byMoodle ? copies.PlayerFor(chr) : null;
+            var player = cfg.PlayersOnly || anyPlayerOverrides || byMoodle || counting ? copies.PlayerFor(chr) : null;
             if (cfg.PlayersOnly && player == null) continue;
             if (!ShouldCensor(chr, player, me.GameObjectId, byMoodle)) continue;
 
@@ -359,6 +362,7 @@ internal sealed partial class CensorRenderer
                     ReportHuge(chr, rule, drewMesh, pa, radius, pb != null);
                     cost.Enter(FrameCost.Stage.Paint);
                     Paint(dl, chr, rule, frame, pa, traits, cover, actor, bones);
+                    if (counting) stats.Region(player != null ? NameCache.Key(player) : null, rule);
                     cost.Leave();
 
                     if (cfg.MeshCoverShowArms && blobs.Count > 0)

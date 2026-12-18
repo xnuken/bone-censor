@@ -24,6 +24,8 @@ internal sealed partial class ConfigWindow : Window
     private readonly AutoFit autoFit;
     private readonly Genitals genitals;
     private readonly MoodlesIpc moodles;
+    private readonly MoodleWatch moodleWatch;
+    private readonly MoodleStats moodleStats;
     private readonly EffectPainter painter;
     private readonly CensorRenderer renderer;
     private readonly FrameCost cost;
@@ -111,7 +113,7 @@ internal sealed partial class ConfigWindow : Window
     };
 
     public ConfigWindow(Configuration cfg, Occlusion occlusion, MeshCover meshCover, AutoFit autoFit, Genitals genitals,
-                        MoodlesIpc moodles, EffectPainter painter,
+                        MoodlesIpc moodles, MoodleWatch moodleWatch, MoodleStats moodleStats, EffectPainter painter,
                         FrameCost cost, CensorRenderer renderer, LiveControl live, ThemeFonts? themeFonts)
         : base("BoneCensor###bonecensor")
     {
@@ -121,6 +123,8 @@ internal sealed partial class ConfigWindow : Window
         this.autoFit = autoFit;
         this.genitals = genitals;
         this.moodles = moodles;
+        this.moodleWatch = moodleWatch;
+        this.moodleStats = moodleStats;
         this.painter = painter;
         this.cost = cost;
         this.renderer = renderer;

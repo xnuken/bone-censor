@@ -325,6 +325,10 @@ public class Configuration : IPluginConfiguration
     /// Saved who, regions and looks to switch between.
     public List<Profile> Profiles = new();
 
+    /// The profile last switched to, by hand or by moodle; empty for none.
+    /// Only for showing which one it was: the settings may have changed since.
+    public Guid LastProfile = Guid.Empty;
+
     public void Save() => Svc.Pi.SavePluginConfig(this);
 
     /// Brings an older saved config up to the current Version. True when it

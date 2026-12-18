@@ -63,9 +63,12 @@ internal static unsafe class Preview
         var genitals = new Genitals();
         var painter = new EffectPainter(cost);
         var moodles = new MoodlesIpc(cfg);
-        var renderer = new CensorRenderer(cfg, occlusion, meshCover, autoFit, genitals, moodles, painter, cost);
+        var moodleStats = new MoodleStats(cfg, cost, painter, null);
+        var moodleWatch = new MoodleWatch(cfg, moodles, moodleStats);
+        var renderer = new CensorRenderer(cfg, occlusion, meshCover, autoFit, genitals, moodles, moodleStats, painter, cost);
         var live = new LiveControl(cfg);
-        var window = new ConfigWindow(cfg, occlusion, meshCover, autoFit, genitals, moodles, painter, cost, renderer, live, themeFonts);
+        var window = new ConfigWindow(cfg, occlusion, meshCover, autoFit, genitals, moodles, moodleWatch, moodleStats, painter,
+                                      cost, renderer, live, themeFonts);
         window.OnOpen();
 
         Directory.CreateDirectory(o.Out);

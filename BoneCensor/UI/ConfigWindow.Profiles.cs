@@ -35,6 +35,7 @@ internal sealed partial class ConfigWindow
     {
         var areas = Profiles.Switchable(own);
         Profiles.Restore(own, p, areas);
+        own.LastProfile = p.Id;
         profileNote = areas == ControlAreas.All
             ? $"Switched to \"{p.Name}\"."
             : $"Switched to \"{p.Name}\". What {ControlCodes.Who(own)} sets stayed as they set it.";

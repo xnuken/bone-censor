@@ -18,6 +18,14 @@ namespace BoneCensor;
 /// faked on top instead.
 internal sealed partial class EffectPainter : IDisposable
 {
+    // The last caption a text layer drew, and when, for the stats moodle.
+    private string? caption;
+    private long captionAt;
+
+    /// The caption a text layer drew within the last `seconds`, or null.
+    public string? RecentCaption(int seconds)
+        => caption != null && Environment.TickCount64 - captionAt <= seconds * 1000L ? caption : null;
+
     private const int NoiseSize = 256;
 
     /// Pixelate cells per blob, beyond which cells grow instead.
@@ -188,7 +196,10 @@ internal sealed partial class EffectPainter : IDisposable
                 return;
 
             case EffectKind.Text:
-                Text(dl, region with { Seed = t.Seed }, e, PickLine(e, t));
+                var line = PickLine(e, t);
+                caption = line;
+                captionAt = Environment.TickCount64;
+                Text(dl, region with { Seed = t.Seed }, e, line);
                 return;
 
             case EffectKind.Silhouette:

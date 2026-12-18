@@ -55,6 +55,7 @@ internal sealed partial class ConfigWindow
             Warning($"Not working right now: {Problem()}. Nothing below does anything until it is.");
 
         Dim("Who is censored by the moodles they show is set in the Scope tab, under Who.");
+        DrawMoodleExamples();
 
         ImGui.Spacing();
         ImGui.TextUnformatted("Switch profile by moodle");
@@ -109,6 +110,139 @@ internal sealed partial class ConfigWindow
         Tip("One of your moodles, from your Moodles list, to show while BoneCensor is censoring.");
         if (MoodlePick("While I'm controlled", ref m.WhileControlled)) Changed();
         Tip("One of your moodles to show while someone controls your settings (the Control tab).");
+
+        DrawStatsMoodle();
+    }
+
+    // The stats moodle's text as it would be now, read once a second.
+    private (string Title, string Description)? statsPreview;
+    private long statsPreviewAt;
+
+    private void DrawStatsMoodle()
+    {
+        var m = own.Moodles;
+        ImGui.Spacing();
+        if (ImGui.Checkbox("Show a moodle with stats", ref m.StatsOnMe)) Changed();
+        Tip("Shows a copy of one of your moodles with numbers about censoring written into it: write " +
+            "placeholders like {people} or {time} in its title or description in Moodles, and BoneCensor fills " +
+            "them in. Only numbers go in it, never anyone's name. Sync plugins show it to the people you're " +
+            "paired with, like any moodle.");
+        if (!m.StatsOnMe) return;
+
+        ImGui.Indent();
+        Warning("Moodles only takes this one when \"Allow applying moodles from everyone.\" is on in its settings " +
+                "(or from party members, while you're in a party). That also lets other players apply moodles to you.");
+        if (moodleWatch.StatsProblem.Length > 0) Warning($"Not on you: {moodleWatch.StatsProblem}.");
+
+        if (MoodlePick("Template", ref m.StatsTemplate)) Changed();
+        Tip("One of your moodles: its icon, title and description, with the placeholders filled in. It's shown " +
+            "as a copy without a time limit, so the moodle itself can still be used as it is.");
+
+        if (ImGui.Checkbox("Show it even while censoring is off", ref m.StatsAlways)) Changed();
+        Tip("Off: it's shown while censoring is on, and taken off while it's off.");
+
+        if (Slider("Update at most every (min)", ref m.StatsMinutes, 1, 15, new MoodleSettings().StatsMinutes)) Changed();
+        Tip("How often it's updated when its numbers change. Each update goes out to whoever a sync plugin " +
+            "shares your moodles with, so not too often.");
+
+        var now = Environment.TickCount64;
+        if (now - statsPreviewAt > 1000)
+        {
+            statsPreviewAt = now;
+            statsPreview = moodleWatch.StatsText();
+        }
+
+        if (statsPreview is { } p)
+        {
+            ImGui.Spacing();
+            ImGui.TextUnformatted("Now it would say:");
+            ImGui.Indent();
+            MoodleText.Draw(p.Title);
+            if (p.Description.Length > 0)
+            {
+                ImGui.Spacing();
+                MoodleText.Draw(p.Description);
+            }
+            ImGui.Unindent();
+        }
+
+        ImGui.Spacing();
+        ImGui.TextUnformatted("Placeholders");
+        Tip("Write these, braces and all, in the template's title or description.");
+        if (ImGui.BeginTable("##statsph", 3, ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.RowBg))
+        {
+            foreach (var (name, value, about) in moodleStats.Values())
+            {
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted("{" + name + "}");
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted(value.Length > 0 ? value : "-");
+                ImGui.TableNextColumn();
+                ImGui.TextDisabled(about);
+            }
+
+            ImGui.EndTable();
+        }
+
+        ImGui.Unindent();
+    }
+
+    private string exampleNote = string.Empty;
+
+    /// Ready-made moodles, each copied to the clipboard for Moodles to import.
+    private void DrawMoodleExamples()
+    {
+        if (PreviewSeen != null) ImGui.SetNextItemOpen(true);   // the UI preview tool shows it open
+        if (!ImGui.TreeNode("Ready-made moodles")) return;
+
+        Dim("Copy one, then in Moodles press the import button (the file icon) above its moodle list and give it " +
+            "a name. Change anything you like there; BoneCensor goes by the title, or by the moodle you pick.");
+
+        var icon = new System.Numerics.Vector2(Px(24f), Px(32f));
+        if (ImGui.BeginTable("##moodleexamples", 3, ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.RowBg))
+        {
+            foreach (var e in MoodleExamples.All)
+            {
+                ImGui.PushID(e.Name);
+                ImGui.TableNextRow();
+
+                ImGui.TableNextColumn();
+                if (Svc.Textures?.GetFromGameIcon(new Dalamud.Interface.Textures.GameIconLookup(e.Icon))
+                        ?.GetWrapOrDefault() is { } wrap)
+                    ImGui.Image(wrap.Handle, icon);
+                else
+                    ImGui.Dummy(icon);
+
+                ImGui.TableNextColumn();
+                ImGui.BeginGroup();
+                MoodleText.Draw(e.Title);
+                ImGui.TextDisabled(e.For);
+                ImGui.EndGroup();
+                if (ImGui.IsItemHovered())
+                {
+                    ImGui.BeginTooltip();
+                    MoodleText.Draw(e.Title);
+                    ImGui.Spacing();
+                    MoodleText.Draw(e.Description);
+                    ImGui.EndTooltip();
+                }
+
+                ImGui.TableNextColumn();
+                if (ImGui.Button("Copy"))
+                {
+                    ImGui.SetClipboardText(MoodleExamples.Json(e));
+                    exampleNote = $"Copied \"{e.Name}\". In Moodles, press the import button above its moodle list.";
+                }
+
+                ImGui.PopID();
+            }
+
+            ImGui.EndTable();
+        }
+
+        if (exampleNote.Length > 0) Dim(exampleNote);
+        ImGui.TreePop();
     }
 
     private string Problem() => moodles.Problem.Length > 0 ? moodles.Problem : "Moodles isn't ready yet";
