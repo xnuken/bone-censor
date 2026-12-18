@@ -75,10 +75,15 @@ public class MoodleStatsTests
 
             var json = File.ReadAllText(Path.Combine(dir, "moodle-stats.json"));
             Assert.DoesNotContain("Secret", json);
+            Assert.DoesNotContain("Key", json);
 
             var (again, _) = Make(dir);
             Assert.Equal("1", Value(again, "people"));
             Assert.Equal("0", Value(again, "people_session"));
+
+            // The key wasn't kept, so the same person counts again.
+            again.Region("Secret Name@World", new CensorRule());
+            Assert.Equal("2", Value(again, "people"));
         }
         finally
         {

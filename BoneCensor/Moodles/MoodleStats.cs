@@ -16,8 +16,10 @@ namespace BoneCensor;
 /// people (and person-region pairs, and pairs for each body part) is kept
 /// as a DistinctCount: an estimate that can't be read back or checked
 /// against a name. What goes into it is a keyed hash of Name@World, with a
-/// random key made each day and thrown away with that day's counts, so not
-/// even the key links them to anyone afterwards. Names are only held in
+/// random key that is never written down: a new one each day and each time
+/// the plugin loads. Without it, nothing in the file can be checked against
+/// a guessed name. The cost: someone seen both before and after a reload or
+/// a restart on the same day counts twice. Names are only held in
 /// memory, to count each person once without hashing them every frame.
 internal sealed class MoodleStats
 {
@@ -32,7 +34,6 @@ internal sealed class MoodleStats
     private sealed class Saved
     {
         public string Day = string.Empty;
-        public string Key = string.Empty;
         public string PeopleCount = string.Empty;
         public string RegionCount = string.Empty;
         public Dictionary<RulePart, string> PartCounts = new();
@@ -49,7 +50,8 @@ internal sealed class MoodleStats
     private readonly string? file;
 
     private Saved today = new();
-    private byte[] key = Array.Empty<byte>();
+    // In memory only, never saved (see above).
+    private byte[] hashKey = Array.Empty<byte>();
     private DistinctCount people = new(PeopleBits);
     private DistinctCount regions = new(PeopleBits);
     private readonly Dictionary<RulePart, DistinctCount> parts = new();
@@ -85,19 +87,19 @@ internal sealed class MoodleStats
         }
     }
 
-    /// The renderer painted `rule` on this player (key: Name@World).
-    public void Region(string? key, CensorRule rule)
+    /// The renderer painted `rule` on this player (who: Name@World).
+    public void Region(string? who, CensorRule rule)
     {
         drewThisFrame = true;
-        if (key == null) return;
+        if (who == null) return;
 
         RollOver();
-        sessionPeople.Add(key);
-        if (!countedToday.Add((key, rule.Id))) return;
+        sessionPeople.Add(who);
+        if (!countedToday.Add((who, rule.Id))) return;
 
         dirty = true;
-        if (peopleToday.Add(key)) people.Add(Hash(key));
-        var pair = Hash(key + "|" + rule.Id);
+        if (peopleToday.Add(who)) people.Add(Hash(who));
+        var pair = Hash(who + "|" + rule.Id);
         regions.Add(pair);
         if (rule.Part != RulePart.Any)
         {
@@ -219,7 +221,7 @@ internal sealed class MoodleStats
     private void RollOver()
     {
         var day = Today();
-        if (today.Day == day && key.Length > 0) return;
+        if (today.Day == day && hashKey.Length > 0) return;
         if (today.Day != day)
         {
             today = new Saved
@@ -236,14 +238,14 @@ internal sealed class MoodleStats
             peopleToday.Clear();
         }
 
-        // Each day its own key; yesterday's goes with yesterday's counts.
-        key = RandomNumberGenerator.GetBytes(32);
+        // A new key each day, and on the first count after loading.
+        hashKey = RandomNumberGenerator.GetBytes(32);
         dirty = true;
     }
 
     /// A keyed hash of `text` with today's key, as DistinctCount takes it.
     private ulong Hash(string text)
-        => BitConverter.ToUInt64(HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(text)), 0);
+        => BitConverter.ToUInt64(HMACSHA256.HashData(hashKey, Encoding.UTF8.GetBytes(text)), 0);
 
     private void Load()
     {
@@ -258,19 +260,9 @@ internal sealed class MoodleStats
             today = new Saved();
         }
 
-        // A file from before the counts were kept this way has no key: its
-        // counts are left behind (RollOver makes a key), the rest carries on.
-        if (today.Key.Length == 0 || today.Day != Today()) return;
-        try
-        {
-            key = Convert.FromBase64String(today.Key);
-        }
-        catch (FormatException)
-        {
-            key = Array.Empty<byte>();
-            return;
-        }
-
+        // Today's counts carry on with a new key. A key an earlier version
+        // saved is ignored, and gone from the file at the next save.
+        if (today.Day != Today()) return;
         people = DistinctCount.Load(today.PeopleCount, PeopleBits);
         regions = DistinctCount.Load(today.RegionCount, PeopleBits);
         foreach (var (part, saved) in today.PartCounts)
@@ -285,7 +277,6 @@ internal sealed class MoodleStats
         {
             // A whole new file swapped in, so a crash mid-write leaves the
             // last one as it was rather than a cut-off one.
-            today.Key = Convert.ToBase64String(key);
             today.PeopleCount = people.Save();
             today.RegionCount = regions.Save();
             today.PartCounts = new Dictionary<RulePart, string>();
