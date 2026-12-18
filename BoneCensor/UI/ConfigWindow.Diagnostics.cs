@@ -37,29 +37,51 @@ internal sealed partial class ConfigWindow
              "could be in front of it. Copies the game frame every frame while an arm is shown, " +
              "like Pixelate.");
 
-        if (cfg.MeshCoverShowArms && Advanced)
-        {
-            if (ImGui.Checkbox("Find arms on the CPU", ref cfg.ArmsOnCpu)) Changed();
-            Tip("Drawing under the UI, arms are found on the GPU: kept wherever the game drew them at " +
-                "the arm's own depth. That's much quicker, and needs no models of what's near each " +
-                "region. On, they're found on the CPU against those models instead, as on the overlay.");
+        if (ImGui.Checkbox("Leave legs in front visible", ref cfg.MeshCoverShowLegs)) Changed();
+        Tip("The same for thighs, knees, shins and feet: a knee raised in front of the chest, a " +
+            "leg crossed over. Only triangles wholly on a leg count, so where the thigh meets the " +
+            "hips stays censored. A region on a leg doesn't show its own character's legs.");
 
-            if (!cfg.ArmsOnCpu)
+        if (ImGui.Checkbox("Leave the head and hair in front visible", ref cfg.MeshCoverShowHead)) Changed();
+        Tip("The same for the head, face, ears and hair: hair falling over the chest, a head " +
+            "resting on someone. See-through strands at the hair's edge stay censored, since the " +
+            "game doesn't draw them into its depth.");
+
+        if (ImGui.Checkbox("Leave other people in front visible", ref cfg.MeshCoverShowOthers)) Changed();
+        Tip("When someone else's body is in front of a region, standing between it and the camera, " +
+            "it's painted back too, whichever part it is. What that person's own regions censor " +
+            "stays censored, and someone with a whole-body layer, or covered whole, isn't shown. " +
+            "Needs \"Draw under the game's UI\" (Targets tab).");
+        if (cfg.MeshCoverShowOthers && !own.DrawUnderGameUi)
+            Dim("Other people in front need \"Draw under the game's UI\" (Targets tab).");
+
+        if (cfg.ShowsInFront() && Advanced)
+        {
+            if (cfg.FrontPartsOn() != FrontParts.None)
+            {
+                if (ImGui.Checkbox("Find what's in front on the CPU", ref cfg.ArmsOnCpu)) Changed();
+                Tip("Drawing under the UI, arms, legs and the head are found on the GPU: kept wherever " +
+                    "the game drew them at their own depth. That's much quicker, and needs no models of " +
+                    "what's near each region. On, they're found on the CPU against those models instead, " +
+                    "as on the overlay. Other people in front are always found on the GPU.");
+            }
+
+            if (!cfg.ArmsOnCpu || cfg.MeshCoverShowOthers)
             {
                 var cm = cfg.ArmDepthMatch * 100f;
-                if (Slider("Arm depth match (cm)", ref cm, 0.5f, 10f, Defaults.ArmDepthMatch * 100f, "%.1f"))
+                if (Slider("Depth match in front (cm)", ref cm, 0.5f, 10f, Defaults.ArmDepthMatch * 100f, "%.1f"))
                 {
                     cfg.ArmDepthMatch = cm / 100f;
                     Changed();
                 }
 
-                Tip("How far the arm, as posed from its model, may be from what the game drew there and " +
-                    "still count as on screen. Too low and parts of the arm stay censored; too high and " +
-                    "skin just behind an arm resting on the body can show.");
+                Tip("How far an arm (leg, head, someone else), as posed from its model, may be from what " +
+                    "the game drew there and still count as on screen. Too low and parts of it stay " +
+                    "censored; too high and skin just behind it, where it rests on the body, can show.");
 
-                if (Slider("Arm edge kept censored (px)", ref cfg.ArmEdge, 0f, 16f, Defaults.ArmEdge, "%.0f")) Changed();
-                Tip("How far in from the arm's edge the censor still covers, for where the posed arm is " +
-                    "a little off from the real one.");
+                if (Slider("Edge kept censored in front (px)", ref cfg.ArmEdge, 0f, 16f, Defaults.ArmEdge, "%.0f")) Changed();
+                Tip("How far in from the edge of what's shown the censor still covers, for where the " +
+                    "posed model is a little off from the real one.");
             }
         }
 
@@ -523,7 +545,7 @@ internal sealed partial class ConfigWindow
         if (painter.HasUnder)
         {
             ImGui.TextDisabled($"Under the UI: {painter.Under.Status}.");
-            if (cfg.MeshCoverShowArms && !cfg.ArmsOnCpu)
+            if (cfg.FrontPartsOn() != FrontParts.None && !cfg.ArmsOnCpu || cfg.MeshCoverShowOthers)
             {
                 ImGui.TextDisabled($"Arms in front: {painter.Under.ArmStatus}.");
                 ImGui.TextDisabled($"Arms recorded: {painter.Under.ArmRecorded}.");

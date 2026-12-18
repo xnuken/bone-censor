@@ -19,14 +19,14 @@ internal sealed class FrameCost
     public enum Stage
     {
         Setup, FindTargets, Skeleton, MeshActor, Placement, MeshCover, Occlusion, Project, Paint,
-        Markers, Arms, Other,
+        Markers, Arms, PoseInFront, PoseSilhouette, Other,
     }
 
     public static readonly string[] StageNames =
     [
         "setup (caches and queued work)", "finding characters", "reading skeletons", "mesh lookup",
         "placing regions", "mesh cover / anchors", "occlusion", "projecting to screen", "painting effects",
-        "debug markers", "arms in front", "other",
+        "debug markers", "in front: masks", "in front: posing", "posing silhouettes", "other",
     ];
 
     private const int StageCount = (int)Stage.Other + 1;

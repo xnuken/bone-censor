@@ -21,6 +21,21 @@ internal enum AnchorMatch
     Position,
 }
 
+/// Parts of a body that are painted back over a region they pass in front
+/// of. Others (anyone else's whole body) isn't a part of one model: see
+/// CensorRenderer.ShowOthersGpu.
+[Flags]
+internal enum FrontParts
+{
+    None = 0,
+    /// Upper arms, forearms, hands and fingers.
+    Arms = 1,
+    /// Thighs, knees, shins, feet and toes.
+    Legs = 2,
+    /// Head, face, ears and hair.
+    Head = 4,
+}
+
 public enum Exposure
 {
     /// Not enough information. Always treated as exposed.
@@ -45,8 +60,9 @@ internal sealed class RegionCover
     /// be trusted. See SurfaceProbe.SkinPercent.
     public int SkinPercent = -1;
 
-    /// What is drawn near the region other than arms and hands, which can
-    /// be in front of an arm passing over it. Null when there's none.
+    /// What is drawn near the region other than the parts shown in front
+    /// (MeshCover.WantNear), which can be in front of one passing over it.
+    /// Null when there's none.
     public PinnedTris? Near;
 
     // Near on screen this frame, from MeshCover.NearOnScreen; null when it
@@ -97,9 +113,9 @@ internal sealed unsafe class MeshCover
         /// How the models were reshaped for the wearer's race, if they were.
         public string Reshaped = string.Empty;
 
-        /// The visible arms and hands, skin and opaque cloth, which can be
-        /// painted back over a region they pass in front of.
-        public PinnedTris? Arms;
+        /// The visible arms, legs and head (by MeshCover.PartIndex), which
+        /// can be painted back over a region they pass in front of.
+        public readonly PinnedTris?[] Parts = new PinnedTris?[PartCount];
 
         /// Everything drawn, for whole-body Silhouette layers: built the
         /// first time one asks, since most setups never do.
@@ -202,16 +218,21 @@ internal sealed unsafe class MeshCover
         public readonly Dictionary<Guid, AnchorState> Anchors = new();
         public int LastFrame;
 
-        // The arms on screen, projected once a frame when a region needs
-        // them; and where the arm bones say they can reach, every frame.
-        public int ArmsFrame = -1;
-        public readonly ScreenTris ArmScreen = new();
-        public int ReachFrame = -1;
-        public bool ReachKnown;
+        // Each part on screen, projected once a frame when a region needs
+        // it; and where its bones say it can reach, once a frame.
+        public readonly PartScreen[] Parts = { new(), new(), new() };
 
         // The whole body on screen, projected once a frame when a layer needs it.
         public int BodyFrame = -1;
         public readonly ScreenTris BodyScreen = new();
+    }
+
+    private sealed class PartScreen
+    {
+        public int Frame = -1;
+        public readonly ScreenTris Screen = new();
+        public int ReachFrame = -1;
+        public bool ReachKnown;
         public Vector2 ReachMin, ReachMax;
     }
 
@@ -308,9 +329,9 @@ internal sealed unsafe class MeshCover
         if (normalBind.LengthSquared() > 1e-8f) normalBind = Vector3.Normalize(normalBind);
 
         var tolerance = Math.Max(cfg.ClothedSkinTolerance, 0);
-        var withNear = WantNear;
+        var nearParts = WantNear;
         var withSkin = WantSkin;
-        var settings = HashCode.Combine((int)(cfg.MeshSelectScale * 100f), tolerance, withNear, withSkin);
+        var settings = HashCode.Combine((int)(cfg.MeshSelectScale * 100f), tolerance, nearParts, withSkin);
         moveShare = MathF.Max((MathF.Max(cfg.MeshSelectScale, 0.5f) - 1f) * 0.9f, RebuildMoveMinShare);
 
         if (r.Build == null && Volatile.Read(ref buildsRunning) < MaxBuildsRunning &&
@@ -329,7 +350,7 @@ internal sealed unsafe class MeshCover
             {
                 try
                 {
-                    return Build(models, bind, centreBind, normalBind, radiusBind, sel, tolerance, withNear, withSkin);
+                    return Build(models, bind, centreBind, normalBind, radiusBind, sel, tolerance, nearParts, withSkin);
                 }
                 finally
                 {
@@ -631,32 +652,38 @@ internal sealed unsafe class MeshCover
 
     private static readonly ScreenTris NoTris = new();
 
-    /// Whether this character's arms can reach [lo, hi] on screen, from
-    /// where six arm bones are; true when that can't be told. False while
-    /// their models load, or when they have no arms.
-    public bool ArmsCanReach(object? actor, IReadOnlyDictionary<string, BoneXf> live, Vector2 lo, Vector2 hi)
-    {
-        if (actor is not ActorState a || a.Models?.Arms == null) return false;
+    /// How many FrontParts there are, and each one's index in arrays of them.
+    public const int PartCount = 3;
+    public static readonly FrontParts[] PartFlags = { FrontParts.Arms, FrontParts.Legs, FrontParts.Head };
 
-        ArmReach(a, live);
-        return !a.ReachKnown ||
-               !(a.ReachMax.X < lo.X || a.ReachMin.X > hi.X || a.ReachMax.Y < lo.Y || a.ReachMin.Y > hi.Y);
+    /// Whether this character's `part` (an index into PartFlags) can reach
+    /// [lo, hi] on screen, from where its bones are; true when that can't
+    /// be told. False while their models load, or when they have none.
+    public bool PartCanReach(object? actor, IReadOnlyDictionary<string, BoneXf> live, int part, Vector2 lo, Vector2 hi)
+    {
+        if (actor is not ActorState a || a.Models?.Parts[part] == null) return false;
+
+        var s = a.Parts[part];
+        PartReach(s, part, live);
+        return !s.ReachKnown ||
+               !(s.ReachMax.X < lo.X || s.ReachMin.X > hi.X || s.ReachMax.Y < lo.Y || s.ReachMin.Y > hi.Y);
     }
 
-    /// This character's arms and hands on screen, posed and projected once
-    /// a frame. An arm reaching behind the camera just shows less. Empty
+    /// This character's `part` on screen, posed and projected once a
+    /// frame. A part reaching behind the camera just shows less. Empty
     /// while their models load.
-    public ScreenTris ArmsOnScreen(object? actor, IReadOnlyDictionary<string, BoneXf> live)
+    public ScreenTris PartOnScreen(object? actor, IReadOnlyDictionary<string, BoneXf> live, int part)
     {
-        if (actor is not ActorState a || a.Models?.Arms is not { } arms) return NoTris;
+        if (actor is not ActorState a || a.Models?.Parts[part] is not { } tris) return NoTris;
 
-        if (a.ArmsFrame != frame)
+        var s = a.Parts[part];
+        if (s.Frame != frame)
         {
-            a.ArmsFrame = frame;
-            Project(arms, live, a.ArmScreen, unbounded: false);
+            s.Frame = frame;
+            Project(tris, live, s.Screen, unbounded: false);
         }
 
-        return a.ArmScreen;
+        return s.Screen;
     }
 
     /// What's near the region on screen, which an arm has to be in front
@@ -680,9 +707,10 @@ internal sealed unsafe class MeshCover
     /// shaped to its skin, so covers are built with their skin triangles.
     public bool WantSkin;
 
-    /// Set by the renderer each frame: arms are found on the CPU, which
-    /// needs the triangles near each region (Near).
-    public bool WantNear;
+    /// Set by the renderer each frame: these parts are found on the CPU,
+    /// which needs the triangles near each region (Near) other than them.
+    /// None: no Near is built.
+    public FrontParts WantNear;
 
     /// The skin under the region on screen, posed and projected once a
     /// frame. Null when there's none to show: the cover isn't built yet,
@@ -699,61 +727,80 @@ internal sealed unsafe class MeshCover
         return cover.SkinScreen;
     }
 
+    /// This character's `part` as built, for posing on the GPU. Null while
+    /// their models load, or when they have none.
+    public PinnedTris? PartMesh(object? actor, int part)
+        => actor is ActorState a ? a.Models?.Parts[part] : null;
+
+    /// The character's whole body as built, for posing on the GPU; starts
+    /// building it the first time. Null until it's built.
+    public PinnedTris? BodyMesh(object? actor)
+        => actor is ActorState a && a.Models is { } models ? Body(models, a.Bind) : null;
+
     /// The character's whole body on screen, posed and projected once a
     /// frame. Null while it's being built, or their models load.
     public ScreenTris? BodyOnScreen(object? actor, IReadOnlyDictionary<string, BoneXf> live)
     {
         if (actor is not ActorState a || a.Models is not { } models) return null;
-
-        if (models.Body == null)
-        {
-            if (models.BodyBuild == null)
-            {
-                var bind = a.Bind;
-                models.BodyBuild = Jobs.Run(Jobs.Kind.ModelLoad, () => BodyTriangles(models, bind));
-            }
-
-            if (!models.BodyBuild.IsCompleted) return null;
-            if (models.BodyBuild.IsFaulted)
-                Svc.Log.Warning(models.BodyBuild.Exception!, "[BoneCensor] Building a body silhouette failed");
-            models.Body = models.BodyBuild.IsCompletedSuccessfully ? models.BodyBuild.Result : null;
-            if (models.Body == null) return null;
-        }
+        if (Body(models, a.Bind) == null) return null;
 
         if (a.BodyFrame != frame)
         {
             a.BodyFrame = frame;
-            Project(models.Body, live, a.BodyScreen, unbounded: false);
+            Project(models.Body!, live, a.BodyScreen, unbounded: false);
         }
 
         return a.BodyScreen;
     }
 
-    /// The bones the arm meshes hang from, and how far past them (metres)
-    /// sleeves, hands and fingers reach.
-    private static readonly string[] ReachBones =
-        { "j_ude_a_l", "j_ude_b_l", "j_te_l", "j_ude_a_r", "j_ude_b_r", "j_te_r" };
-    private const float ReachPast = 0.25f;
-
-    /// The screen box the arms can be in, from six bones, once a frame.
-    /// Unknown when a bone is missing or doesn't project.
-    private void ArmReach(ActorState a, IReadOnlyDictionary<string, BoneXf> live)
+    /// The whole body, built in the background the first time it's asked
+    /// for; null until then.
+    private static PinnedTris? Body(Loaded models, Dictionary<string, BoneXf> bind)
     {
-        if (a.ReachFrame == frame) return;
-        a.ReachFrame = frame;
-        a.ReachKnown = false;
+        if (models.Body == null)
+        {
+            models.BodyBuild ??= Jobs.Run(Jobs.Kind.ModelLoad, () => BodyTriangles(models, bind));
 
+            if (!models.BodyBuild.IsCompleted) return null;
+            if (models.BodyBuild.IsFaulted)
+                Svc.Log.Warning(models.BodyBuild.Exception!, "[BoneCensor] Building a body silhouette failed");
+            models.Body = models.BodyBuild.IsCompletedSuccessfully ? models.BodyBuild.Result : null;
+        }
+
+        return models.Body;
+    }
+
+    /// Per part, the bones its meshes hang from, and how far past them
+    /// (metres) they reach: sleeves, hands and fingers; feet and toes past
+    /// the ankle; long hair, down past the chest, from the head.
+    private static readonly string[][] ReachBones =
+    {
+        new[] { "j_ude_a_l", "j_ude_b_l", "j_te_l", "j_ude_a_r", "j_ude_b_r", "j_te_r" },
+        new[] { "j_asi_a_l", "j_asi_c_l", "j_asi_d_l", "j_asi_a_r", "j_asi_c_r", "j_asi_d_r" },
+        new[] { "j_kao" },
+    };
+    private static readonly float[] ReachPast = { 0.25f, 0.3f, 0.9f };
+
+    /// The screen box a part can be in, from its bones, once a frame.
+    /// Unknown when a bone is missing or doesn't project.
+    private void PartReach(PartScreen p, int part, IReadOnlyDictionary<string, BoneXf> live)
+    {
+        if (p.ReachFrame == frame) return;
+        p.ReachFrame = frame;
+        p.ReachKnown = false;
+
+        var past = ReachPast[part];
         var min = new Vector2(float.MaxValue);
         var max = new Vector2(float.MinValue);
-        foreach (var name in ReachBones)
+        foreach (var name in ReachBones[part])
         {
             if (!live.TryGetValue(name, out var b) || !Projection.WorldToScreen(b.Pos, out var s, out var z)) return;
-            if (z - ReachPast * b.Largest < Projection.MinDepth) return;
+            if (z - past * b.Largest < Projection.MinDepth) return;
 
             var r = 0f;
             foreach (var ax in Axes)
             {
-                if (!Projection.WorldToScreen(b.Pos + ax * (ReachPast * b.Largest), out var e, out _)) return;
+                if (!Projection.WorldToScreen(b.Pos + ax * (past * b.Largest), out var e, out _)) return;
                 r = MathF.Max(r, Vector2.Distance(s, e));
             }
 
@@ -761,9 +808,9 @@ internal sealed unsafe class MeshCover
             max = Vector2.Max(max, s + new Vector2(r));
         }
 
-        a.ReachKnown = true;
-        a.ReachMin = min;
-        a.ReachMax = max;
+        p.ReachKnown = true;
+        p.ReachMin = min;
+        p.ReachMax = max;
     }
 
     // Corners on screen, for Project. Framework thread only.
@@ -786,12 +833,19 @@ internal sealed unsafe class MeshCover
 
         if (tris.Project(live, cornerX, cornerY, cornerDepth) > 0 && unbounded) return false;
 
+        // Wholly past one edge of the view: can't cover any of it.
+        var vMin = Projection.ViewMin;
+        var vMax = Projection.ViewMax;
         for (var t = 0; t < tris.Count; t++)
         {
             var ia = tris.Index[t * 3];
             var ib = tris.Index[t * 3 + 1];
             var ic = tris.Index[t * 3 + 2];
             if (cornerDepth[ia] <= 0f || cornerDepth[ib] <= 0f || cornerDepth[ic] <= 0f) continue;
+            if (cornerX[ia] < vMin.X && cornerX[ib] < vMin.X && cornerX[ic] < vMin.X ||
+                cornerX[ia] > vMax.X && cornerX[ib] > vMax.X && cornerX[ic] > vMax.X ||
+                cornerY[ia] < vMin.Y && cornerY[ib] < vMin.Y && cornerY[ic] < vMin.Y ||
+                cornerY[ia] > vMax.Y && cornerY[ib] > vMax.Y && cornerY[ic] > vMax.Y) continue;
 
             into.Add(cornerX[ia], cornerY[ia], cornerX[ib], cornerY[ib], cornerX[ic], cornerY[ic],
                      cornerDepth[ia], cornerDepth[ib], cornerDepth[ic]);
@@ -874,7 +928,7 @@ internal sealed unsafe class MeshCover
     /// pass uses on the CPU (WantNear). Without them the arms pass shows no
     /// arm over this region, which is the safe way round.
     private static RegionCover Build(Loaded loaded, Dictionary<string, BoneXf> bind, Vector3 centre, Vector3 normal,
-                                     float radius, float sel, int skinTolerance, bool withNear, bool withSkin)
+                                     float radius, float sel, int skinTolerance, FrontParts nearParts, bool withSkin)
     {
         var cover = new RegionCover();
         var sel2 = sel * sel;
@@ -977,10 +1031,10 @@ internal sealed unsafe class MeshCover
             Tracy.End(zone);
             zone = default;
             if (withSkin) cover.Skin = SkinTriangles(loaded, bind, centre, sel);
-            if (withNear)
+            if (nearParts != FrontParts.None)
             {
                 zone = Tracy.Begin(NearZone);
-                cover.Near = NearTriangles(loaded, bind, centre, sel + NearReach);
+                cover.Near = NearTriangles(loaded, bind, centre, sel + NearReach, nearParts);
                 Tracy.End(zone);
                 zone = default;
             }
@@ -1025,7 +1079,7 @@ internal sealed unsafe class MeshCover
                                              float reach)
     {
         var reach2 = reach * reach * SkinReach * SkinReach;
-        var b = new PinnedTris.Builder(bind, Merge);
+        var b = new PinnedTris.Builder(bind, Merge, blend: true);
 
         for (var m = 0; m < loaded.Models.Count; m++)
         {
@@ -1051,7 +1105,7 @@ internal sealed unsafe class MeshCover
     /// are left out.
     private static PinnedTris? BodyTriangles(Loaded loaded, Dictionary<string, BoneXf> bind)
     {
-        var b = new PinnedTris.Builder(bind, BodyMerge);
+        var b = new PinnedTris.Builder(bind, BodyMerge, blend: true);
 
         for (var m = 0; m < loaded.Models.Count; m++)
         {
@@ -1069,11 +1123,13 @@ internal sealed unsafe class MeshCover
         return b.Count > 0 ? b.Build() : null;
     }
 
-    /// Arms and hands that are drawn: skin and opaque cloth. One in an
-    /// unknown shader could be see-through, so it isn't one; see NearTriangles.
-    private static PinnedTris? ArmTriangles(Loaded loaded, Dictionary<string, BoneXf> bind)
+    /// A part (index into PartFlags) as it's drawn, posed as the game
+    /// skins it, so its edge is where the game drew it.
+    /// Legs and the head are merged as coarsely as a whole body: hair is
+    /// the densest mesh most characters wear, and is posed every frame.
+    private static PinnedTris? PartTriangles(Loaded loaded, Dictionary<string, BoneXf> bind, int part)
     {
-        var b = new PinnedTris.Builder(bind, Merge);
+        var b = new PinnedTris.Builder(bind, part == 0 ? Merge : BodyMerge, blend: true);
 
         for (var m = 0; m < loaded.Models.Count; m++)
         {
@@ -1081,14 +1137,48 @@ internal sealed unsafe class MeshCover
             for (var t = 0; t < geo.TriangleMaterial.Length; t++)
             {
                 if ((geo.TriangleAttributes[t] & ~info.EnabledAttributes) != 0) continue;   // part hidden
-                if (Classify(info, geo.TriangleMaterial[t]) is not (Kind.Skin or Kind.Cloth)) continue;
-                if (!OnArmBone(geo, t)) continue;
-
-                b.Add(m, geo, t);
+                if (InPart(info, geo, t, part)) b.Add(m, geo, t);
             }
         }
 
         return b.Count > 0 ? b.Build() : null;
+    }
+
+    /// Whether triangle `t` is part `part` (index into PartFlags). Skin and
+    /// opaque cloth only, and for the head hair and eyes too: one in an
+    /// unknown shader could be see-through (see NearTriangles).
+    ///
+    /// Arms take a triangle with any corner on an arm bone, as they always
+    /// have. Legs and the head take only triangles with every corner on
+    /// theirs: where a thigh meets the hips, or hair the neck, the seam
+    /// stays censored, and so does anything (pubic hair in a hair shader)
+    /// that only leans on a leg.
+    private static bool InPart(ModelInfo info, MdlGeometry geo, int t, int part)
+    {
+        var mat = geo.TriangleMaterial[t];
+        var solid = Classify(info, mat) is Kind.Skin or Kind.Cloth;
+        switch (part)
+        {
+            case 0:
+                return solid && OnArmBone(geo, t);
+            case 1:
+                return solid && AllOn(geo, t, IsLegBone);
+            default:
+                var shpk = mat < info.Shaders.Length ? info.Shaders[mat] : null;
+                return (solid || shpk is "hair.shpk" or "iris.shpk") && AllOn(geo, t, IsHeadBone);
+        }
+    }
+
+    /// Whether every corner of triangle `t` moves with a bone `pick` takes.
+    private static bool AllOn(MdlGeometry geo, int t, Func<string, bool> pick)
+    {
+        for (var k = 0; k < 3; k++)
+        {
+            var db = geo.DominantBone[geo.Triangles[t * 3 + k]];
+            if (db < 0 || !pick(geo.BoneNames[db])) return false;
+        }
+
+        return true;
     }
 
     /// Everything drawn with a corner within `reach` of the centre that
@@ -1096,7 +1186,7 @@ internal sealed unsafe class MeshCover
     /// shaders count, so they can only stop an arm showing. Hair, glass and
     /// the like are left out: what's behind them shows anyway.
     private static PinnedTris? NearTriangles(Loaded loaded, Dictionary<string, BoneXf> bind, Vector3 centre,
-                                             float reach)
+                                             float reach, FrontParts parts)
     {
         var reach2 = reach * reach;
         var b = new PinnedTris.Builder(bind, Merge);
@@ -1110,7 +1200,7 @@ internal sealed unsafe class MeshCover
 
                 var kind = Classify(info, geo.TriangleMaterial[t]);
                 if (kind == Kind.Ignore) continue;
-                if (kind is Kind.Skin or Kind.Cloth && OnArmBone(geo, t)) continue;
+                if (InAnyPart(info, geo, t, parts)) continue;
 
                 if (Vector3.DistanceSquared(geo.Positions[geo.Triangles[t * 3]], centre) > reach2 &&
                     Vector3.DistanceSquared(geo.Positions[geo.Triangles[t * 3 + 1]], centre) > reach2 &&
@@ -1121,6 +1211,14 @@ internal sealed unsafe class MeshCover
         }
 
         return b.Count > 0 ? b.Build() : null;
+    }
+
+    /// Whether triangle `t` is one of `parts`.
+    private static bool InAnyPart(ModelInfo info, MdlGeometry geo, int t, FrontParts parts)
+    {
+        for (var i = 0; i < PartCount; i++)
+            if ((parts & PartFlags[i]) != 0 && InPart(info, geo, t, i)) return true;
+        return false;
     }
 
     /// Whether any corner of the triangle moves with an arm or hand bone.
@@ -1149,6 +1247,31 @@ internal sealed unsafe class MeshCover
            bone.StartsWith("n_hkata_", StringComparison.Ordinal) ||
            bone.StartsWith("n_hhiji_", StringComparison.Ordinal) ||
            bone.StartsWith("n_hte_", StringComparison.Ordinal);
+
+    /// Thigh, knee, shin, foot and toes on either side, and IVCS's toes.
+    internal static bool IsLegBone(string bone)
+        => bone.StartsWith("j_asi_", StringComparison.Ordinal) ||
+           bone.StartsWith("iv_asi_", StringComparison.Ordinal);
+
+    /// Head, jaw, face, ears (Viera's too) and hair, hair mods' own bones
+    /// included. Not the neck: its skin runs into the chest.
+    internal static bool IsHeadBone(string bone)
+        => bone == "j_kao" || bone == "j_ago" ||
+           bone.StartsWith("j_f_", StringComparison.Ordinal) ||
+           bone.StartsWith("j_kami", StringComparison.Ordinal) ||
+           bone.StartsWith("j_mimi", StringComparison.Ordinal) ||
+           bone.StartsWith("j_zer", StringComparison.Ordinal) ||
+           bone.StartsWith("j_ex_h", StringComparison.Ordinal);
+
+    /// The parts (of `among`) a bone belongs to.
+    internal static FrontParts PartOf(string bone, FrontParts among)
+    {
+        var p = IsArmBone(bone) ? FrontParts.Arms
+              : IsLegBone(bone) ? FrontParts.Legs
+              : IsHeadBone(bone) ? FrontParts.Head
+              : FrontParts.None;
+        return p & among;
+    }
 
     /// The projection of a point set is bounded by its extreme points, so keep
     /// the furthest vertex along each of 26 directions instead of hundreds.
@@ -1327,7 +1450,7 @@ internal sealed unsafe class MeshCover
         }
 
         result.Reshaped = string.Join("; ", notes);
-        result.Arms = ArmTriangles(result, bind);
+        for (var i = 0; i < PartCount; i++) result.Parts[i] = PartTriangles(result, bind, i);
         return result;
     }
 

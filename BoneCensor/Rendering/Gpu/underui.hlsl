@@ -93,6 +93,81 @@ float4 ps_arm_mask(VsOut i) : SV_Target
     return 1.0;
 }
 
+// ---- posed meshes (arms, legs, head, other people) into an arm mask ---------
+// The bind-pose corners live on the GPU (UnderUi.Mesh); each frame brings
+// only one matrix a bone: InvBind x live x the camera, five float4 a bone in
+// Bones from BoneBase (four rows, then x = 1 if the skeleton has the bone).
+// Corners are mixed by weight as the game skins them, over the bones it has,
+// and dropped when those hold under half the weight.
+
+cbuffer Mesh : register(b1)
+{
+    uint BoneBase;       // this mesh's first bone in Bones
+    float MinDepth;      // nearer than this (m) is clipped away
+    float2 MeshPad;
+    float4 Ndc;          // game clip x / w, y / w -> the render target's: xy * Ndc.xy + Ndc.zw
+};
+
+Buffer<float4> Bones : register(t3);
+
+struct MeshIn  { float3 pos : POSITION; uint4 bone : BLENDINDICES; float4 weight : BLENDWEIGHT; };
+struct MeshOut { float4 pos : SV_Position; float depth : TEXCOORD0; };
+
+MeshOut vs_mesh(MeshIn i)
+{
+    float4 acc = 0;
+    float sum = 0;
+    [unroll]
+    for (int k = 0; k < 4; k++)
+    {
+        uint b = (BoneBase + i.bone[k]) * 5;
+        float w = i.weight[k] * Bones.Load(b + 4).x;
+        float4x4 m = float4x4(Bones.Load(b), Bones.Load(b + 1), Bones.Load(b + 2), Bones.Load(b + 3));
+        acc += w * mul(float4(i.pos, 1), m);
+        sum += w;
+    }
+
+    MeshOut o;
+    if (sum < 0.5)
+    {
+        o.pos = float4(0, 0, -1, 1);    // outside the clip volume: dropped
+        o.depth = 0;
+        return o;
+    }
+
+    acc /= sum;
+    // Linear in the clip position, so the GPU clips at the near plane and
+    // interpolates depth (the view depth, w) perspective-correctly.
+    o.pos = float4(acc.x * Ndc.x + acc.w * Ndc.z, acc.y * Ndc.y + acc.w * Ndc.w, acc.w - MinDepth, acc.w);
+    o.depth = acc.w;
+    return o;
+}
+
+// As ps_arm_mask, the depth from the vertex shader.
+float4 ps_arm_mesh(MeshOut i) : SV_Target
+{
+    float scene = SceneDepth(i.pos);
+    if (!(scene > 0.0) || abs(scene - i.depth) > ArmDepth.z)
+        discard;
+    return 1.0;
+}
+
+// As ps_arm_debug.
+float4 ps_arm_mesh_debug(MeshOut i) : SV_Target
+{
+    float scene = SceneDepth(i.pos);
+    float3 c = !(scene > 0.0) || !(scene < 1e6) ? float3(1, 1, 0)
+             : abs(scene - i.depth) <= ArmDepth.z ? float3(0, 1, 0)
+             : scene > i.depth ? float3(0.2, 0.4, 1) : float3(1, 0.1, 0.1);
+    return float4(c, 0.5);
+}
+
+// A hole in an arm mask: what someone else's region censors stays censored.
+float4 ps_hole(VsOut i) : SV_Target
+{
+    return 0.0;
+}
+
 // Debug: the arm triangles over the frame, coloured by what ps_arm_mask
 // finds. Green: kept. Blue: the game drew something farther back than the
 // arm. Red: something in front of it. Yellow: no depth read (0 or not finite).

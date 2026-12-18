@@ -169,6 +169,25 @@ public class Configuration : IPluginConfiguration
     /// stays censored.
     public bool MeshCoverShowArms = false;
 
+    /// The same for legs and feet.
+    public bool MeshCoverShowLegs = false;
+
+    /// The same for the head and hair.
+    public bool MeshCoverShowHead = false;
+
+    /// The same for anyone else's whole body in front of a region (only
+    /// drawing under the UI): their own censored regions stay censored.
+    public bool MeshCoverShowOthers = false;
+
+    /// The parts of a body painted back when in front of a region.
+    internal FrontParts FrontPartsOn()
+        => (MeshCoverShowArms ? FrontParts.Arms : FrontParts.None) |
+           (MeshCoverShowLegs ? FrontParts.Legs : FrontParts.None) |
+           (MeshCoverShowHead ? FrontParts.Head : FrontParts.None);
+
+    /// Whether anything at all is painted back when in front of a region.
+    public bool ShowsInFront() => FrontPartsOn() != FrontParts.None || MeshCoverShowOthers;
+
     /// Under the UI, arms are found on the GPU against the game's own depth.
     /// This finds them on the CPU instead, as on the overlay: against the
     /// posed models near each region.

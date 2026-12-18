@@ -29,10 +29,11 @@ internal sealed partial class CensorRenderer
     private readonly List<LiveBones> bonePool = new();
     private int bonesUsed;
 
-    // For the arm pass: every region painted, whose arms might be over it,
-    // and the whole-body boxes, where nothing is known to show an arm.
+    // For the in-front pass: every region painted, whose arms (legs, head,
+    // others) might be over it, and the whole-body boxes, where nothing is
+    // known to show. Body: a layer of it covers its owner's whole body.
     private readonly record struct Painted(ulong Owner, CensorRule Rule, RegionCover? Cover,
-                                           LiveBones Bones, Vector2 Lo, Vector2 Hi);
+                                           LiveBones Bones, Vector2 Lo, Vector2 Hi, bool Body);
     private readonly List<Painted> painted = new(64);
     private readonly List<(object Actor, ulong Id, LiveBones Bones)> armOwners = new(16);
     private readonly List<(Vector2 Lo, Vector2 Hi)> boxes = new(8);
@@ -46,6 +47,11 @@ internal sealed partial class CensorRenderer
     private int[] armGroup = Array.Empty<int>();
     private readonly List<Blob> restore = new(64);
     private readonly List<ulong?> armKeys = new(4);
+    private readonly List<Blob> holes = new(16);
+    private readonly List<(PinnedTris, IReadOnlyDictionary<string, BoneXf>)> meshSets = new(16);
+    private readonly HashSet<ulong> wholeBody = new();
+    private FrontParts parts;
+    private bool nearbyAdded;
 
     /// How close (metres) someone who isn't censored has to be to someone
     /// who is for their arms to be shown over that person's regions.
@@ -145,11 +151,16 @@ internal sealed partial class CensorRenderer
         // Arms in front: under the UI, found on the GPU against the game's
         // own depth, which needs only the arms; otherwise on the CPU, which
         // needs what's near each region, from its cover.
-        var gpuArms = cfg.MeshCoverShowArms && !cfg.ArmsOnCpu && painter.HasUnder && painter.Under.Active;
-        meshCover.WantNear = cfg.MeshCoverShowArms && !gpuArms;
+        // Other people's whole bodies are only found on the GPU.
+        parts = cfg.FrontPartsOn();
+        var underUi = painter.HasUnder && painter.Under.Active;
+        var others = cfg.MeshCoverShowOthers && underUi;
+        var inFront = parts != FrontParts.None || others;
+        var gpuArms = parts != FrontParts.None && !cfg.ArmsOnCpu && underUi;
+        meshCover.WantNear = gpuArms ? FrontParts.None : parts;
         var useCover = cfg.MeshCover != MeshCoverMode.Off || cfg.SkipClothedRegions || anySkinMin ||
-                       meshCover.WantNear || anySkinSilhouette;
-        var useMesh = useCover || anyAnchors || anyBodySilhouette || cfg.MeshCoverShowArms;
+                       meshCover.WantNear != FrontParts.None || anySkinSilhouette;
+        var useMesh = useCover || anyAnchors || anyBodySilhouette || inFront;
 
         // Everyone to censor, nearest the camera first: if the cap runs out,
         // it runs out on the far ones, whose cover is small on screen.
@@ -201,6 +212,7 @@ internal sealed partial class CensorRenderer
         bonesUsed = 0;
         painted.Clear();
         armOwners.Clear();
+        nearbyAdded = false;
         boxes.Clear();
 
         foreach (var (chr, player, traits, _) in targets)
@@ -234,7 +246,7 @@ internal sealed partial class CensorRenderer
             var actor  = useMesh ? meshCover.Actor(chr) : null;
             cost.Leave();
             cutShort = false;
-            if (cfg.MeshCoverShowArms && actor != null) armOwners.Add((actor, chr.GameObjectId, bones));
+            if (inFront && actor != null) armOwners.Add((actor, chr.GameObjectId, bones));
 
             foreach (var rule in drawRules)
             {
@@ -365,10 +377,11 @@ internal sealed partial class CensorRenderer
                     if (counting) stats.Region(player != null ? NameCache.Key(player) : null, rule);
                     cost.Leave();
 
-                    if (cfg.MeshCoverShowArms && blobs.Count > 0)
+                    if (inFront && blobs.Count > 0)
                     {
-                        PaintedArea(cfg.EffectsFor(rule), out var lo, out var hi);
-                        painted.Add(new Painted(chr.GameObjectId, rule, cover, bones, lo, hi));
+                        var effects = cfg.EffectsFor(rule);
+                        PaintedArea(effects, out var lo, out var hi);
+                        painted.Add(new Painted(chr.GameObjectId, rule, cover, bones, lo, hi, CoversBody(effects)));
                     }
                 }
 
@@ -411,11 +424,16 @@ internal sealed partial class CensorRenderer
         }
 
         cost.EndCharacters();
-        if (cfg.MeshCoverShowArms)
+        if (inFront)
         {
             cost.Enter(FrameCost.Stage.Arms);
-            if (gpuArms) ShowArmsGpu(dl);
-            else ShowArms(dl, useMesh);
+            if (parts != FrontParts.None)
+            {
+                if (gpuArms) ShowArmsGpu(dl);
+                else ShowArms(dl, useMesh);
+            }
+
+            if (others) ShowOthersGpu(dl);
             cost.Leave();
         }
     }
@@ -468,12 +486,11 @@ internal sealed partial class CensorRenderer
             }
 
             armSets.Clear();
-            var onArm = MeshCover.IsArmBone(p.Rule.BoneA);
+            var leftOut = ArmLeftOut(p);
             foreach (var o in armOwners)
             {
-                if (onArm && o.Id == p.Owner) continue;
-                if (!meshCover.ArmsCanReach(o.Actor, o.Bones, lo, hi)) continue;
-                if (meshCover.ArmsOnScreen(o.Actor, o.Bones) is { Count: > 0 } arms) armSets.Add(arms);
+                if (o.Id == leftOut) continue;
+                AddParts(o.Actor, o.Bones, lo, hi);
             }
 
             if (armSets.Count == 0) continue;
@@ -549,22 +566,116 @@ internal sealed partial class CensorRenderer
 
             if (restore.Count == 0) continue;
 
-            armSets.Clear();
+            meshSets.Clear();
             foreach (var o in armOwners)
-            {
-                if (o.Id == key) continue;
-                var reaches = false;
-                foreach (var r in restore) reaches |= meshCover.ArmsCanReach(o.Actor, o.Bones, r.Min, r.Max);
-                if (!reaches) continue;
-                if (meshCover.ArmsOnScreen(o.Actor, o.Bones) is { Count: > 0 } arms) armSets.Add(arms);
-            }
+                if (o.Id != key) AddPartMeshes(o.Actor, o.Bones, lo, hi);
 
-            if (armSets.Count == 0) continue;
+            if (meshSets.Count == 0) continue;
 
-            under.BeginArmMask(dl, armSets, lo, hi, cfg.ArmDepthMatch, cfg.ArmEdge);
+            // Someone else's region on one of their parts censors that
+            // part: it isn't painted back over this one.
+            holes.Clear();
+            foreach (var q in painted)
+                if (q.Owner != key && ArmLeftOut(q) == q.Owner) holes.Add(new Blob(q.Lo, q.Hi, 0f));
+            foreach (var b in boxes) holes.Add(new Blob(b.Lo, b.Hi, 0f));
+
+            under.BeginArmMask(dl, meshSets, lo, hi, cfg.ArmDepthMatch, cfg.ArmEdge, holes);
             painter.Restore(dl, restore);
             under.EndMask(dl);
         }
+    }
+
+    /// As AddParts, the meshes themselves, posed on the GPU.
+    private void AddPartMeshes(object actor, LiveBones bones, Vector2 lo, Vector2 hi)
+    {
+        for (var i = 0; i < MeshCover.PartCount; i++)
+        {
+            if ((parts & MeshCover.PartFlags[i]) == 0) continue;
+            if (!meshCover.PartCanReach(actor, bones, i, lo, hi)) continue;
+            if (meshCover.PartMesh(actor, i) is { Count: > 0 } mesh) meshSets.Add((mesh, bones));
+        }
+    }
+
+    /// The parts on of one person, those that can reach [lo, hi], into armSets.
+    private void AddParts(object actor, LiveBones bones, Vector2 lo, Vector2 hi)
+    {
+        for (var i = 0; i < MeshCover.PartCount; i++)
+        {
+            if ((parts & MeshCover.PartFlags[i]) == 0) continue;
+            if (!meshCover.PartCanReach(actor, bones, i, lo, hi)) continue;
+            cost.Enter(FrameCost.Stage.PoseInFront);
+            var tris = meshCover.PartOnScreen(actor, bones, i);
+            cost.Enter(FrameCost.Stage.Arms);
+            if (tris.Count > 0) armSets.Add(tris);
+        }
+    }
+
+    /// Other people's whole bodies in front of a region, under the UI: as
+    /// ShowArmsGpu, one pass per person with regions, with everyone else's
+    /// body in the mask. What anyone else's regions censor is cut out of
+    /// it, and someone with a whole-body layer isn't in it at all, so no
+    /// one is shown uncensored over someone else.
+    private void ShowOthersGpu(ImDrawListPtr dl)
+    {
+        if (painted.Count == 0) return;
+
+        AddNearbyArmOwners();
+        var under = painter.Under;
+        under.ArmsReadViewPosition = cfg.ArmsReadViewPosition;
+        under.ArmsDebug = cfg.ArmsDebugView;
+
+        wholeBody.Clear();
+        foreach (var p in painted)
+            if (p.Body) wholeBody.Add(p.Owner);
+
+        armKeys.Clear();
+        foreach (var p in painted)
+            if (!Overlaps(p.Lo, p.Hi, boxes) && !armKeys.Contains(p.Owner)) armKeys.Add(p.Owner);
+
+        foreach (var key in armKeys)
+        {
+            restore.Clear();
+            var lo = new Vector2(float.MaxValue);
+            var hi = new Vector2(float.MinValue);
+            foreach (var p in painted)
+            {
+                if (p.Owner != key || Overlaps(p.Lo, p.Hi, boxes)) continue;
+                var pLo = Vector2.Max(p.Lo, Projection.ViewMin);
+                var pHi = Vector2.Min(p.Hi, Projection.ViewMax);
+                if (!(pHi.X > pLo.X && pHi.Y > pLo.Y)) continue;
+                restore.Add(new Blob(pLo, pHi, 0f));
+                lo = Vector2.Min(lo, pLo);
+                hi = Vector2.Max(hi, pHi);
+            }
+
+            if (restore.Count == 0) continue;
+
+            meshSets.Clear();
+            foreach (var o in armOwners)
+            {
+                if (o.Id == key || wholeBody.Contains(o.Id)) continue;
+                if (meshCover.BodyMesh(o.Actor) is { Count: > 0 } body) meshSets.Add((body, o.Bones));
+            }
+
+            if (meshSets.Count == 0) continue;
+
+            holes.Clear();
+            foreach (var q in painted)
+                if (q.Owner != key) holes.Add(new Blob(q.Lo, q.Hi, 0f));
+            foreach (var b in boxes) holes.Add(new Blob(b.Lo, b.Hi, 0f));
+
+            under.BeginArmMask(dl, meshSets, lo, hi, cfg.ArmDepthMatch, cfg.ArmEdge, holes);
+            painter.Restore(dl, restore);
+            under.EndMask(dl);
+        }
+    }
+
+    /// Whether a layer of `effects` covers its character's whole body.
+    private static bool CoversBody(List<CensorEffect> effects)
+    {
+        foreach (var e in effects)
+            if (e.Enabled && (e.Kind == EffectKind.Silhouette && e.WholeBody || e.CutToBody)) return true;
+        return false;
     }
 
     /// Puts painted regions that overlap in one group, each group named by
@@ -609,15 +720,19 @@ internal sealed partial class CensorRenderer
         return i;
     }
 
-    /// Whose arms a region doesn't show: its own character's, when it's on
-    /// an arm; null for no one.
-    private static ulong? ArmLeftOut(in Painted p) => MeshCover.IsArmBone(p.Rule.BoneA) ? p.Owner : null;
+    /// Whose parts a region doesn't show: its own character's, when it's on
+    /// one of the parts shown (an arm, a leg, the head); null for no one.
+    private ulong? ArmLeftOut(in Painted p)
+        => MeshCover.PartOf(p.Rule.BoneA, parts) != FrontParts.None ? p.Owner : null;
 
     /// Adds everyone within ArmOwnerReach of a censored character who
     /// isn't censored themselves, so their arms can show too: you, with
     /// "everyone but me", or a friend left off the list.
     private void AddNearbyArmOwners()
     {
+        if (nearbyAdded) return;
+        nearbyAdded = true;
+
         targetIds.Clear();
         foreach (var t in targets) targetIds.Add(t.Chr.GameObjectId);
 
@@ -769,12 +884,15 @@ internal sealed partial class CensorRenderer
         // layer or a layer cut to one.
         var cuts = painter.HasUnder && painter.Under.Active;
         ScreenTris? skinTris = null, bodyTris = null;
+        cost.Enter(FrameCost.Stage.PoseSilhouette);
         foreach (var e in effects)
         {
             if (!e.Enabled) continue;
             if (e.NeedsBody(cuts)) bodyTris ??= meshCover.BodyOnScreen(actor, bones);
             if (e.NeedsSkin(rule.Shape, cuts)) skinTris ??= meshCover.SkinOnScreen(cover, bones);
         }
+
+        cost.Enter(FrameCost.Stage.Paint);
 
         var min = new Vector2(float.MaxValue);
         var max = new Vector2(float.MinValue);

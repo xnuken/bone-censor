@@ -160,6 +160,140 @@ public class PinnedTrisTests
         Assert.Equal(0f, depth[2]);
     }
 
+    /// A quad whose top corners are weighted half to "a" and half to "b"
+    /// (not in BoneNames: only the heaviest bones are), the bottom ones all
+    /// to "a".
+    private static MdlGeometry BlendQuad()
+    {
+        var geo = Quad();
+        geo.ByBone = new Dictionary<string, MdlGeometry.Weighted[]>(StringComparer.Ordinal)
+        {
+            ["a"] = new[] { new MdlGeometry.Weighted(0, 1f), new MdlGeometry.Weighted(1, 1f),
+                            new MdlGeometry.Weighted(2, 0.5f), new MdlGeometry.Weighted(3, 0.5f) },
+            ["b"] = new[] { new MdlGeometry.Weighted(2, 0.5f), new MdlGeometry.Weighted(3, 0.5f) },
+        };
+        return geo;
+    }
+
+    [Fact]
+    public void BlendedCornersMoveWithEveryBoneByWeight()
+    {
+        var b = new PinnedTris.Builder(Bind(), blend: true);
+        var geo = BlendQuad();
+        b.Add(0, geo, 0);
+        b.Add(0, geo, 1);
+        var t = b.Build();
+        Assert.True(t.Blended);
+
+        // Bone b moved 2 m along X: corners half on it move 1 m, the rest stay.
+        var live = Bind();
+        live["b"] = Xf(new Vector3(2, 1, 0), Quaternion.Identity);
+        var world = new Vector3[t.Local.Length];
+        t.Pose(live, world);
+        AssertNear(new Vector3(0, 0, 0), world[0]);
+        AssertNear(new Vector3(1, 0, 0), world[1]);
+        AssertNear(new Vector3(2, 1, 0), world[2]);
+        AssertNear(new Vector3(1, 1, 0), world[3]);
+
+        // Rigid, the same corners jump the whole 2 m with b.
+        var rigid = new PinnedTris.Builder(Bind());
+        rigid.Add(0, geo, 0);
+        rigid.Add(0, geo, 1);
+        var r = rigid.Build();
+        r.Pose(live, world);
+        AssertNear(new Vector3(3, 1, 0), world[2]);
+
+        // Without b, half the weight is left: still placed, by a alone.
+        live.Remove("b");
+        t.Pose(live, world);
+        AssertNear(new Vector3(1, 1, 0), world[2]);
+
+        // Without a, the bottom corners can't be.
+        live = Bind();
+        live.Remove("a");
+        t.Pose(live, world);
+        Assert.True(float.IsNaN(world[0].X));
+    }
+
+    [Fact]
+    public void BlendedProjectingMatchesPosingThenProjecting()
+    {
+        var view = Matrix4x4.CreateLookAt(new Vector3(0.5f, 0.5f, 3f), new Vector3(0.5f, 0.5f, 0f), Vector3.UnitY);
+        Projection.SetForTests(view * Matrix4x4.CreatePerspectiveFieldOfView(1f, 16f / 9f, 0.1f, 100f),
+                               new Vector2(1920, 1080));
+
+        var b = new PinnedTris.Builder(Bind(), blend: true);
+        var geo = BlendQuad();
+        b.Add(0, geo, 0);
+        b.Add(0, geo, 1);
+        var t = b.Build();
+
+        var live = Bind();
+        live["b"] = Xf(new Vector3(0.2f, 1, 0.3f), Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 0.4f));
+        var world = new Vector3[t.Local.Length];
+        t.Pose(live, world);
+        var sx = new float[t.Local.Length];
+        var sy = new float[t.Local.Length];
+        var depth = new float[t.Local.Length];
+        Assert.Equal(0, t.Project(live, sx, sy, depth));
+
+        for (var v = 0; v < world.Length; v++)
+        {
+            Assert.True(Projection.WorldToScreen(world[v], out var want, out var z));
+            Assert.True(Vector2.Distance(want, new Vector2(sx[v], sy[v])) < 0.01f, $"corner {v}: want {want}");
+            Assert.Equal(z, depth[v], 3);
+        }
+    }
+
+    /// What vs_mesh does with GpuBones' matrices, on the CPU: each corner
+    /// mixed by weight over the bones present, matches posing it here.
+    [Fact]
+    public void GpuBonesPoseAsTheCpuDoes()
+    {
+        var b = new PinnedTris.Builder(Bind(), blend: true);
+        var geo = BlendQuad();
+        b.Add(0, geo, 0);
+        b.Add(0, geo, 1);
+        var t = b.Build();
+
+        var live = Bind();
+        live["b"] = new BoneXf(new Vector3(0.2f, 1.3f, 0.3f), Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 0.4f),
+                               new Vector3(1.1f, 0.9f, 1.2f), Vector3.One);
+        var world = new Vector3[t.Local.Length];
+        t.Pose(live, world);
+
+        var bones = new List<Vector4>();
+        t.GpuBones(live, Matrix4x4.Identity, bones);
+        Assert.Equal(5 * t.BoneNames.Length, bones.Count);
+
+        for (var v = 0; v < t.Local.Length; v++)
+        {
+            var acc = Vector4.Zero;
+            var sum = 0f;
+            for (var k = 0; k < PinnedTris.Influences; k++)
+            {
+                var bi = t.InfBone![v * PinnedTris.Influences + k];
+                if (bi < 0) continue;
+                var w = t.InfWeight![v * PinnedTris.Influences + k] * bones[bi * 5 + 4].X;
+                var r = bones.GetRange(bi * 5, 4);
+                var m = new Matrix4x4(r[0].X, r[0].Y, r[0].Z, r[0].W, r[1].X, r[1].Y, r[1].Z, r[1].W,
+                                      r[2].X, r[2].Y, r[2].Z, r[2].W, r[3].X, r[3].Y, r[3].Z, r[3].W);
+                acc += w * Vector4.Transform(new Vector4(t.BindPos![v], 1f), m);
+                sum += w;
+            }
+
+            acc /= sum;
+            AssertNear(world[v], new Vector3(acc.X, acc.Y, acc.Z) / acc.W);
+        }
+
+        // A bone the skeleton lacks: all zeros, its "have" 0.
+        live.Remove("b");
+        bones.Clear();
+        t.GpuBones(live, Matrix4x4.Identity, bones);
+        var ib = Array.IndexOf(t.BoneNames, "b");
+        Assert.Equal(0f, bones[ib * 5 + 4].X);
+    }
+
     /// Enough corners per bone (27: 16 + 8 + 3) that the AVX-512, AVX2 and
     /// one-by-one paths all run, some of them behind the camera, against
     /// posing then projecting each corner. Run with DOTNET_PreferredVectorBitWidth=256

@@ -12,16 +12,27 @@ internal sealed partial class EffectPainter
     /// AddBlurBehind ignores the draw list's clip rect, so a blur in a
     /// scrolled-away part of a window would still show outside it. Clip it
     /// here; a cut blob loses its rounding, which only happens mid-scroll.
+    /// Under the UI the blob goes whole: the replay clips to the screen and
+    /// keeps the rounding. Clipped, a circle bigger than the screen (the
+    /// camera up close) became its square box, cut into slabs by a
+    /// silhouette mask.
     private void BlurRect(ImDrawListPtr dl, in Blob b, float strength, Vector4 tint, float grain)
     {
+        if (under?.Is(dl) == true)
+        {
+            if (b.Max.X - b.Min.X < 1f || b.Max.Y - b.Min.Y < 1f) return;
+            cost.BlurPasses++;
+            under.AddBlur(dl, b.Min, b.Max, strength, b.Rounding, tint, grain);
+            return;
+        }
+
         var lo = Vector2.Max(b.Min, dl.GetClipRectMin());
         var hi = Vector2.Min(b.Max, dl.GetClipRectMax());
         if (hi.X - lo.X < 1f || hi.Y - lo.Y < 1f) return;
 
         var rounding = lo == b.Min && hi == b.Max ? b.Rounding : 0f;
         cost.BlurPasses++;
-        if (under?.Is(dl) == true) under.AddBlur(dl, lo, hi, strength, rounding, tint, grain);
-        else ImGuiHelpers.AddBlurBehind(dl, lo, hi, strength, rounding, tint, default, grain);
+        ImGuiHelpers.AddBlurBehind(dl, lo, hi, strength, rounding, tint, default, grain);
     }
 
     /// AddBlurBehind has no soft edge, so a feathered blur is nested steps,
