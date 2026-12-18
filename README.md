@@ -2,7 +2,9 @@
 
 A Dalamud plugin for FINAL FANTASY XIV that draws censor regions on characters, anchored to their skeleton bones. Each region follows its bone as the character moves, and is painted with a stack of effects: blur, pixelate, mosaic, box, bars, sticker, noise, text, glitch and silhouette, combined in any order.
 
-This plugin is **not** on the official Dalamud repository and isn't intended to be. Install it from this repository's releases as a custom plugin repository (see [Installing in game](#installing-in-game)), or build it yourself and load it as a dev plugin.
+This plugin is **not** on the official Dalamud repository and isn't intended to be. Install it from the releases on Forgejo as a custom plugin repository (see [Installing in game](#installing-in-game)), or build it yourself and load it as a dev plugin.
+
+The code lives on [Forgejo](https://git.ishgard.net/julie/bone-censor), where every build and release is made, and is mirrored on [GitHub](https://github.com/xnuken/bone-censor), which has no releases. To report a bug or ask for something, [open an issue on GitHub](https://github.com/xnuken/bone-censor/issues).
 
 Nearly all of this project's code and documentation was written by AI (Anthropic's Claude), and no person has reviewed the code. The plugin says so in a notice the first time it loads, and again under Settings > About. See [AI usage](#ai-usage).
 
@@ -105,7 +107,7 @@ You only need to add the path once. After rebuilding, reload the plugin from the
 
 ## Releasing
 
-Releases are made on [Forgejo](https://git.ishgard.net/julie/bone-censor). Open **Actions > release.yml > Run workflow**, pick which part of the version to raise (minor, patch or major) and run it. It bumps `<Version>` in `BoneCensor/BoneCensor.csproj` and builds and tests that; only if they pass does it commit the new version to `master`, tag the commit `build-<short hash>` and publish a release with the plugin zip and a `repo.json` for the custom repository above. Tick **Dry run** to build and test without pushing or releasing anything.
+Builds and releases are made only on [Forgejo](https://git.ishgard.net/julie/bone-censor), by its Actions; GitHub is a mirror and builds nothing. Open **Actions > release.yml > Run workflow**, pick which part of the version to raise (minor, patch or major) and run it. It bumps `<Version>` in `BoneCensor/BoneCensor.csproj` and builds and tests that; only if they pass does it commit the new version to `master`, tag the commit `build-<short hash>` and publish a release with the plugin zip and a `repo.json` for the custom repository above. Tick **Dry run** to build and test without pushing or releasing anything.
 
 You can also do it by hand: bump the version, commit, tag the commit `build-<short hash>` and push the tag; the same workflow releases it. Either way, the release notes and the plugin's in-game changelog list the commits since the previous `build-` tag, leaving out version bumps.
 
@@ -166,6 +168,8 @@ Logs go to the Dalamud log. Open it with `/xllog` and filter on `BoneCensor`. **
 - **Auto-fit says no usable vertices** – set **Fit source** to *Auto* or *Bone bounding box* in **Accuracy > Auto-fit**, with Advanced settings on.
 - **Settings look wrong after an update** – when an update converts your settings, the old file is kept first as `settings-v<N>.backup.json` in the plugin's config folder (`pluginConfigs/BoneCensor` in Dalamud's config directory). To go back, unload the plugin, copy it over `pluginConfigs/BoneCensor.json`, and load the previous build.
 - **Deleted a rule or style by mistake** – the Regions and Looks tabs show an **Undo delete** button for the last one deleted, until you delete another or reload the plugin.
+
+If none of that helps, [open an issue on GitHub](https://github.com/xnuken/bone-censor/issues) with what you did, what happened, the plugin version (in `/xlplugins`) and the `BoneCensor` lines from `/xllog`.
 
 ## AI usage
 
