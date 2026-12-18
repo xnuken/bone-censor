@@ -61,7 +61,7 @@ internal sealed unsafe class UnderUi : IDisposable
     private struct BlurCmd
     {
         public Vector2 Min, Max;
-        public float Strength, Rounding, Grain;
+        public float Strength, Rounding, Grain, Fade;
         public Vector4 Tint;
     }
 
@@ -166,7 +166,7 @@ internal sealed unsafe class UnderUi : IDisposable
         public Vector2 TexelSize, Direction;
         public Vector4 Tint;
         public float Sigma, Rounding, Grain, PxScale;
-        public float Masked, MaskPad0, MaskPad1, MaskPad2;
+        public float Masked, FadeW, MaskPad1, MaskPad2;
         public Vector4 ArmDepth;
         public Vector2 DepthScale, ArmPad;
     }
@@ -455,10 +455,13 @@ internal sealed unsafe class UnderUi : IDisposable
 
     /// A blur over [min, max], drawn by our shader at the replay.
     public void AddBlur(ImDrawListPtr dl, Vector2 min, Vector2 max, float strength, float rounding, Vector4 tint,
-                        float grain)
+                        float grain, float fade = 0f)
     {
         var index = blurs.Count;
-        blurs.Add(new BlurCmd { Min = min, Max = max, Strength = strength, Rounding = rounding, Tint = tint, Grain = grain });
+        blurs.Add(new BlurCmd
+        {
+            Min = min, Max = max, Strength = strength, Rounding = rounding, Tint = tint, Grain = grain, Fade = fade,
+        });
         var cb = (delegate* unmanaged<ImDrawList*, ImDrawCmd*, void>)&BlurMarker;
         ImGuiNative.AddCallback(dl, (delegate*<ImDrawList*, ImDrawCmd*, void>)cb, (void*)(nint)index);
     }
@@ -1105,6 +1108,7 @@ internal sealed unsafe class UnderUi : IDisposable
         p.Tint = b.Tint;
         p.Rounding = b.Rounding;
         p.Grain = b.Grain;
+        p.FadeW = b.Fade;
         SetConstants(ctx, p);
         var bs = blurB.Srv;
         ctx->PSSetShaderResources(0, 1, &bs);

@@ -15,7 +15,8 @@ namespace BoneCensor;
 /// an ImGui draw callback. Pixelate, instead of a textured quad a cell
 /// built on the CPU (up to thousands a region; 0.3 ms a region in a crowd);
 /// feathered fills (box, noise), instead of a polygon a piece of the fade
-/// (~70 us a blob), both 2026-12-16.
+/// (~70 us a blob), both 2026-12-16; noise, bars, Mosaic's grid and glitch
+/// as one quad a blob instead of a polygon a stripe, line or band.
 ///
 /// Queue adds the blob's parameters and a callback to the draw list; when
 /// Dalamud renders the list, on the render thread, the callback draws it
@@ -25,7 +26,7 @@ namespace BoneCensor;
 /// Queue returns false and the painter draws on the CPU as before.
 internal sealed unsafe class GpuShapes : IDisposable
 {
-    public enum Kind { Pixelate, Fill, Solid, Screen, Noise }
+    public enum Kind { Pixelate, Fill, Solid, Screen, Noise, Bars, Grid, Glitch }
 
     /// Matches cbuffer Params in shapes.hlsl: 16-byte rows.
     [StructLayout(LayoutKind.Sequential)]
@@ -71,6 +72,9 @@ internal sealed unsafe class GpuShapes : IDisposable
     private ID3D11PixelShader* psSolid;
     private ID3D11PixelShader* psScreen;
     private ID3D11PixelShader* psNoise;
+    private ID3D11PixelShader* psBars;
+    private ID3D11PixelShader* psGrid;
+    private ID3D11PixelShader* psGlitch;
     private ID3D11SamplerState* linear;
     private ID3D11ShaderResourceView* glyphs;
     private ID3D11Buffer* constants;
@@ -167,7 +171,7 @@ internal sealed unsafe class GpuShapes : IDisposable
         ctx->PSSetShader(p.Kind switch
         {
             Kind.Pixelate => psPixelate, Kind.Fill => psFill, Kind.Screen => psScreen, Kind.Noise => psNoise,
-            _ => psSolid,
+            Kind.Bars => psBars, Kind.Grid => psGrid, Kind.Glitch => psGlitch, _ => psSolid,
         }, null, 0);
         var cb = constants;
         ctx->VSSetConstantBuffers(0, 1, &cb);
@@ -197,7 +201,15 @@ internal sealed unsafe class GpuShapes : IDisposable
         ctx->Draw(4, 0);
     }
 
-    private static bool Untextured(Kind k) => k is Kind.Solid or Kind.Noise;
+    private ID3D11PixelShader* Pixel(byte[] src, string entry)
+    {
+        var code = Compile(src, "shapes.hlsl", entry, "ps_4_0");
+        ID3D11PixelShader* f;
+        fixed (byte* c = code) Check(device->CreatePixelShader(c, (nuint)code.Length, null, &f));
+        return f;
+    }
+
+    private static bool Untextured(Kind k) => k is Kind.Solid or Kind.Noise or Kind.Bars or Kind.Grid or Kind.Glitch;
 
     private void Init()
     {
@@ -234,6 +246,9 @@ internal sealed unsafe class GpuShapes : IDisposable
             psScreen = f;
             fixed (byte* c = noiseCode) Check(device->CreatePixelShader(c, (nuint)noiseCode.Length, null, &f));
             psNoise = f;
+            psBars = Pixel(src, "ps_bars");
+            psGrid = Pixel(src, "ps_grid");
+            psGlitch = Pixel(src, "ps_glitch");
 
             var bd = new D3D11_BUFFER_DESC
             {
@@ -371,6 +386,9 @@ internal sealed unsafe class GpuShapes : IDisposable
         if (psSolid != null) { psSolid->Release(); psSolid = null; }
         if (psScreen != null) { psScreen->Release(); psScreen = null; }
         if (psNoise != null) { psNoise->Release(); psNoise = null; }
+        if (psBars != null) { psBars->Release(); psBars = null; }
+        if (psGrid != null) { psGrid->Release(); psGrid = null; }
+        if (psGlitch != null) { psGlitch->Release(); psGlitch = null; }
         if (linear != null) { linear->Release(); linear = null; }
         if (glyphs != null) { glyphs->Release(); glyphs = null; }
         if (constants != null) { constants->Release(); constants = null; }

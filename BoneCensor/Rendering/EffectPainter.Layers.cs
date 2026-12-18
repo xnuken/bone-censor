@@ -16,13 +16,13 @@ internal sealed partial class EffectPainter
     /// keeps the rounding. Clipped, a circle bigger than the screen (the
     /// camera up close) became its square box, cut into slabs by a
     /// silhouette mask.
-    private void BlurRect(ImDrawListPtr dl, in Blob b, float strength, Vector4 tint, float grain)
+    private void BlurRect(ImDrawListPtr dl, in Blob b, float strength, Vector4 tint, float grain, float fade = 0f)
     {
         if (under?.Is(dl) == true)
         {
             if (b.Max.X - b.Min.X < 1f || b.Max.Y - b.Min.Y < 1f) return;
             cost.BlurPasses++;
-            under.AddBlur(dl, b.Min, b.Max, strength, b.Rounding, tint, grain);
+            under.AddBlur(dl, b.Min, b.Max, strength, b.Rounding, tint, grain, fade);
             return;
         }
 
@@ -38,6 +38,8 @@ internal sealed partial class EffectPainter
     /// AddBlurBehind has no soft edge, so a feathered blur is nested steps,
     /// each blurring over the last. The middle ends up blurred harder than
     /// an unfeathered one, never softer; the rim gets only the weakest step.
+    /// Under the UI the blur is our own shader, which fades its edge itself:
+    /// one pass, at the strength asked for.
     ///
     /// Grain: Dalamud's comes from a fixed noise image and the under-UI
     /// blur's from the pixel alone, so neither ever changes. With shaders,
@@ -50,6 +52,7 @@ internal sealed partial class EffectPainter
 
         var w = Math.Clamp(feather, 0f, 1f) * MathF.Min(b.Half.X, b.Half.Y);
         if (w < 0.75f) BlurRect(dl, b, strength, tint, blurGrain);
+        else if (under?.Is(dl) == true) BlurRect(dl, b, strength, tint, blurGrain, w);
         else
         {
             // Every step is a full blur pass, so small regions (far away) get
@@ -232,6 +235,15 @@ internal sealed partial class EffectPainter
 
         var col = ImGui.GetColorU32(new Vector4(0f, 0f, 0f, alpha));
         var cell = MathF.Max(e.CellSize, 3f);
+
+        if (OnGpu(dl))
+        {
+            var p = BlobParams(b, GpuShapes.Kind.Grid);
+            p.Colour = GpuShapes.Rgba(col);
+            p.Cell = cell;
+            if (gpu.Queue(dl, p)) return;
+        }
+
         var n = Shape(b);
 
         // Screen-anchored, so neighbouring blobs share one grid.
@@ -314,8 +326,20 @@ internal sealed partial class EffectPainter
         var half = slot * Math.Clamp(e.Fill, 0.02f, 1f) * 0.5f;
         var start = Vector2.Dot(t.Origin, across) - t.Extent;
         var col = Colour(e.Color, e.Opacity);
-        var n = Shape(b);
 
+        if (OnGpu(dl))
+        {
+            var p = BlobParams(b, GpuShapes.Kind.Bars);
+            p.Colour = GpuShapes.Rgba(col);
+            p.GridX = across;
+            p.GridY = new Vector2(start, 0f);
+            p.Cell = slot;
+            p.Amount = 2f * half;
+            p.Mode = count;
+            if (gpu.Queue(dl, p)) return;
+        }
+
+        var n = Shape(b);
         for (var k = 0; k < count; k++)
         {
             var mid = start + (k + 0.5f) * slot;
@@ -374,13 +398,31 @@ internal sealed partial class EffectPainter
     }
 
     /// Bands of the shape knocked sideways in split colour, reshuffled
-    /// `Speed` times a second. Doesn't move real pixels; meant over a blur.
+    /// `Speed` times a second. Doesn't move real pixels (the capture is
+    /// uncensored, so moved pixels would show it); meant over a blur. On the
+    /// GPU one quad hashes its own bands, so they differ from the CPU's.
     private void Glitch(ImDrawListPtr dl, in Blob b, in PaintTarget t, CensorEffect e)
     {
         var step = Step(e.Speed);
         var count = Math.Clamp(e.Count, 1, 24);
         var shift = e.Intensity * t.Extent;
         var top = t.Origin.Y - t.Extent;
+
+        if (OnGpu(dl))
+        {
+            var p = BlobParams(b, GpuShapes.Kind.Glitch);
+            // Wide enough for the bands' shifts either way.
+            p.QuadMin.X -= MathF.Abs(shift);
+            p.QuadMax.X += MathF.Abs(shift);
+            p.GridY = new Vector2(0f, top);
+            p.Cell = t.Extent;
+            p.Amount = shift;
+            p.Mode = count;
+            p.Opacity = Math.Clamp(e.Opacity, 0f, 1f);
+            p.Time = (uint)(Rand(t.Seed, step, 0) * 0x1000000);
+            if (gpu.Queue(dl, p)) return;
+        }
+
         var n = Shape(b);
 
         var red  = Colour(new Vector4(1f, 0.1f, 0.3f, 0.55f), e.Opacity);

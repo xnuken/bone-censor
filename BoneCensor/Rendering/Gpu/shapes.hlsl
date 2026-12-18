@@ -5,7 +5,9 @@
 // of four), as EffectPainter.Pixelate's quads did per cell on the CPU.
 // ps_fill: a texture at UvAt + position * UvPerPx times Colour, as
 // EffectPainter.FillFaded did with a polygon a piece of the fade; ps_solid
-// the same with no texture; ps_noise grain hashed per pixel, no texture. ps_screen: the stylised looks (ASCII, halftone
+// the same with no texture. ps_noise, ps_bars, ps_grid and ps_glitch draw
+// their patterns with no texture, one quad a blob instead of a polygon a
+// stripe, line or band. ps_screen: the stylised looks (ASCII, halftone
 // and the rest) read from the frame capture, one Mode each.
 
 cbuffer Params : register(b0)
@@ -125,6 +127,66 @@ float4 ps_noise(VSOut i) : SV_Target
     float3 n = float3(Mono > 0.5 ? h.xxx : h) * (1.0 / 4294967295.0);
     float4 c = float4(n, 1) * Colour;
     return float4(c.rgb, c.a * EdgeAlpha(p) * MaskAt(i.pos));
+}
+
+// ps_bars: Mode stripes Cell px apart, across GridX (a unit vector), the
+// first starting GridY.x px along it; each Amount px wide, in Colour.
+float4 ps_bars(VSOut i) : SV_Target
+{
+    float2 p = i.pos.xy * (PxScale > 0 ? PxScale : 1) + DisplayPos;
+    float d = dot(p, GridX) - GridY.x;
+    float k = floor(d / Cell);
+    float off = abs(d - (k + 0.5) * Cell);
+    // Pixel-wide anti-aliased edges, as ImGui's polygons have.
+    float cov = (k >= 0 && k < Mode) ? saturate(Amount * 0.5 - off + 0.5) : 0;
+    return float4(Colour.rgb, Colour.a * cov * EdgeAlpha(p) * MaskAt(i.pos));
+}
+
+// ps_grid: Mosaic's lines, a pixel wide on every multiple of Cell px of
+// the display, so neighbouring blobs share one grid; in Colour.
+float4 ps_grid(VSOut i) : SV_Target
+{
+    float2 p = i.pos.xy * (PxScale > 0 ? PxScale : 1) + DisplayPos;
+    float2 off = abs(p - round(p / Cell) * Cell);
+    float2 cov = saturate(1 - off);
+    return float4(Colour.rgb, Colour.a * max(cov.x, cov.y) * EdgeAlpha(p) * MaskAt(i.pos));
+}
+
+// ps_glitch: Mode bands across the region (top GridY.y, Cell px from its
+// middle to its edge), each with a random height and shift (up to Amount
+// px) from the update's seed (Time): a grey slab, then the blob's shape
+// moved by the shift in red and back by 0.6 of it in cyan, layered as
+// EffectPainter.Glitch drew them. Coloured shapes, never the image moved:
+// the frame capture is uncensored, so a moved band of it would show it.
+float4 Over(float4 acc, float3 rgb, float a)
+{
+    // acc: premultiplied colour, alpha; one straight-alpha layer on top.
+    return float4(rgb * a + acc.rgb * (1 - a), a + acc.a * (1 - a));
+}
+
+float4 ps_glitch(VSOut i) : SV_Target
+{
+    float2 p = i.pos.xy * (PxScale > 0 ? PxScale : 1) + DisplayPos;
+    float4 acc = 0;
+    uint seed = (uint)Time;
+
+    [loop]
+    for (uint k = 0; k < (uint)Mode; k++)
+    {
+        float3 r = float3(Pcg3(uint3(seed, k, 0x9E37u))) * (1.0 / 4294967295.0);
+        float y = GridY.y + r.x * 2 * Cell;
+        float h = Cell * (0.03 + 0.12 * r.y);
+        if (p.y < y || p.y >= y + h) continue;
+
+        float dx = (r.z * 2 - 1) * Amount;
+        float grey = float(Pcg3(uint3(seed, k, 0x7F4Au)).x) * (1.0 / 4294967295.0);
+        acc = Over(acc, grey.xxx, 0.35 * Opacity * EdgeAlpha(p));
+        acc = Over(acc, float3(1, 0.1, 0.3), 0.55 * Opacity * EdgeAlpha(p - float2(dx, 0)));
+        acc = Over(acc, float3(0.1, 1, 1), 0.5 * Opacity * EdgeAlpha(p + float2(dx * 0.6, 0)));
+    }
+
+    float3 rgb = acc.a > 1e-4 ? acc.rgb / acc.a : 0;
+    return float4(rgb, acc.a * MaskAt(i.pos));
 }
 
 // ---- ps_screen ---------------------------------------------------------------

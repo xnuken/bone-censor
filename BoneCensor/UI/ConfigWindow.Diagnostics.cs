@@ -538,9 +538,11 @@ internal sealed partial class ConfigWindow
 
         Heading("Renderer");
         var onGpu = GpuShapes.Enabled;
-        if (ImGui.Checkbox("Draw pixelate, feathered boxes and noise on the GPU", ref onGpu)) GpuShapes.Enabled = onGpu;
-        Tip("Pixel shaders draw these as one quad a blob. Off, the CPU draws them as before; for " +
-            "comparing the two. Not saved: it's on again next time the plugin loads.");
+        if (ImGui.Checkbox("Draw layers on the GPU", ref onGpu)) GpuShapes.Enabled = onGpu;
+        Tip("Pixelate, the image effects, noise, bars, glitch, Mosaic's grid, feathered boxes and " +
+            "the grain on blurs are drawn by pixel shaders, one quad a blob. Off, the CPU draws " +
+            "them as before (image effects as pixelate; blur grain holds still); for comparing " +
+            "the two. Not saved: it's on again next time the plugin loads.");
         ImGui.TextDisabled($"GPU shapes: {painter.GpuStatus}.");
         if (painter.HasUnder)
         {

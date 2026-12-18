@@ -17,7 +17,8 @@ cbuffer Params : register(b0)
     float Grain;         // blur: noise opacity
     float PxScale;       // display px per render target px
     float Masked;        // 1: fade by the silhouette mask's coverage (t1)
-    float3 MaskPad;
+    float FadeW;         // blur: feather width (display px); under 0.75 a hard edge
+    float2 MaskPad;
     float4 ArmDepth;     // arm mask: x, y: the depth buffer's d -> view depth y / (d - x);
                          // z: how far (m) the arm may be from what the game drew; w: 1 = read ViewPosition
     float2 DepthScale;   // arm mask: depth texture px per render target px
@@ -260,7 +261,8 @@ float Hash(float2 p)
     return frac((p.x + p.y) * p.x);
 }
 
-// The second axis, cut to the blob's rounded box, tinted, with grain.
+// The second axis, cut to the blob's rounded box (faded over FadeW), tinted,
+// with grain.
 float4 ps_blur_v(QuadOut i) : SV_Target
 {
     float3 col = Gauss(i.pos.xy);
@@ -271,7 +273,7 @@ float4 ps_blur_v(QuadOut i) : SV_Target
     float r = min(Rounding, min(half_.x, half_.y));
     float2 q = abs(p - centre) - (half_ - r);
     float dist = length(max(q, 0)) + min(max(q.x, q.y), 0) - r;
-    float edge = saturate(0.5 - dist) * MaskAt(i.pos);
+    float edge = (FadeW >= 0.75 ? saturate(-dist / FadeW) : saturate(0.5 - dist)) * MaskAt(i.pos);
 
     col = lerp(col, Tint.rgb, saturate(Tint.a));
     col += (Hash(i.pos.xy) - 0.5) * Grain * 0.25;
