@@ -17,7 +17,7 @@ internal sealed partial class EffectPainter
         if (!Screen(dl, out var tex))
         {
             // Not captured yet, or capture unavailable: still covered.
-            Blur(dl, b, 8f, new Vector4(0f, 0f, 0f, 0.25f), 0.17f, e.Feather);
+            Blur(dl, b, t, 8f, new Vector4(0f, 0f, 0f, 0.25f), 0.17f, e.Feather);
             return;
         }
 

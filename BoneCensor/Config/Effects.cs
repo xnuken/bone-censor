@@ -137,6 +137,9 @@ public class CensorEffect
     /// Blur only: Dalamud's built-in grain that hides banding. Its default is 0.17.
     public float Grain = 0.17f;
 
+    /// Blur only: how often the grain changes, a second; 0 holds it still.
+    public float GrainSpeed = 24f;
+
     // ---- Mosaic, Pixelate, Ascii, Halftone, Crystallize, Thermal, Crt; Frosted's grain ----
 
     /// Cell size in screen pixels.

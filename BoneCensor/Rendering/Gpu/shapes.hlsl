@@ -5,7 +5,7 @@
 // of four), as EffectPainter.Pixelate's quads did per cell on the CPU.
 // ps_fill: a texture at UvAt + position * UvPerPx times Colour, as
 // EffectPainter.FillFaded did with a polygon a piece of the fade; ps_solid
-// the same with no texture. ps_screen: the stylised looks (ASCII, halftone
+// the same with no texture; ps_noise grain hashed per pixel, no texture. ps_screen: the stylised looks (ASCII, halftone
 // and the rest) read from the frame capture, one Mode each.
 
 cbuffer Params : register(b0)
@@ -34,8 +34,8 @@ cbuffer Params : register(b0)
     float3 MaskPad;
     float Mode;          // ps_screen: which look, as EffectPainter.ScreenMode
     float Amount;        // ps_screen: the look's main strength (see each)
-    float Time;          // ps_screen: seconds, wrapped
-    float Mono;          // ps_screen: 1 = Colour as ink instead of the image's colours
+    float Time;          // ps_screen: seconds, wrapped; ps_noise: the update's seed (whole, under 2^24)
+    float Mono;          // ps_screen: 1 = Colour as ink instead of the image's colours; ps_noise: 1 = grey
     float4 Back;         // ps_screen: straight alpha, behind glyphs, dots and lines
 };
 
@@ -102,6 +102,28 @@ float4 ps_fill(VSOut i) : SV_Target
 {
     float2 p = i.pos.xy * (PxScale > 0 ? PxScale : 1) + DisplayPos;
     float4 c = Frame.Sample(Smp, UvAt + p * UvPerPx) * Colour;
+    return float4(c.rgb, c.a * EdgeAlpha(p) * MaskAt(i.pos));
+}
+
+// Grain Cell px square from GridOrigin, each cell its own random value
+// hashed from (cell, Time), so each update is fresh grain rather than one
+// texture moved about; times Colour, as ps_fill.
+uint3 Pcg3(uint3 v)
+{
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    return v;
+}
+
+float4 ps_noise(VSOut i) : SV_Target
+{
+    float2 p = i.pos.xy * (PxScale > 0 ? PxScale : 1) + DisplayPos;
+    int2 g = (int2)floor((p - GridOrigin) / max(Cell, 1));
+    uint3 h = Pcg3(uint3(asuint(g.x), asuint(g.y), (uint)Time));
+    float3 n = float3(Mono > 0.5 ? h.xxx : h) * (1.0 / 4294967295.0);
+    float4 c = float4(n, 1) * Colour;
     return float4(c.rgb, c.a * EdgeAlpha(p) * MaskAt(i.pos));
 }
 

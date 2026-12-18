@@ -38,27 +38,49 @@ internal sealed partial class EffectPainter
     /// AddBlurBehind has no soft edge, so a feathered blur is nested steps,
     /// each blurring over the last. The middle ends up blurred harder than
     /// an unfeathered one, never softer; the rim gets only the weakest step.
-    private void Blur(ImDrawListPtr dl, in Blob b, float strength, Vector4 tint, float grain, float feather)
+    ///
+    /// Grain: Dalamud's comes from a fixed noise image and the under-UI
+    /// blur's from the pixel alone, so neither ever changes. With shaders,
+    /// the blur goes without and BlurGrain lays fresh grain over it instead.
+    private void Blur(ImDrawListPtr dl, in Blob b, in PaintTarget t, float strength, Vector4 tint, float grain,
+                      float feather, float grainSpeed = 24f)
     {
+        var ownGrain = grain > 0f && gpu.Usable && OnGpu(dl);
+        var blurGrain = ownGrain ? 0f : grain;
+
         var w = Math.Clamp(feather, 0f, 1f) * MathF.Min(b.Half.X, b.Half.Y);
-        if (w < 0.75f)
+        if (w < 0.75f) BlurRect(dl, b, strength, tint, blurGrain);
+        else
         {
-            BlurRect(dl, b, strength, tint, grain);
-            return;
+            // Every step is a full blur pass, so small regions (far away) get
+            // fewer: under 6 px a step, the steps wouldn't show anyway.
+            var steps = Math.Clamp((int)(w / 6f), 2, 4);
+
+            // Per-step tint that stacks up to the asked-for tint in the middle.
+            var stepTint = tint with { W = 1f - MathF.Pow(1f - Math.Clamp(tint.W, 0f, 1f), 1f / steps) };
+            for (var k = 0; k < steps; k++)
+            {
+                var inset = new Vector2(w * k / steps);
+                var step = new Blob(b.Min + inset, b.Max - inset, MathF.Max(b.Rounding - inset.X, 0f));
+                BlurRect(dl, step, strength * (k + 1) / steps, stepTint, blurGrain / steps);
+            }
         }
 
-        // Every step is a full blur pass, so small regions (far away) get
-        // fewer: under 6 px a step, the steps wouldn't show anyway.
-        var steps = Math.Clamp((int)(w / 6f), 2, 4);
+        if (ownGrain) BlurGrain(dl, b, t, grain, grainSpeed);
+    }
 
-        // Per-step tint that stacks up to the asked-for tint in the middle.
-        var stepTint = tint with { W = 1f - MathF.Pow(1f - Math.Clamp(tint.W, 0f, 1f), 1f / steps) };
-        for (var k = 0; k < steps; k++)
-        {
-            var inset = new Vector2(w * k / steps);
-            var step = new Blob(b.Min + inset, b.Max - inset, MathF.Max(b.Rounding - inset.X, 0f));
-            BlurRect(dl, step, strength * (k + 1) / steps, stepTint, grain / steps);
-        }
+    /// A pixel's worth of grey grain over a blur, hashed anew `speed` times
+    /// a second, faded with the blob's feather. Strength as the
+    /// under-UI blur's was: about ±Grain/8 on a mid-grey.
+    private void BlurGrain(ImDrawListPtr dl, in Blob b, in PaintTarget t, float grain, float speed)
+    {
+        var p = BlobParams(b, GpuShapes.Kind.Noise);
+        p.Colour = new Vector4(1f, 1f, 1f, Math.Clamp(grain, 0f, 1f) * 0.25f);
+        p.GridOrigin = t.Origin - new Vector2(t.Extent);
+        p.Cell = 1f;
+        p.Mono = 1f;
+        p.Time = (uint)(Rand(t.Seed, Step(speed), 5) * 0x1000000);
+        gpu.Queue(dl, p);
     }
 
     /// Where inside a cell Pixelate samples the frame, in cell units: the
@@ -77,7 +99,7 @@ internal sealed partial class EffectPainter
         if (!Screen(dl, out var tex))
         {
             // Not captured yet, or capture unavailable: still covered.
-            Blur(dl, b, 8f, new Vector4(0f, 0f, 0f, 0.25f), 0.17f, e.Feather);
+            Blur(dl, b, t, 8f, new Vector4(0f, 0f, 0f, 0.25f), 0.17f, e.Feather);
             return;
         }
 
@@ -203,7 +225,7 @@ internal sealed partial class EffectPainter
     /// the shape. Reads as a mosaic without needing a downsample shader.
     private void Mosaic(ImDrawListPtr dl, in Blob b, CensorEffect e)
     {
-        Blur(dl, b, MathF.Max(e.BlurStrength, 4f), e.Tint, 0f, e.Feather);
+        Blur(dl, b, default, MathF.Max(e.BlurStrength, 4f), e.Tint, 0f, e.Feather);   // no grain, so no target needed
 
         var alpha = e.GridAlpha * e.Opacity;
         if (alpha <= 0.001f) return;
@@ -301,11 +323,30 @@ internal sealed partial class EffectPainter
         }
     }
 
-    /// Grain from a pre-made noise texture, jumped to a new spot `Speed` times
-    /// a second. UVs stay inside the texture so no wrap sampler is assumed;
-    /// a region too big for the requested grain gets coarser grain instead.
+    /// Grain `GrainSize` px square, new `Speed` times a second. On the GPU
+    /// each grain is hashed from its cell and the update, so every update is
+    /// fresh grain. On the CPU (settings preview, no shaders) a pre-made
+    /// texture is jumped to a new spot and flipped instead; its UVs stay
+    /// inside the texture so no wrap sampler is assumed, and a region too big
+    /// for the requested grain gets coarser grain.
     private void Noise(ImDrawListPtr dl, in Blob b, in PaintTarget t, CensorEffect e)
     {
+        var step = Step(e.Speed);
+        var col = Colour(e.Color, e.Opacity);
+
+        if (OnGpu(dl))
+        {
+            var p = BlobParams(b, GpuShapes.Kind.Noise);
+            p.Colour = GpuShapes.Rgba(col);
+            // The region's corner, so a capsule's blobs share one grain.
+            p.GridOrigin = t.Origin - new Vector2(t.Extent);
+            p.Cell = MathF.Max(e.GrainSize, 1f);
+            p.Mono = e.Monochrome ? 1f : 0f;
+            // A whole number under 2^24, so the float carries it exactly.
+            p.Time = (uint)(Rand(t.Seed, step, 0) * 0x1000000);
+            if (gpu.Queue(dl, p)) return;
+        }
+
         var tex = NoiseTexture(e.Monochrome);
         if (tex == null) return;
 
@@ -313,21 +354,20 @@ internal sealed partial class EffectPainter
         var grain = MathF.Max(MathF.Max(e.GrainSize, 1f), MathF.Max(size.X, size.Y) / NoiseSize);
         var span = size / (grain * NoiseSize);
 
-        var step = Step(e.Speed);
-        var ox = Rand(t.Seed, step, 1) * (1f - span.X);
-        var oy = Rand(t.Seed, step, 2) * (1f - span.Y);
+        var uv0 = new Vector2(Rand(t.Seed, step, 1) * (1f - span.X), Rand(t.Seed, step, 2) * (1f - span.Y));
+        var uv1 = uv0 + span;
+        // Flipped either way at random, so the same patch doesn't just slide.
+        if (Rand(t.Seed, step, 3) < 0.5f) (uv0.X, uv1.X) = (uv1.X, uv0.X);
+        if (Rand(t.Seed, step, 4) < 0.5f) (uv0.Y, uv1.Y) = (uv1.Y, uv0.Y);
 
-        var col = Colour(e.Color, e.Opacity);
         if (!fadeOn || size.X < 1f || size.Y < 1f)
         {
-            dl.AddImageRounded(tex.Handle, b.Min, b.Max, new Vector2(ox, oy), new Vector2(ox, oy) + span, col, b.Rounding);
+            dl.AddImageRounded(tex.Handle, b.Min, b.Max, uv0, uv1, col, b.Rounding);
             return;
         }
 
-        var uvPerPx = span / size;
-        var uvAt = new Vector2(ox, oy) - b.Min * uvPerPx;
-        if (GpuFill(dl, b, col, (nint)tex.Handle.Handle, uvAt, uvPerPx)) return;
-
+        var uvPerPx = (uv1 - uv0) / size;
+        var uvAt = uv0 - b.Min * uvPerPx;
         dl.PushTextureID(tex.Handle);
         FillFaded(dl, shapePts, Shape(b), col, uvAt, uvPerPx);
         dl.PopTextureID();

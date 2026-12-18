@@ -216,7 +216,13 @@ internal sealed partial class ConfigWindow
                 Tip("Colour laid over the blur; its alpha sets how strong. A blur can't be faded " +
                      "out, so this is how to make it lighter or darker.");
                 if (Slider("Grain", ref e.Grain, 0f, 1f, Fresh(e).Grain)) Changed();
-                Tip("Dalamud's built-in grain over the blur, hides banding. Its default is 0.17.");
+                Tip("Grain over the blur, hides banding. Dalamud's default is 0.17.");
+                if (e.Grain > 0f)
+                {
+                    if (Slider("Grain updates / s", ref e.GrainSpeed, 0f, 60f, Fresh(e).GrainSpeed)) Changed();
+                    Tip("How often the grain changes. 0 holds it still. Without shaders the grain " +
+                         "can't move (Dalamud's own, from a fixed image).");
+                }
                 break;
 
             case EffectKind.Mosaic:

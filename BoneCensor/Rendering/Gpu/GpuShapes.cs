@@ -25,7 +25,7 @@ namespace BoneCensor;
 /// Queue returns false and the painter draws on the CPU as before.
 internal sealed unsafe class GpuShapes : IDisposable
 {
-    public enum Kind { Pixelate, Fill, Solid, Screen }
+    public enum Kind { Pixelate, Fill, Solid, Screen, Noise }
 
     /// Matches cbuffer Params in shapes.hlsl: 16-byte rows.
     [StructLayout(LayoutKind.Sequential)]
@@ -70,6 +70,7 @@ internal sealed unsafe class GpuShapes : IDisposable
     private ID3D11PixelShader* psFill;
     private ID3D11PixelShader* psSolid;
     private ID3D11PixelShader* psScreen;
+    private ID3D11PixelShader* psNoise;
     private ID3D11SamplerState* linear;
     private ID3D11ShaderResourceView* glyphs;
     private ID3D11Buffer* constants;
@@ -106,7 +107,7 @@ internal sealed unsafe class GpuShapes : IDisposable
     /// caller then draws it on the CPU.
     public bool Queue(ImDrawListPtr dl, in Params p)
     {
-        if (!Usable || (p.Frame == 0 && p.Kind != Kind.Solid)) return false;
+        if (!Usable || (p.Frame == 0 && !Untextured(p.Kind))) return false;
 
         if (queued == queue.Length) Array.Resize(ref queue, queue.Length * 2);
         var index = queued++;
@@ -165,12 +166,13 @@ internal sealed unsafe class GpuShapes : IDisposable
         ctx->VSSetShader(vs, null, 0);
         ctx->PSSetShader(p.Kind switch
         {
-            Kind.Pixelate => psPixelate, Kind.Fill => psFill, Kind.Screen => psScreen, _ => psSolid,
+            Kind.Pixelate => psPixelate, Kind.Fill => psFill, Kind.Screen => psScreen, Kind.Noise => psNoise,
+            _ => psSolid,
         }, null, 0);
         var cb = constants;
         ctx->VSSetConstantBuffers(0, 1, &cb);
         ctx->PSSetConstantBuffers(0, 1, &cb);
-        if (p.Kind != Kind.Solid)
+        if (!Untextured(p.Kind))
         {
             var srv = (ID3D11ShaderResourceView*)p.Frame;
             ctx->PSSetShaderResources(0, 1, &srv);
@@ -195,6 +197,8 @@ internal sealed unsafe class GpuShapes : IDisposable
         ctx->Draw(4, 0);
     }
 
+    private static bool Untextured(Kind k) => k is Kind.Solid or Kind.Noise;
+
     private void Init()
     {
         try
@@ -214,6 +218,7 @@ internal sealed unsafe class GpuShapes : IDisposable
             var fillCode = Compile(src, "shapes.hlsl", "ps_fill", "ps_4_0");
             var solidCode = Compile(src, "shapes.hlsl", "ps_solid", "ps_4_0");
             var screenCode = Compile(src, "shapes.hlsl", "ps_screen", "ps_4_0");
+            var noiseCode = Compile(src, "shapes.hlsl", "ps_noise", "ps_4_0");
 
             ID3D11VertexShader* v;
             fixed (byte* c = vsCode) Check(device->CreateVertexShader(c, (nuint)vsCode.Length, null, &v));
@@ -227,6 +232,8 @@ internal sealed unsafe class GpuShapes : IDisposable
             psSolid = f;
             fixed (byte* c = screenCode) Check(device->CreatePixelShader(c, (nuint)screenCode.Length, null, &f));
             psScreen = f;
+            fixed (byte* c = noiseCode) Check(device->CreatePixelShader(c, (nuint)noiseCode.Length, null, &f));
+            psNoise = f;
 
             var bd = new D3D11_BUFFER_DESC
             {
@@ -363,6 +370,7 @@ internal sealed unsafe class GpuShapes : IDisposable
         if (psFill != null) { psFill->Release(); psFill = null; }
         if (psSolid != null) { psSolid->Release(); psSolid = null; }
         if (psScreen != null) { psScreen->Release(); psScreen = null; }
+        if (psNoise != null) { psNoise->Release(); psNoise = null; }
         if (linear != null) { linear->Release(); linear = null; }
         if (glyphs != null) { glyphs->Release(); glyphs = null; }
         if (constants != null) { constants->Release(); constants = null; }

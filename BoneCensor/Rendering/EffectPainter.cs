@@ -212,7 +212,7 @@ internal sealed partial class EffectPainter : IDisposable
             SetFade(b, e.Feather);
             switch (e.Kind)
             {
-                case EffectKind.Blur:     Blur(dl, b, e.BlurStrength, e.Tint, e.Grain, e.Feather); break;
+                case EffectKind.Blur:     Blur(dl, b, t, e.BlurStrength, e.Tint, e.Grain, e.Feather, e.GrainSpeed); break;
                 case EffectKind.Pixelate: Pixelate(dl, b, t, e); break;
                 case EffectKind.Mosaic:   Mosaic(dl, b, e); break;
                 case EffectKind.Box:      Box(dl, b, e); break;
